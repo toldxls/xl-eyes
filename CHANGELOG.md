@@ -6,6 +6,7 @@ package version in `pyproject.toml`.
 
 | version | | one line |
 |---|---|---|
+| [0.22.0](#0220--2026-12-11) | 11 Dec | A paper's analytical table read whole, so the total it prints can arbitrate (tables adding up to their printed total: 77 → 89 % of the corpus) — element tables' oxygen, comparison tables' own column, several analyses side by side, OCR and glyph forms; the Tables tab: the manuscript check under the site options, `×n rows`, esds for computed bonds; the repository is `xl-eyes` |
 | [0.21.0](#0210--2026-11-05) | 5 Nov | Symmetry codes numbered as the .cif numbers its operators (primes for another translation); a site's own bond-valence options — parameter set, R0 and b, longest bond, composition — from a click on the Bond valence table or `--site`, through to the note and the workbook; Table 2 lists the bonds the bond-valence table counts, with a mean per anion; the second review of 0.19.0–0.20.0; the analysis table's printed total names one mistyped cell; the paper's band assignments checked against themselves; issues #19, #14, #16, #13 |
 | [0.20.0](#0200--2026-10-30) | 30 Oct | The EPMA tab reads worked-up sheets (oxides down a column) and messy workbooks — every block of analyses listed, the plausible one by default, the sheet opened to pick a block or a range; an exporter's element columns no longer counted twice; an ideal formula lays out the empirical one (a live formula in the .xlsx); a paper's analytical table read in place; the Tables sidebar sorts by name or date and lists the papers; the Manuscript panes fold; a symmetry-code cheat sheet under the bond tables |
 | [0.19.0](#0190--2026-10-28) | 28 Oct | The paper checks' false alarms hunted down class by class, each corpus-gated: the ideal-formula wt% check (379 red lines on 139 papers → 8, four of them real slips), tables continued over a page break, bonds across disorder groups, split pairs by multiplicity, an inversion twin is not twinning, the powder radiation and Icalc convention the column itself follows, barred indices, the printed cells found, the reference splitter (orphans 163 → 115 on the fixtures); the spectrum window: overlays that toggle, a movable Chem search box, figure tracing that keeps to its frame, axis marks centred on ticks and the scale fitted through every tick |
@@ -48,6 +49,17 @@ package version in `pyproject.toml`.
 | [0.2.0–0.2.9](#early-releases--2026-07-08-to-07-13) | 8–13 Jul | First packaged release; the docx write path made safe; the early checks |
 
 ## [Unreleased]
+
+## [0.22.0] — 2026-12-11
+**A paper's analytical table is read whole, so the total it prints can arbitrate.** Five rounds on the table reader, each measured as
+the tables whose rows add up to their own printed total (601 → 674 of the corpus tables that print one, 77 → 89 %; 75 → 95 % in a
+second set of papers) and gated on the whole-corpus A/B, seeded faults and the statements gauntlet. With them, in the Tables tab:
+the manuscript check under the site options, one row per bond with its multiplicity, esds for the bonds a .cif's loop leaves out.
+
+### Changed — the repository is `xl-eyes`
+- The install one-liner, the version check, the release links and the User-Agent use `github.com/toldxls/xl-eyes`. An installed
+  copy still checks the old address, which redirects; upgrading puts the new one in place.
+- CI: the Python 3.9 leg runs on `ubuntu-24.04` — the image now behind `ubuntu-latest` has no 3.9 build, and 3.9 stays the floor.
 
 ### Added — the Tables tab's bond tables
 - **The manuscript check follows the site options.** With site options on a .cif and a paper chosen, the Bond valence tab
