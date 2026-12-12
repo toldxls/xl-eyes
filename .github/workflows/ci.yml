@@ -14,7 +14,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # 3.9 is the floor in pyproject.toml (and what macOS's own python3 still is), but GitHub's
+    # Ubuntu 26.04 image has no 3.9 build: that leg stays on 24.04, the last image that carries it.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
