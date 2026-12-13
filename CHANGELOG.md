@@ -145,6 +145,8 @@ verdicts are unchanged. 1,273 unit tests (855), the entry regression, the manusc
 - `pxrd rruff --remove` deletes the store's own files and refuses a folder that is no store. The console's Mindat banner
   uses the bundled snapshot's 120 days. `pxrd update --release` reports the release's version. A batch folder named with
   brackets is searched as named.
+- A RRUFF store that was closed is opened again instead of being handed out closed: where worker processes are forked
+  (Linux) they inherited the closed one. Found by the unit tests' first run on CI.
 
 ### Changed — the gates
 - **CI runs the unit tests** (`unittest discover`, a scratch data home, no network).

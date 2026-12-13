@@ -61,13 +61,22 @@ class PoolTeardown(unittest.TestCase):
     def _workers():
         return list((getattr(W._pool, '_processes', None) or {}).values())
 
+    @staticmethod
+    def _alive(procs, wait=5.0):
+        """The pids still running once `wait` seconds have been given to the reaping: the executor's own thread joins the
+        same children, and while it holds a child's exit status `is_alive()` in this thread still answers yes."""
+        end = time.time() + wait
+        while time.time() < end and any(p.is_alive() for p in procs):
+            time.sleep(0.05)
+        return [p.pid for p in procs if p.is_alive()]
+
     def test_a_call_that_hangs_takes_its_worker_with_it(self):
         self.assertEqual(W.run(pow, 2, 3, default='DEFAULT'), 8)
         procs = self._workers()
         self.assertTrue(procs)
         self.assertEqual(W.run(time.sleep, 600, default='TIMEOUT', timeout=1), 'TIMEOUT')
         procs += [p for p in self._workers() if p not in procs]
-        self.assertEqual([p.pid for p in procs if p.is_alive()], [])
+        self.assertEqual(self._alive(procs), [])
         self.assertEqual(W.run(pow, 2, 4, default='DEFAULT'), 16)         # and the next call runs in a fresh pool
 
     def test_closing_kills_the_idle_workers(self):
@@ -76,7 +85,7 @@ class PoolTeardown(unittest.TestCase):
         procs = self._workers()
         self.assertTrue(procs)
         W.shutdown()
-        self.assertEqual([p.pid for p in procs if p.is_alive()], [])
+        self.assertEqual(self._alive(procs), [])
 
     def test_a_crash_in_one_worker_is_not_the_other_calls_failure(self):
         ts = [threading.Thread(target=W.run, args=(time.sleep, 0.3)) for _ in range(2)]                 # both workers up, as in a session under way

@@ -26,6 +26,16 @@ class StorePath(unittest.TestCase):
         import shutil
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def test_a_closed_store_is_opened_again(self):
+        # a caller that closed the store it was handed (before starting workers, which inherit this process's memory
+        # where they are forked) must not be handed the closed one back
+        from pxrd_review import rruff as RR
+        st = RR.open_store(self.store); st.close()
+        again = RR.open_store(self.store)
+        self.assertIsNot(again, st)
+        x, y = again.xy(0)
+        self.assertEqual(len(x), len(y)); self.assertTrue(x)
+
     def test_which_spectra_each_reader_walks(self):
         raman = RW.spectra_of(self.store, 'raman')
         self.assertEqual(sorted((m['name'], m['id'], m['laser']) for m, _x, _y in raman), [('Magnesio-riebeckite', 'X050031', '785'), ('Quartz', 'R040031', '532'), ('Quartz', 'R040031', '780')])

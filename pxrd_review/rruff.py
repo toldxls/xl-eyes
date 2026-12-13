@@ -269,8 +269,8 @@ def open_store(folder=None):
     except OSError:
         return None
     hit = _STORE.get(folder)
-    if hit and hit[0] == stamp:
-        return hit[1]
+    if hit and hit[0] == stamp and hit[1]._mm is not None and not hit[1]._mm.closed:      # a store someone closed is opened again,
+        return hit[1]                                                                     # not handed out (a forked worker inherits it)
     try:
         st = Store(folder)
     except (OSError, ValueError, KeyError):
