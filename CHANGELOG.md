@@ -6,6 +6,7 @@ package version in `pyproject.toml`.
 
 | version | | one line |
 |---|---|---|
+| [0.22.1](#0221--2026-12-13) | 13 Dec | A review of the whole codebase, every finding reproduced before it was fixed and the fixes gated on the corpus: the entry writer never touches a source under a `Review_out` folder and keeps a tracked Reject and a retyped reference fix; radiation, Z, IMA-number, analysis-count and optics flags that were another mineral's or a misread; a paper-check line's grade is carried by an explicit mark, so notes and doubts are no longer findings (finding-grade lines 906 → 588 over the corpus); the manuscript checks' false comments (site labels, refinement numbers, densities, bond distances, citations); a verdict clicked while the next entry loads is saved under its own entry; CI runs the unit tests |
 | [0.22.0](#0220--2026-12-11) | 11 Dec | A paper's analytical table read whole, so the total it prints can arbitrate (tables adding up to their printed total: 77 → 89 % of the corpus) — element tables' oxygen, comparison tables' own column, several analyses side by side, OCR and glyph forms; the Tables tab: the manuscript check under the site options, `×n rows`, esds for computed bonds; the repository is `xl-eyes` |
 | [0.21.0](#0210--2026-11-05) | 5 Nov | Symmetry codes numbered as the .cif numbers its operators (primes for another translation); a site's own bond-valence options — parameter set, R0 and b, longest bond, composition — from a click on the Bond valence table or `--site`, through to the note and the workbook; Table 2 lists the bonds the bond-valence table counts, with a mean per anion; the second review of 0.19.0–0.20.0; the analysis table's printed total names one mistyped cell; the paper's band assignments checked against themselves; issues #19, #14, #16, #13 |
 | [0.20.0](#0200--2026-10-30) | 30 Oct | The EPMA tab reads worked-up sheets (oxides down a column) and messy workbooks — every block of analyses listed, the plausible one by default, the sheet opened to pick a block or a range; an exporter's element columns no longer counted twice; an ideal formula lays out the empirical one (a live formula in the .xlsx); a paper's analytical table read in place; the Tables sidebar sorts by name or date and lists the papers; the Manuscript panes fold; a symmetry-code cheat sheet under the bond tables |
@@ -49,6 +50,108 @@ package version in `pyproject.toml`.
 | [0.2.0–0.2.9](#early-releases--2026-07-08-to-07-13) | 8–13 Jul | First packaged release; the docx write path made safe; the early checks |
 
 ## [Unreleased]
+
+## [0.22.1] — 2026-12-13
+**A review of the whole codebase** — twenty-one readers, a slice each, and every finding reproduced by a second reader before it
+was fixed. The fixes were then gated on the corpus, and the gates changed several of them: over 1,144 papers the paper checks'
+finding-grade lines went 906 → 588 (those that become Word comments; 1,003 → 695 red in the window), the fifteen new ones read by
+hand and three of them tightened; over 1,587 entries the flags went 2,824 → 2,822 (lost: another mineral's IMA number, optics and
+radiation; gained: six new minerals with a blank IMA field); no reader status moved but where a fix meant it to; the spectroscopy
+verdicts are unchanged. 1,273 unit tests (855), the entry regression, the manuscript regression.
+
+### Fixed — a reviewer's documents (`annotate_review`)
+- **A folder named `Review_out` is an output folder whatever its case.** On a case-insensitive disk the default output
+  folder was that folder, and a source .docx in it was rewritten or removed as a stale copy. Discovery skips it, and a run
+  refuses whenever its output folder is a source's folder — for the default folder too, not only with `--out`.
+- **A Reject marked with Track Changes on is a decision**: the boxes are read with their tracked runs, so Accept is not
+  stamped beside it. **A reference fix retyped by hand keeps its deletion** (the citation had come back doubled on the next
+  run); `--inplace` reruns no longer apply and revert the fix in turn.
+- **`--pdf-root DIR`** pairs a folder of entries with papers kept elsewhere, and the window's Rerun passes it: a rerun from a
+  docx-only folder had written 'No matching .pdf cell found.' on every entry.
+
+### Fixed — entry checks that flagged what the paper did not say
+- **Radiation**: `Cu-Kα`, `Cu–Kα`, `Cu K-alpha`, `copper Kα` are read; an element's emission line in a list of microprobe lines
+  or standards is no radiation; when no radiation is read at all the verdict is 'verify', not 'NOT found'.
+- **Cell**: Z is the matched cell's own, not the phase's before it; a cell the paper tags or introduces as another species'
+  is not this phase's powder cell; exchanged axes get one comment.
+- **IMA number** (check11): 'new mineral' has to be said OF the entry — a relative named beside the cue, a reference's title
+  and a denied approval are not — and a hint is never the number written beside another mineral. The cue may carry the
+  mineral's class ('a new eudialyte-group mineral'), a formula may stand between name and cue, a keyword list counts for the
+  species it names first, a polytype is new with its species.
+- **Analysis count** (check12): a table number or a density's 'average of 3 measurements' is no count. **Refractive index**
+  (check31, `optics`): a bare 'n =' must be an index in an optics sentence, and a paper that prints several sets of indices is
+  compared only on the entry's own. **Reference title** (check26): only the leading capital of an ordinary word is lowered —
+  never a Levinson suffix, an element symbol, 'pH', a place name.
+- check4 (a pattern indexed against a calculated one is measured), check8 (the unique axis of a monoclinic cell from its
+  symbol and angles), check10 / check24 (an unreadable sign glyph; index precision; 2Vz and 2Vx), check13 (the entry's own
+  temperature looked for), check19 (a visual estimate of another experiment), check22 (a setting change the two symbols
+  explain; a cubic Mindat cell), check30 (a flag only when no setting allows the list), check33 (the entry mineral's own
+  density).
+- **The names block's two 'Primary' rows are told apart**: the chemical name is `primary`, the IMA symbol `symbol`. The
+  Levinson check reads the mineral name (it had held the symbol 'Aln-Y' to the parenthesis rule); the name convention
+  (check21) reads the chemical name, as a note on entries that carry the symbol row.
+
+### Fixed — the paper checks: what a line says (`pxrd paper --check`, `pxrd proposal`, the Manuscript mode)
+- **A line's grade is carried by a mark, read by one predicate** (`paper_extract.note_grade`, used by `proposal.is_flag` and
+  the window): '[unverified]', '(information)', 'not verifiable:'. Notes on a reduction that reproduced the formula, hedged
+  lines and doubts had been findings by their wording.
+- **Composition**: the paper's apfu block vouches only for the elements it holds; another table that reproduces the formula
+  is taken whole, its own apfu block and total with it; Y and Sc beside a grouped REE; the abstract-against-body check.
+- **The analytical table**: an O ≡ F deduction is not a recalculated row; a value's column is that of its own cell (prose
+  beside a table had shifted 361 rows of a 289-paper sample); a wrapped caption is no header; a figure reference under a
+  table is no source key; Cyrillic totals; en-dash negatives; statistics rows matched as whole words.
+- **Optics, density, powder**: 'the densities … are X and Y' and a calculated density with an esd are not measured twice
+  over; a continuation page must continue the table (45 of 81 had been another table); `h k i l` headers; a dash before a
+  digit is the minus; `normalized to 100 wt%` is no basis.
+- **Ideal formula and balance**: an ideal wt% list or column is held to the decimals it prints; a superscript valence beside
+  a group of another valence, and a neutral molecule after the dot (`·0.5CH4`), are not summed; a site of several valence
+  states is reported, not judged, on its leading species; Gladstone–Dale never calls a statement unreproducible from an
+  incomplete analysis; an `a, c` cell takes γ from the .cif's volume.
+- **Site scattering and 2V**: a refined value is never the calculated column, and the .cif is asked per site and per formula
+  before a difference is said; a calculated 2V inside what the indices' last decimal allows is reported as that; U6+ under
+  Burns is no departure from the set a paper cites.
+
+### Fixed — the manuscript side
+- **`cifaudit`**: 'Table S2' and 'Fig. S3' are no sulfur sites; 'final' and the reflection count anchor the value's own
+  sentence; 'Data / restraints / parameters' is read as a triple; the density is never judged from a formula cut at a space
+  or a mixed site; a 2θ range is not θmax; 'inversion' alone is no inversion twin. `epma`: `·5(H2O)` and `·0.5H2O` keep
+  their count; structure-based additions iterate to convergence; a check sheet's missing-element lines are notes.
+- **Bond valence**: a two-decimal distance without an esd is held to its rounding; a second Σ column is a sum; ×n rounding
+  and occupancy-weighted columns; ammonium N–H···O counted once; iodates and halates are not halides; a coordinate typed
+  '1/3' is a third. `tables`: the identity is found among the operators, a refined coordinate near a fraction is printed as
+  refined. `symops` / `lattice`: a short monoclinic symbol keeps every unique axis it allows; an overbar after its digit; 'R'
+  settings; one lattice near a Niggli boundary.
+- **`pxrdaudit`, `powder`**: combining-overbar and unspaced indices; P4₃ groups are tetragonal; special-position atoms whose
+  rounded coordinates differ by a digit are one atom.
+- **`refs`**: a DOI holds no year; a caption after the list is no entry; 'Inc.,' and 'Ltd.,' authors; in a numbered list a zone
+  axis, an index past the list and a mass number are no citations; a citation that fits several lettered entries is told so;
+  splitting a run keeps its drawings and fields once; the overwrite question is asked for marks made in the copy only.
+- **Spectroscopy**: a mode in parentheses belongs to the band before it; a pairing by position is information; a negation
+  governs its own band; a column headed by a cited source is that source's; `groups_of` keeps a group written before O3 / O4
+  and reads a period as the hydrate dot. `pxrd spectrum`: the last header line names the columns; stacked workbook spectra
+  are separate series; `##XYDATA=(XY..XY)`; a damaged OPUS block; a stable baseline at stiff settings.
+
+### Fixed — the windows
+- **A verdict clicked while the next entry (or paper) loads is saved under the entry it was made on**; it had replaced the
+  next record. The Manuscript page says what a run wrote; a radiation comment is counted only where it is written.
+- Tables: a folder, a paper or a file change clears what belonged to the last one; the bond-valence workbook button is on its
+  own tab; a symmetry-code label is text. Spectrum window: it stops when the folder changed under it; a kept fit goes back
+  onto its own curve only.
+- Server: triage import (a note on its own finding, a local verdict never overwritten, no guessing by code alone); the .pdf
+  workers are stopped for real and one crash is not cached as 'no text layer'; a paper is paired with a .cif by whole words;
+  same-stem spectrum exports no longer overwrite each other; the cache follows every module.
+
+### Fixed — the rest
+- `pxrd rruff --remove` deletes the store's own files and refuses a folder that is no store. The console's Mindat banner
+  uses the bundled snapshot's 120 days. `pxrd update --release` reports the release's version. A batch folder named with
+  brackets is searched as named.
+
+### Changed — the gates
+- **CI runs the unit tests** (`unittest discover`, a scratch data home, no network).
+- The corpus tools: a paper whose check raises stays in the record as 'error'; a `--papers` file is read by line; the output
+  folder is an argument or `$PXRD_CORPUS_OUT`; `corpus_spectra --build-windows` needs `--published`; the seeded-fault
+  harnesses score only what the fault introduced. The entry regression's vacuous cases can fail, and the entry writer and
+  the cell / radiation reader have unit tests of their own.
 
 ## [0.22.0] — 2026-12-11
 **A paper's analytical table is read whole, so the total it prints can arbitrate.** Five rounds on the table reader, each measured as
@@ -282,7 +385,7 @@ each read by hand, every one the fix intended or a larger plausible block winnin
   the reduction converts is still 14.58 in the paper's total); never an element printed in two valences (a total-iron row
   beside the FeO/Fe2O3 split); the corrected mean must lie inside the row's own printed range, and a mean equal to an end of
   its range is the reader's; the moved cell must improve the fit (a calculated C or B fits any gap); never on a basis read
-  off the formula's own sum. Over 1,316 local papers and proposals: one line, a real slip in a proposal's table; no paper
+  off the formula's own sum. Over 1,316 local papers: one line, a real slip in one table; no paper
   reader status moved (1,144 papers). Seeded faults (`tools/seed_faults.py`, which gains a 'typo' fault: the MEAN alone
   mistyped, its range and the printed total as the paper has them): a typo of 2 % caught 0 → 37 %, of 5 % 7 → 44 %; a value
   wrong everywhere (its range scaled too) of 2 % 0 → 21 %, of 5 % 7 → 21 %; above 10 % unchanged — there the formula itself
@@ -291,28 +394,28 @@ each read by hand, every one the fix intended or a larger plausible block winnin
 - The Total of an analytical table is read under the Mean column, as each constituent is ('Total 1.3 99.5' had given 1.3);
   `rows_add_up` (net of an O ≡ F, Cl the table deducts on its own line) decides the EPMA tab's 'the rows read miss the
   printed total' warning — a fluorine-bearing table had been warned about wrongly. Tables whose rows add to their total:
-  524 → 596 of 771 corpus, 98 → 105 of 142 proposals.
+  524 → 596 of 771 corpus, 98 → 105 of 142 in a second set of papers.
 
 ### Added — the paper's band assignments checked against themselves (`spectro.assignment_lines`, the spectroscopy section)
 - **Mode order** (a finding): a ν1 of SO4, PO4, CO3 or UO2 standing above every ν3 of the same group, both in its stretching
   region — the labels look swapped. None on the corpus (rare by nature); pinned by tests.
 - **Wrong mode number** (information): a band outside its mode's range in minerals where another mode of the same group holds
   it — only from a sentence making one assignment, with no second mode word, exception or negation, and only on ranges
-  verified or measured on ≥ 8 papers (silicates left out until ranges by polymerisation are sourced). Corpus + proposals:
+  verified or measured on ≥ 8 papers (silicates left out until ranges by polymerisation are sourced). Corpus + a second set of papers:
   6 lines on 5 papers, each the paper's own assignment (a sulfate ν1 at 1100 cm⁻¹, carbonate ν1 shoulders at 993 / 901 …).
 - **One band, two assignments** (information): two numbered modes of one group in two sentences (2 lines on the corpus).
 - Stated distances: an information line now gives the paper's value first and the relation's second ('O···O 2.78 Å stated
   for the band at 3330 cm⁻¹; Libowitzky (1999) gives 2.76 Å for it' — it had read 'stated 2.76 Å by Libowitzky'); a band
   PREDICTED from a distance and rounded ('predicts bands at about 3600 … for O···O = 3.153 Å') is compared with the relation's
-  own band for that distance (3579 cm⁻¹: reproduced) instead of being told the curve ends at 3592. Measured on the proposals:
-  27 cite a relation, 106 claims read, 63 reproduced; no proposal with a relation-and-distance sentence goes unread.
-- Measured, not built: a proposal's band list repeated with the same numbers in another document — 12 of 64 proposals,
-  every one the same mineral's own published paper or a reviewer's copy; none from a different mineral.
+  own band for that distance (3579 cm⁻¹: reproduced) instead of being told the curve ends at 3592. Measured on a second set
+  of papers: 27 cite a relation, 106 claims read, 63 reproduced; no paper with a relation-and-distance sentence goes unread.
+- Measured, not built: a paper's band list repeated with the same numbers in another document — 12 of 64 in the second
+  set, every one the same mineral's own paper or a copy of it; none from a different mineral.
 - Reader: two modes of one group named in a row with 'respectively'; 'symmetric and antisymmetric stretching' named jointly
   is a plain stretch; a textbook description of the free ion is not the mineral's; a water molecule's rocking is a libration.
 
 ### Fixed — how the band reader pairs a band with its assignment (`spectro.bands`)
-Measured on the band assignments of 111 proposals against the band library: of the assignments outside their mode's
+Measured on the band assignments of 111 papers of a second set against the band library: of the assignments outside their mode's
 range, 18 of 28 had been the reader's pairing, not the paper's; now none of the 10 left is. Across the corpus the reader
 assigns 2,859 bands (2,699 before), no stated-distance verdict and no paper-reader status moved.
 - A band in parentheses goes with the assignment whose words it stands in ('H–O–H bending (at 1675 cm⁻¹) vibrations of
