@@ -432,7 +432,16 @@ def _pair(sent, groups, asg):
     """{group index: [assignment per band]} — a run of bands takes the assignments that FOLLOW it when the
     words between say so ('… cm-1 are assigned to …'), else the ones BEFORE it ('The ν1 … occurs as a band
     at …'); a run of assignments is shared in order, or by all when it is one."""
-    toks = sorted([('G', g[0], g[1], k) for k, g in enumerate(groups)] + [('A', a[0], a[1], k) for k, a in enumerate(asg)], key=lambda x: (x[1], x[0]))
+    # a numbered mode in parentheses right after a band names THAT band ('the band at 833 cm-1 (ν1) and the band at 915 cm-1
+    # (ν3) are assigned to the uranyl ion'): its span runs on to the group named after it, across the next band, so the
+    # runs below would hand it to that one. It is kept out of the runs and given to its own band at the end
+    own_mode = {}                                                # {group index: (its assignment's index or None, the mode number)}
+    for k, g in enumerate(groups):
+        pm = None if g[3] else re.match(r'\s?\(\s?(?=ν[1-4])((?:[^()]|\([^()]{1,8}\)){1,40})\)', sent[g[1]:])
+        if pm and not re.search(r'ν[1-4].*ν[1-4]|\d{3}', pm.group(1)):
+            own_mode[k] = (next((n for n, a in enumerate(asg) if a[0] == g[1] + pm.start(1) and isinstance(a[3], int)), None), int(pm.group(1)[1]))
+    held = {n for n, _num in own_mode.values() if n is not None}
+    toks = sorted([('G', g[0], g[1], k) for k, g in enumerate(groups)] + [('A', a[0], a[1], k) for k, a in enumerate(asg) if k not in held], key=lambda x: (x[1], x[0]))
     runs = []
     for tk in toks:
         if runs and runs[-1][0] == tk[0] and (tk[0] == 'A' or (tk[1] - runs[-1][1][-1][2] <= 80 and ';' not in sent[runs[-1][1][-1][2]: tk[1]])):
@@ -563,6 +572,11 @@ def _pair(sent, groups, asg):
                     a_ = before[-1]
         if a_ is not None:
             out[k] = [a_] * len(g[2])
+    for k, (n, num) in own_mode.items():
+        if n is not None:
+            out[k] = [asg[n]] * len(groups[k][2])
+        elif any(isinstance(a[3], int) and a[3] != num for a in out.get(k, ())):
+            del out[k]                                           # the runs gave it another numbered mode than its own parentheses name
     return out
 
 
@@ -587,7 +601,18 @@ _SHAPE_CODE = ('sh', 'vs', 'vw', 's', 'm', 'w', 'br', 'vvw', 'm-s', 's-vs', 'w-m
 # 'no absorption band at ca. 1650 cm-1', 'the H-O-H bend near 1600 cm-1 is absent', 'the absence of bands at …': the
 # sentence states that the spectrum has NO band there. Read within the clause the numbers stand in.
 _CLAUSE = re.compile(r';|,\s(?:but|while|whereas|although|though)\b|\bbut\b|\bwhereas\b')
-_NEG_BEFORE = re.compile(r'\b(?:no|absence of|lack(?:s|ing)? (?:of )?|lack of|without|devoid of|free of|neither)\b[^;]{0,90}$', re.I)
+# the negation must GOVERN the band: its noun is a band word within a few adjectives ('no absorption band at', 'the absence
+# of the H-O-H bending vibration near', 'no evidence of'), or the number follows at once ('no 1630 cm-1 band'). 'no doubt
+# that the band at', 'no hydroxyl groups, and the band at', 'no splitting of the band at' say nothing of the band's absence
+_NEG_BEFORE = re.compile(r'\b(?:no|absence of|lack(?:s|ing)?(?: of)?|without|devoid of|free of|neither)\s(?:'
+                         r'(?:(?:the|an?|any|such)\s)?(?:(?!(?:of|that|and|or|in|to|for|with|from|as|is|are|was|were|has|have|the|an?|this|these|those|more|less|fewer|longer)\b)[^\s,;:()]+\s){0,5}?'
+                         r'(?:bands?|peaks?|absorptions?|features?|signals?|lines?|maxim(?:a|um)|shoulders?|vibrations?|modes?|stretch(?:es|ing)?|bend(?:s|ing)?|evidence|indications?|signs?|traces?)\b[^;]{0,90}'
+                         r'|(?:(?!(?:longer|more|less|doubt)\b)[A-Za-z][A-Za-z-]*\s){0,2}[(~∼≈]?\s?)$', re.I)
+# … or the group whose band it would be ('no molecular water was detected (1630 cm-1)') — but a band named after it as
+# standing ('with no carbonate present the band at 1635 cm-1 is assigned to …') is a band of the spectrum
+_NEG_GROUP = re.compile(r'\b(?:no|absence of|lack(?:s|ing)?(?: of)?|without|devoid of|free of)\s(?:any\s|the\s|molecular\s|free\s|structural\s){0,2}'
+                        r'(?:water|H2O|hydroxyls?|OH|carbonate|CO3|ammonium|NH4|nitrate|NO3|hydronium|H3O)\b(?![^;,]*\b(?:bands?|peaks?|shoulders?|and|is|are)\b)[^;,]{0,60}$', re.I)
+_NEG_NOT = re.compile(r'\b(?:splitting|split|shifts?|shifted|changes?|broadening|doubt|differences?)\b|,\s?(?:and|so|hence|thus|therefore|which)\b|\band\s(?:the|a)\s(?:\S+\s){0,2}(?:band|peak|shoulder)', re.I)
 _NEG_AFTER = re.compile(r'^[^;]{0,70}?\b(?:(?:is|are|was|were|being)\s+(?:completely\s+|entirely\s+)?(?:absent|missing|lacking)|(?:is|are|was|were)\s+not\s+(?:observed|present|detected|seen|found|visible|recorded|apparent)|'
                         r'(?:is|are|was|were)\s+absent|not\s+(?:observed|detected|present))\b', re.I)
 
@@ -600,7 +625,8 @@ def _negated(sent, g, groups=()):
         lo = m.end()
     m = _CLAUSE.search(sent, g[1])
     hi = m.start() if m else len(sent)
-    if _NEG_BEFORE.search(sent[lo: g[0]]) or _NEG_AFTER.search(sent[g[1]: hi]):
+    nb = _NEG_BEFORE.search(sent[lo: g[0]])
+    if (nb and not _NEG_NOT.search(nb.group(0))) or _NEG_GROUP.search(sent[lo: g[0]]) or _NEG_AFTER.search(sent[g[1]: hi]):
         return True
     later = [h for h in groups if g[1] <= h[0] < hi and not h[3]]
     if not later:
@@ -632,7 +658,7 @@ def _sentence_bands(sent, tech=None):
             a = pairs[k][n] if k in pairs else None
             if sh not in _SHAPE_CODE and not (sh and _SHAPE.fullmatch(sh)):
                 # the number's own parentheses name what it is (read in the sentence: the item's copy is lower-cased)
-                pm = re.search(r'(?<![\d.])%s(?:\s?cm-1)?\s?\(\s?([A-Za-z][^()]{0,30})\)' % re.escape(('%g' % p)), sent[g[0]: g[1] + 40])
+                pm = re.search(r'(?<![\d.])%s(?:\s?cm-1)?\s?\(\s?([A-Za-zν][^()]{0,30})\)' % re.escape(('%g' % p)), sent[g[0]: g[1] + 40])
                 own_a = _assignments(pm.group(1)) if pm else []
                 if len(own_a) == 1:
                     a = own_a[0]
@@ -834,21 +860,27 @@ def _lib_claims(s, sents, k):
     def mk(m, band=None, paired=''):
         return Claim(rel, float(m.group(1)), m.group(1), _dec(m.group(1)), band, None, paired, s)
     # '~2.66 Å (3028 cm-1) and ~2.72 Å (3253 cm-1)'
-    beside = {}
+    beside = {}; theirs = set()
     for m in re.finditer(pat + r'\s?Å?\s?\(\s?(?:from |for |at )?(\d{4}) cm-1\s?\)', head):
-        beside[m.start(1)] = float(m.group(2))
-    if beside and len(beside) == len(ds):
+        beside[m.start(1)] = float(m.group(2)); theirs.add(m.start(2))
+    if beside and len(beside) == len(ds) and all(m.start(1) in beside for m in ds):
         return [mk(m, beside[m.start(1)], 'band') for m in ds]
+    # a band in parentheses beside a distance that is not one of `ds` ('>3.0 Å (3550 cm-1)', the other form's distance) is
+    # that distance's: never offered to another one below
+    free = [g for g in _band_groups(s) if not g[3] and not any(g[0] <= p < g[1] for p in theirs)]
     if len(ds) == 2 and (re.search(r'(?:\d\s?Å?\s?-|\bto|\band)\s?[~∼≈>]?\s?$', head[max(0, ds[1].start(1) - 7): ds[1].start(1)])
                          and re.search(r'\brang|between|\bvary|\bvaries|from\s?[~∼≈>]?\s?\d\.\d|\d\s?Å?\s?-\s?[~∼≈>]?\s?\d\.\d', head)):
         return [mk(m, None, 'range') for m in ds]
-    nums = [p for g in _band_groups(s) if not g[3] and g[0] < ds[0].start(1) for p, _sh in g[2] if 2000 <= p <= 3800]
-    if nums and len(nums) == len(ds):
+    nums = [p for g in free if g[0] < ds[0].start(1) for p, _sh in g[2] if 2000 <= p <= 3800]
+    # a band of its own between two of the distances ('… distances of 2.90 and 2.79 Å, whereas the broad band at 2950 cm-1
+    # gives 2.64 Å'): the later distance is that band's, and the bands before the first distance are no list in its order
+    mid = any(ds[0].end(1) < g[0] < ds[-1].start(1) and any(2000 <= p <= 3800 for p, _sh in g[2]) for g in free)
+    if nums and len(nums) == len(ds) and not mid:
         return [mk(m, p, 'list' if len(ds) > 1 else 'single') for m, p in zip(ds, nums)]
     if not nums:
         # the distance first, its bands after: '2.70 Å was derived from the band at 3400 cm-1', 'distances of 2.65 and
         # 2.75 Å, calculated from the bands at 3338 and 3057 cm-1' — the words between must say the one comes from the other
-        after = [g for g in _band_groups(head) if not g[3] and g[0] > ds[-1].end(1)]
+        after = [g for g in _band_groups(head) if not g[3] and g[0] > ds[-1].end(1) and not any(g[0] <= p < g[1] for p in theirs)]
         if after and re.search(_FROM, head[ds[-1].end(1): after[0][0]]):
             nums = [p for g in after for p, _sh in g[2] if 2000 <= p <= 3800]
             if nums and len(nums) == len(ds):
@@ -903,6 +935,8 @@ def check_claims(text, _split=None):
     for r in out:
         c = r['claim']
         if r['status'] == 'off' and r['grade'] == 'info' and c.paired == 'band' and c.relation[:3] in proved and r['calc'] is not None and abs(r['calc'] - c.dist) >= MIN_DIFF:
+            if c.relation == 'bc' and c.mode is None and min(abs(bc_nu1(c.band) - c.dist), abs(bc_nu3(c.band) - c.dist)) < MIN_DIFF:
+                continue                                         # the mode is the reader's, from an assignment elsewhere: a finding only when NEITHER relation gives the stated value
             r['grade'] = 'flag'
             # the information form '… stated for the band at N cm⁻¹; <relation> gives D Å for it (information)' as a finding
             r['line'] = re.sub(r'; (.+?) gives (\S+ Å) for it \(information\)$', r' vs \2 by \1', r['line'])
@@ -1032,7 +1066,7 @@ def _judge_lib(cs, sents, k):
             continue
         if abs(r['calc'] - c.dist) < (CTX_DIFF if c.paired == 'ctx' else MIN_DIFF):
             r['status'] = 'reproduced'; continue
-        if c.paired in ('list', 'ctx') and len(paired) >= 3 and len(off) == 1 and len(ok) >= 2:
+        if c.paired == 'list' and len(paired) >= 3 and len(off) == 1 and len(ok) >= 2:   # the sentence's own list only: bands of the sentence before are paired by count
             r['status'] = 'outlier'; r['grade'] = 'flag'
             r['line'] = ('%s %s Å for the band at %g cm⁻¹ vs %s Å by %s — the other %d pairs reproduce; %s Å is what a band at %.0f cm⁻¹ gives'
                          % (what, c.text, c.band, _fmt(r['calc'], c.decimals), LIB, len(ok), c.text, inv(c.dist)))
@@ -1117,7 +1151,7 @@ def check_lines(text, ex=None, cif=None, path=None, structure=None):
     except Exception:
         pass
     try:
-        about += assignment_lines(own)
+        about += assignment_lines(own, dict(zip(sp[1], sp[0])))
     except Exception:
         pass
     try:
@@ -1597,6 +1631,11 @@ def _other_species_column(header, stem):
     literature's bands set beside the paper's, never read as the paper's own."""
     if re.search(r'\(\s*[A-Z][^()]*\d{4}[a-z]?\s*\)|\bet al\b|\[\d+\]', header):
         return True
+    # a year anywhere in the header ('IR (Áuthor 1999)', 'Author and Other (2004)': the capital need not be ASCII, the year
+    # need not share the name's parentheses — never a wavenumber or a laser line), or the words for another work's values
+    if re.search(r'(?<![\d.–−-])(?:1[89]|20)\d{2}[a-z]?(?![\d.]|\s?(?:cm|nm|[–−-]\s?\d))', header) or \
+            re.search(r'\blit\b|\bliterature|\bpublished|\bprevious|\bearlier\b|\bfree[- ]ion', header, re.I):
+        return True
     from pxrd_review import mineral_names as MN
     for w in _NAME_WORD.findall(header):
         tok, _affix = MN._clean_affix(w)
@@ -1645,8 +1684,36 @@ def _near_copy(a, b):
     return bool(wa and wb) and len(wa & wb) >= 0.9 * max(len(wa), len(wb)) and set(re.findall(r'\d{3,4}', a)) == set(re.findall(r'\d{3,4}', b))
 
 
-def assignment_lines(own):
-    """Lines on the paper's own band assignments set against each other and against the mode's range (see above)."""
+def _own_words(b):
+    """A band whose numbered mode and group are its sentence's own words: a table row, or a sentence in which the group
+    stands beside the mode number ('ν3 (PO4)3-', 'ν1 symmetric stretching of SO4', 'uranyl ν1') with no band between the
+    two, and which makes ONE assignment — or lists the modes of that one group for as many bands, 'respectively'. A mode
+    that takes its group from further on, across a band ('the ν3 … at 915 cm-1 and the ν1 (PO4)3- … at 1004 cm-1'), may
+    be a mode of the group the sentence BEFORE named; which band of a sentence of several assignments is whose is the
+    reader's pairing."""
+    s = b.sentence
+    if s.startswith('table row'):
+        return True
+    asg = _assignments(s)
+    if len(asg) != 1 and not (re.search(r'respectively', s) and all(a[2] == b.family and isinstance(a[3], int) for a in asg) and
+                              sum(len(g[2]) for g in _band_groups(s) if not g[3]) == len(asg)):
+        return False
+    for m in _MODE_NUM.finditer(s):
+        if int(m.group(1)) != b.mode:
+            continue
+        for f0, f1, fam in _family_hits(s):
+            if fam != b.family or (m.start() < f1 and f0 < m.end()):
+                continue
+            after = f0 >= m.end()
+            gap = s[m.end(): f0] if after else s[f1: m.start()]
+            if len(gap) <= (60 if after else 12) and not re.search(r'\d{3}|cm-1|;', gap):
+                return True
+    return False
+
+
+def assignment_lines(own, quote=None):
+    """Lines on the paper's own band assignments set against each other and against the mode's range (see above).
+    `quote`: {normalised sentence: the sentence as the paper prints it}, for the words a finding quotes."""
     own = [b for b in own if b.own and b.family and b.mode and b.family not in _SKIP_FAM]
     lines = []
     for fam in ORDERED:
@@ -1658,9 +1725,14 @@ def assignment_lines(own):
         inside = lambda p: reg[0] - 60 <= p <= reg[1] + 60
         if all(inside(p) for p in n1 + n3) and max(n3) < min(n1):
             b1 = next(b for b in own if b.family == fam and b.mode == 1)
-            lines.append('mode order: ν1 of %s at %s cm⁻¹ vs ν3 at %s cm⁻¹ — the symmetric stretch stands above every antisymmetric one, '
-                         'where in %s it lies below: the two labels look swapped ‘%s’' % (fam, ', '.join('%g' % p for p in n1), ', '.join('%g' % p for p in n3), fam,
-                                                                                        _short(b1.sentence, '%g' % b1.pos, 80)))
+            said_so = _short((quote or {}).get(b1.sentence, b1.sentence), '%g' % b1.pos, 80)
+            if all(_own_words(b) for b in own if b.family == fam and b.mode in (1, 3)):
+                lines.append('mode order: ν1 of %s at %s cm⁻¹ vs ν3 at %s cm⁻¹ — the symmetric stretch stands above every antisymmetric one, '
+                             'where in %s it lies below: the two labels look swapped ‘%s’' % (fam, ', '.join('%g' % p for p in n1), ', '.join('%g' % p for p in n3), fam, said_so))
+            else:                                                # a mode whose group is read from the words around it, or one of several assignments of its sentence: a word, never a finding
+                lines.append('mode order: ν1 of %s at %s cm⁻¹ stands above ν3 at %s cm⁻¹ as the sentences are read, where in %s the symmetric stretch lies below the '
+                             'antisymmetric one — a sentence here names several assignments, or leaves the group of a mode to the words around it (information) ‘%s’'
+                             % (fam, ', '.join('%g' % p for p in n1), ', '.join('%g' % p for p in n3), fam, said_so))
     said = set()
     for b in own:
         if (b.pos, b.family, b.mode) in said or b.family in RANGE_GROUPS_OUT:

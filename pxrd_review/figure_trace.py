@@ -504,6 +504,16 @@ def _vector_curve(fig, box, seed=None):
         xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
         if len(pts) <= 5 and (max(ys) - min(ys) < 1.5 or max(xs) - min(xs) < 1.5):
             continue                                             # a straight stroke along an axis: a frame line, a tick, a grid line
+        # … and so is a path made of such strokes only, some along one axis and some along the other: two axes drawn as
+        # one open L, three sides of a frame, an axis with its ticks. It spans every column of the frame and would be
+        # taken for the curve. (A piece of a curve lying flat on its baseline runs along ONE axis: it stays.) A line item
+        # gives its two ends, so the strokes are the points taken two by two — what lies between two items is a join or
+        # a jump, not a stroke
+        def frame_lines(segs):
+            across = lambda a, b: min(abs(b[0] - a[0]), abs(b[1] - a[1])) > 0.02 * max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+            return not any(across(a, b) for a, b in segs) and any(abs(b[0] - a[0]) >= 1.5 for a, b in segs) and any(abs(b[1] - a[1]) >= 1.5 for a, b in segs)
+        if frame_lines(list(zip(pts, pts[1:]))) or (len(pts) % 2 == 0 and frame_lines([(pts[i], pts[i + 1]) for i in range(0, len(pts), 2)])):
+            continue
         units.append((col, pts))
     if not units:
         return None

@@ -217,6 +217,33 @@ class CheckSheet(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_a_number_printed_on_a_category_limit_fits_either_word(self):
+        from tests.xl_eval import Book
+        tmp = tempfile.mkdtemp(prefix='gd_')
+        try:
+            res = G.prepare(wt='SiO2=100', n=1.55)
+            def said(ci, word):
+                b = Book(G.write_xlsx(res, os.path.join(tmp, 'e.xlsx'), 'q', {'ci': ci, 'category': word}))
+                lab = {c.value: c.row for c in b.wb['check']['A'] if isinstance(c.value, str)}
+                return b.value('check', 'E%d' % lab['category'])
+            # 0.018 and 0.023 both print as 0.02: 'superior' and 'excellent' are both the word of a printed 0.02
+            for ci, word in ((0.02, 'superior'), (0.02, 'excellent'), (-0.04, 'excellent'), (-0.04, 'good'), (0.06, 'good'), (0.08, 'fair'), (0.08, 'poor')):
+                self.assertTrue(said(ci, word).startswith('ok'), (ci, word, said(ci, word)))
+            # off the limit, or a word two categories away, it is still the paper's arithmetic
+            for ci, word in ((0.021, 'superior'), (0.02, 'good'), (0.04, 'superior'), (0.039, 'good'), (0.02, 'poor')):
+                self.assertTrue(said(ci, word).startswith('PROBLEM'), (ci, word, said(ci, word)))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class OxideMapping(unittest.TestCase):
+    def test_a_pair_typed_after_a_space_is_still_mapped(self):
+        tight = G.prepare(formula='Zn=1,S=1', oxide='Zn=Zn,S=S', n=2.37, density=4.1)
+        loose = G.prepare(formula='Zn=1, S=1', oxide=' Zn = Zn , S = S ', n=2.37, density=4.1)
+        self.assertEqual([r[0] for r in loose['rows']], ['Zn', 'S'])                     # not SO3: the sulfide keeps its S
+        self.assertEqual([(r[0], round(r[1], 6)) for r in loose['rows']], [(r[0], round(r[1], 6)) for r in tight['rows']])
+        self.assertAlmostEqual(loose['fw'], 65.38 + 32.06, delta=0.1)
+
 
 if __name__ == '__main__':
     unittest.main()

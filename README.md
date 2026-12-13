@@ -702,7 +702,7 @@ as a chemist writes it, subscripts and charges in place.
   downloaded once, the processed spectra kept as one compact store (some 300 MB) in the tool's cache (`<data home>/.cache/rruff/`,
   or `$PXRD_RRUFF_STORE`), found from then on whatever folder is open. `--ir` adds the infrared collection (RAW only on RRUFF's
   side, so always kept), `--raw` keeps the Raman RAW spectra too, `--sets` names the sets, `--status` says what is held, `--remove`
-  deletes it. This is the one download the tool makes beyond Mindat and GitHub, and only when asked. Please cite Lafuente,
+  deletes the store's own files (a folder that holds anything else stays, and one that is no store is refused). This is the one download the tool makes beyond Mindat and GitHub, and only when asked. Please cite Lafuente,
   Downs, Yang & Stone (2015), *The power of databases: the RRUFF project*, when its spectra are used.
 - **A Thermo OMNIC copy** (`RRUFFLib.lbd` + `.lbt`), looked for at `$PXRD_RRUFF_DIR`, then where it was last found, then a `RRUFF`
   folder beside or above the open folder, `~/RRUFF`, and two levels under Desktop, Documents, Downloads and home (once per
@@ -766,6 +766,7 @@ outputs** (hand-made tracked changes / comments are kept; tool comments are refr
 python3 -m pxrd_review.annotate_review "/path/to/entries"             # -> <folder>/review_out (copies)
 python3 -m pxrd_review.annotate_review "/path/to/entries" --id Innnnnn
 python3 -m pxrd_review.annotate_review "/path/to/entries" --inplace   # edit the originals instead
+python3 -m pxrd_review.annotate_review "/path/to/entries" --pdf-root "/path/to/papers"   # the entries folder holds no .pdf
 ```
 Flagged entries are saved as **`<name>_edited.docx`** (the ones with a comment /
 highlight), so they stand out at a glance in the `review_out/` listing; clean
@@ -1453,8 +1454,9 @@ Run it after touching `pxrd_review/extra_checks.py`, `pxrd_review/cell_lambda_ch
   "from the powder data" — these WIN over a stray "single-crystal" word elsewhere in
   the snippet), then **positive** single-crystal cues (single-crystal/SCXRD/centroids/
   "N reflections"), then a hedged "refined unit-cell … space group" guess. A docx
-  **FLAG** fires ONLY on a *definitive* single-crystal cell (positive SC cue, no powder
-  cue) that ALSO has a same-phase powder cell reported (sorted-axis match within 10 %,
+  **FLAG** fires ONLY on a single-crystal cell (a positive SC cue, or the hedged label,
+  and no powder cue) that ALSO has a powder cell reported for the same phase — never a
+  cell the paper tags or introduces as another species' (sorted-axis match within 10 %,
   differing >tol) — "used the SCXRD cell; powder cell a=… exists". Everything else
   SCXRD-looking is a console/GUI **note**, never a docx flag. Validated: Part 1 = 1
   flag (I003632, "centroids of 1089 reflections" + a cubic powder cell), validation set = 2

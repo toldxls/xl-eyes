@@ -81,9 +81,34 @@ function savePrefs() {
 function status(msg, bad) {
   const s = $('#sp-status'); s.textContent = msg || ''; s.title = msg || ''; s.style.color = bad ? 'var(--danger)' : '';
 }
+// ---- the folder this window stands on ------------------------------------------------
+// The server works in ONE folder — the one the main window has open — and this window names its files by NAME only. When
+// the main window opens another folder, a name sent from here is read from THAT folder: a spectrum of the same name there
+// is fitted under the curve drawn here, and an export goes into its review_out. So the folder is asked again before
+// anything of a folder is read, fitted or written (FOLDER_BOUND), when the window is come back to, and whenever the lists
+// are loaded. A window left on another folder stops there and says so; the work in hand is kept under the folder it
+// belongs to. A window started with no folder open holds nothing of one (spectra opened here only): it goes on.
+const FOLDER_BOUND = /^\/api\/sp\/(process|fit|d2|export|series|bands|fig\/)/;
+function folderMoved(now) {
+  if (SP.moved == null) { clearTimeout(workTimer); keepWork(); }
+  SP.moved = now || '';
+  SP.movedMsg = 'another folder is open in the main window (' + (now || 'none') + '): nothing more is read, fitted or written from this window, which is still on '
+    + SP.state.folder + ' — click this line to start again in the open folder; the fit in hand is kept with the folder it belongs to';
+  status(SP.movedMsg, true); $('#sp-status').style.cursor = 'pointer';
+  return new Error(SP.movedMsg);
+}
+async function folderStill() {
+  if (SP.moved != null) { status(SP.movedMsg, true); return false; }
+  if (!SP.state || !SP.state.folder) return true;
+  let s = null;
+  try { s = await fetch('/api/sp/state').then(r => r.json()); } catch (_) {}     // no answer: the request that follows says so itself
+  if (SP.moved == null && s && typeof s === 'object' && 'folder' in s && (s.folder || '') !== SP.state.folder) folderMoved(s.folder);
+  return SP.moved == null;
+}
 async function api(url, body) {
   SP.busy++; document.body.style.cursor = 'progress';
   try {
+    if (FOLDER_BOUND.test(url) && !(await folderStill())) throw new Error(SP.movedMsg);
     const r = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     let j = null;
     try { j = await r.json(); } catch (_) {}
@@ -115,7 +140,9 @@ function fitOpts(reg) {
 
 // ---- loading -----------------------------------------------------------------
 async function loadState(pick) {
-  const s = SP.state = await api('/api/sp/state');
+  const was = SP.state, s = await api('/api/sp/state');
+  if (was && was.folder && (s.folder || '') !== was.folder) throw folderMoved(s.folder);      // the lists of another folder are not put under the curve of this one
+  SP.state = s;
   const fsel = $('#sp-file'); fsel.textContent = '';
   fsel.append(el('option', { value: '' }, s.files.length ? 'choose a spectrum…' : 'no spectrum file in the folder — Open file…'));
   for (const f of s.files) fsel.append(el('option', { value: f.name }, f.name + (f.source === 'upload' ? '  (opened here)' : '')));
@@ -163,24 +190,39 @@ const workKey = () => ((SP.state && SP.state.folder) || '') + '|' + SP.file + '|
 const asFitted = r => ({ lo: r.lo, hi: r.hi, comps: r.comps.map(bare), local: r.local || $('#sp-local').value, share_width: !!r.share_width, share_eta: !!r.share_eta,
   max_fwhm: r.max_fwhm || null, min_fwhm: r.min_fwhm || null, refine: r.refine || '', converged: r.fit ? r.fit.converged : r.converged !== false,
   base: r.fit ? r.fit.base : r.base0 || null, x0: r.fit ? r.fit.x0 : r.x0 });
+// A file NAME is not a spectrum: another file opened under the same name, a file replaced on disk and a second curve
+// traced off one page all come under the name a fit was kept by. So the kept fit carries a mark of its curve — the file's
+// own intensities as read (before any cleaning: the same whatever the options, and in whatever order the axis runs),
+// counted and hashed — and goes back only onto that curve.
+function curveMark(d) {
+  if (!d || !Array.isArray(d.raw)) return '';
+  let a = 0, b = 0;
+  for (const v of d.raw) {
+    let h = 2166136261; const t = String(v);
+    for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+    a ^= h; b = (b + (h >>> 0)) % 4294967296;
+  }
+  return d.raw.length + ':' + (a >>> 0).toString(36) + ':' + b.toString(36);
+}
 let workTimer = null;
 function saveWork() {
   clearTimeout(workTimer);
   if (!SP.ready || !SP.file || !SP.d) return;
-  workTimer = setTimeout(() => {
-    if (!SP.ready || !SP.file || !SP.d) return;
-    try {
-      const all = JSON.parse(localStorage.getItem(WORK) || '{}'), key = workKey();
-      const regs = SP.regions.filter(r => r.comps.length);
-      if (regs.length) {
-        const how = regs.map(asFitted);
-        all[key] = { t: Date.now(), s: { options: Object.assign(opts(), { groups: undefined, regions: how.map(h => Object.assign({}, h, { comps: undefined })) }),   // the pick is the folder's, not this file's
-          fits: how.map(h => ({ lo: h.lo, hi: h.hi, baseline: h.base, x0: h.x0, converged: h.converged, components: h.comps })) } };
-      } else delete all[key];
-      for (const k of Object.keys(all).sort((a, b) => all[b].t - all[a].t).slice(12)) delete all[k];
-      localStorage.setItem(WORK, JSON.stringify(all));
-    } catch (_) {}
-  }, 300);
+  workTimer = setTimeout(keepWork, 300);
+}
+function keepWork() {
+  if (!SP.ready || !SP.file || !SP.d) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(WORK) || '{}'), key = workKey(), mark = curveMark(SP.d);
+    const regs = SP.regions.filter(r => r.comps.length);
+    if (regs.length) {
+      const how = regs.map(asFitted);
+      all[key] = { t: Date.now(), c: mark, s: { options: Object.assign(opts(), { groups: undefined, regions: how.map(h => Object.assign({}, h, { comps: undefined })) }),   // the pick is the folder's, not this file's
+        fits: how.map(h => ({ lo: h.lo, hi: h.hi, baseline: h.base, x0: h.x0, converged: h.converged, components: h.comps })) } };
+    } else if (!(all[key] && all[key].c && all[key].c !== mark)) delete all[key];     // a fit kept for another curve of this name stays until this one has its own
+    for (const k of Object.keys(all).sort((a, b) => all[b].t - all[a].t).slice(12)) delete all[k];
+    localStorage.setItem(WORK, JSON.stringify(all));
+  } catch (_) {}
 }
 // A curve read off a figure is held by the server in memory only. The page keeps its points (per folder), gives them back
 // to a server that has been started again, and the curve is in the list as before — with the fit that was left on it.
@@ -204,9 +246,17 @@ async function restoreFigures() {
   return n;
 }
 async function restoreWork() {
-  let w = null;
-  try { w = (JSON.parse(localStorage.getItem(WORK) || '{}'))[workKey()]; } catch (_) {}
-  if (!w || !w.s || !Array.isArray(w.s.fits) || !w.s.fits.length) return;
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem(WORK) || '{}') || {}; } catch (_) {}
+  const mark = curveMark(SP.d), kept = w => !!(w && w.s && Array.isArray(w.s.fits) && w.s.fits.length);
+  let w = all[workKey()], other = false;
+  if (kept(w) && w.c && w.c !== mark) { w = null; other = true; }      // kept for another curve that came under this name (one kept before the mark goes back as it did)
+  // a spectrum opened here is the window's, not a folder's: its fit kept while another folder was open is its fit still — the same curve, by its mark
+  if (!kept(w) && SP.state && (SP.state.files.find(f => f.name === SP.file) || {}).source === 'upload') {
+    const tail = '|' + SP.file + '|' + SP.series;
+    w = Object.keys(all).filter(k => k.endsWith(tail) && kept(all[k]) && all[k].c === mark).map(k => all[k]).sort((p, q) => q.t - p.t)[0];
+  }
+  if (!kept(w)) { if (other) status('the fit kept under this name is of another spectrum (not this curve): it is not put on this one'); return; }
   await applySession(w.s, null, true);
   const n = SP.regions.reduce((k, r) => k + r.comps.length, 0);
   if (n) status('the fit left on this spectrum is back (' + n + ' band' + (n === 1 ? '' : 's') + ', as they stood) — Clear removes a region');
@@ -411,6 +461,8 @@ async function process(resetView) {
     }
     keepFigure(d);
     const same = !resetView && before && sameCurve(before, d);   // the manuscript or the .cif beside it changed, not the curve
+    // … but what the manuscript states has: the 'stated in the manuscript' lines of each fit are of the one chosen before
+    const restated = same && JSON.stringify(before.stated.map(b => b.pos)) !== JSON.stringify(d.stated.map(b => b.pos));
     SP.d = d; SP.d2 = null;
     if (!same) SP.gen++;                                     // a fit still on its way is of the curve before
     if (resetView || !SP.view) SP.view = [d.x[0], d.x[d.x.length - 1]];
@@ -430,6 +482,7 @@ async function process(resetView) {
     const stale = !resetView && !same ? SP.regions.filter(r => r.comps.length) : [];
     for (const r of stale) r.dirty = true;
     draw(); renderResult(); savePrefs();
+    if (restated) for (const r of SP.regions) if (r.fit && r.comps.length && !r.dirty) relabel(r);      // asked again, nothing fitted: the comparison with the manuscript chosen now
     loadLib();
     if (SP.layers.d2) loadD2();
     if ($('#sp-live').checked) for (const r of stale) fitRegion(r, r.comps, { refine: 'heights', keep_dead: true });
@@ -1226,7 +1279,7 @@ async function upload(file) {
 function openOutput(n) {
   if (/\.json$/.test(n)) return loadSession(n);
   if (/\.(txt|svg)$/.test(n)) { window.open('/api/sp/file?name=' + enc(n), '_blank'); return; }
-  fetch('/api/sp/open?file=' + enc(n), { method: 'POST' }).then(r => { if (!r.ok) status('that file is no longer in review_out', true); }).catch(() => {});
+  folderStill().then(ok => { if (ok) fetch('/api/sp/open?file=' + enc(n), { method: 'POST' }).then(r => { if (!r.ok) status('that file is no longer in review_out', true); }).catch(() => {}); });
 }
 const outputTitle = n => /\.json$/.test(n) ? 'reopen this session: its options and bands as they were written' : /\.(txt|svg)$/.test(n) ? 'show ' + n + ' in a new tab' : 'open ' + n;
 function listOutputs(names) {
@@ -1358,6 +1411,7 @@ function wire() {
   $('#sp-formula').addEventListener('change', () => { keepChem(); saveWork(); loadLib(); });
   $('#sp-formula').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); e.stopPropagation(); });
   $('#sp-open').addEventListener('click', () => $('#sp-upload').click());
+  $('#sp-status').addEventListener('click', () => { if (SP.moved != null) location.replace('/spectra'); });     // left on another folder: started again in the open one
   wireRruff();
   // the 'more ▾' and 'Chem search' popovers close on a click elsewhere or Escape (a <details> stays open until its summary is clicked again)
   for (const pop of document.querySelectorAll('details.pop')) {
@@ -2132,5 +2186,6 @@ loadPrefs(); showBaselineRows(); wire();
 // and says it is closing ONLY when the main window is already gone: closing the spectrum window beside an open main
 // window must never start the server's shutdown.
 setInterval(() => fetch('/api/ping').catch(() => {}), 15000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) fetch('/api/ping').catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { fetch('/api/ping').catch(() => {}); folderStill(); } });
+window.addEventListener('focus', () => { folderStill(); });             // come back to: said at once when the main window has moved to another folder
 window.addEventListener('pagehide', () => { try { if (!window.opener || window.opener.closed) navigator.sendBeacon('/api/closing'); } catch (_) {} });

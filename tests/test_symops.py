@@ -175,11 +175,12 @@ class SettingVariants(unittest.TestCase):
         from pxrd_review import symops as SO
         self.assertEqual(len(SO.setting_variants('P21/c')), 1); self.assertEqual(len(SO.lookup('P21/c')), 9)
         self.assertEqual(SO.absences('P21/c', [(0, 1, 0), (1, 0, 1), (1, 0, 0), (0, 0, 1), (1, 1, 1)]), [(0, 1, 0), (1, 0, 1), (0, 0, 1)])   # 0k0 k odd, h0l l odd (00l among them)
-        self.assertEqual(SO.absences('P21/n', [(1, 0, 1), (1, 0, 2), (0, 1, 0)]), [(1, 0, 2), (0, 1, 0)])
+        # 'P21/n', 'I2/a', 'P21' are written for unique axis b and for unique axis c alike (`UniqueAxis` below): b named here
+        self.assertEqual(SO.absences('P21/n', [(1, 0, 1), (1, 0, 2), (0, 1, 0)], 'b'), [(1, 0, 2), (0, 1, 0)])
         self.assertEqual(SO.absences('C2/c', [(1, 0, 1), (2, 0, 1), (1, 1, 0), (0, 1, 0), (2, 0, 2)]), [(1, 0, 1), (2, 0, 1), (0, 1, 0)])
-        self.assertEqual(SO.absences('I2/a', [(1, 0, 1), (1, 0, 0), (1, 1, 1)]), [(1, 0, 1), (1, 0, 0), (1, 1, 1)])
+        self.assertEqual(SO.absences('I2/a', [(1, 0, 1), (1, 0, 0), (1, 1, 1)], 'b'), [(1, 0, 1), (1, 0, 0), (1, 1, 1)])
         self.assertEqual(SO.absences('C2/m', [(1, 0, 0), (2, 1, 0), (1, 1, 0)]), [(1, 0, 0), (2, 1, 0)])
-        self.assertEqual(SO.absences('P21', [(0, 1, 0), (0, 2, 0), (1, 0, 0)]), [(0, 1, 0)])
+        self.assertEqual(SO.absences('P21', [(0, 1, 0), (0, 2, 0), (1, 0, 0)], 'b'), [(0, 1, 0)])
         # 'P21/b' names unique axis a OR c: both readings stay, and only what both forbid is reported
         self.assertEqual(len(SO.setting_variants('P21/b')), 2)
         self.assertEqual(SO.absences('P21/b', [(0, 1, 0), (0, 0, 1), (1, 0, 0)]), [(0, 1, 0)])
@@ -201,3 +202,85 @@ class SettingVariants(unittest.TestCase):
                               "Testite is triclinic, space group P-1, a 9.643(6), b 10.1, c 12.2.", 'Testite')[0])
         self.assertIsNone(own("The hydroxyl analogue of tobermorite (space group B11m, a 6.7, b 7.4, c 22.7). "
                               "Hydroxylgugiaite is orthorhombic, space group Pnma, a 5.1, b 6.2, c 7.3.", 'Hydroxylgugiaite')[0])
+
+
+class UniqueAxis(unittest.TestCase):
+    """A short monoclinic symbol without a 'b' or 'c' glide does not say which axis is unique: 'P21/n'
+    is P 1 21/n 1 (β oblique) or P 1 1 21/n (γ oblique), and a line allowed in the one is forbidden in
+    the other. Without the axis a line is absent only when both readings forbid it; the cell's own
+    angles name the axis."""
+
+    def test_a_line_is_absent_only_when_both_settings_forbid_it(self):
+        from pxrd_review import symops as SO
+        truth = SO.lookup('P 1 1 21/n')[0]                                  # unique axis c
+        allowed = [(1, 0, 2), (2, 0, 1), (0, 1, 1), (1, 1, 0), (0, 2, 0)]
+        self.assertFalse(any(SO.absent(truth, t) for t in allowed))
+        self.assertEqual(SO.absences('P21/n', allowed), [])                 # h0l with h + l odd: forbidden with b unique only
+        self.assertEqual(SO.absences('P21/n', allowed, 'c'), [])
+        self.assertEqual(SO.absences('P21/n', allowed, 'b'), [(1, 0, 2), (2, 0, 1)])
+        self.assertEqual(SO.absences('P21/n', [(1, 0, 0), (0, 1, 0), (0, 0, 3), (1, 2, 0)]), [(1, 0, 0), (0, 1, 0), (0, 0, 3)])   # what both settings forbid
+        self.assertEqual(SO.absences('P21/n', [(1, 2, 0), (1, 0, 2)], 'c'), [(1, 2, 0)])
+        for sym in ('P21/m', 'P21'):
+            self.assertEqual(SO.absences(sym, [(0, 1, 0), (0, 3, 0), (0, 0, 1)]), [], sym)       # the screw axis may lie along b or along c
+            self.assertEqual(SO.absences(sym, [(0, 1, 0), (0, 3, 0), (0, 0, 1)], 'b'), [(0, 1, 0), (0, 3, 0)], sym)
+            self.assertEqual(SO.absences(sym, [(0, 1, 0), (0, 3, 0), (0, 0, 1)], 'c'), [(0, 0, 1)], sym)
+        self.assertEqual(len(SO.setting_variants('P21/n')), 2); self.assertEqual(len(SO.setting_variants('P21/n', 'b')), 1)
+        self.assertEqual(SO.absences('I2/a', [(1, 0, 1), (1, 0, 0), (1, 1, 1)]), [(1, 0, 0), (1, 1, 1)])   # the lattice letter's absences hold either way; the glide's do not
+        self.assertEqual(SO.absences('I2/a', [(1, 0, 1), (1, 1, 0), (1, 2, 1)], 'c'), [(1, 1, 0)])            # I 1 1 2/a: hk0 with h odd
+        # a 'c' glide cannot lie across c: P21/c and C2/c are unique-axis b as written, and checked in full
+        self.assertEqual(SO.setting_variants('P21/c'), SO.setting_variants('P21/c', 'b'))
+        self.assertEqual(SO.setting_variants('C2/c'), SO.setting_variants('C2/c', 'b'))
+        self.assertEqual(SO.absences('C2/c', [(1, 0, 0), (2, 1, 0), (1, 1, 0), (2, 0, 1)]), [(1, 0, 0), (2, 1, 0), (2, 0, 1)])
+        self.assertEqual(SO.absences('P21/c', [(0, 1, 0), (0, 1, 1), (1, 0, 0)], 'a'), [(0, 1, 1), (1, 0, 0)])   # P 21/c 1 1 when the cell says so: 0kl l odd, h00 h odd
+        # a full symbol states its axis: nothing to choose
+        self.assertEqual(SO.absences('P 1 1 21/n', [(1, 0, 2), (1, 2, 0)]), [(1, 2, 0)])
+        self.assertEqual(SO.absences('P 1 21/n 1', [(1, 0, 2), (1, 2, 0)]), [(1, 0, 2)])
+        # an axis the symbol cannot have (a glide along the unique axis): every variant, as for an unread symbol
+        self.assertEqual(SO.setting_variants('P21/c', 'c'), SO.lookup('P21/c'))
+
+    def test_the_cell_names_the_axis(self):
+        from pxrd_review import symops as SO
+        self.assertEqual(SO.unique_axis({'a': '7.1', 'b': '9.2', 'c': '5.3', 'γ': '101.2'}), 'c')    # an entry prints the one angle
+        self.assertEqual(SO.unique_axis({'α': 90, 'β': 113.31, 'γ': 90}), 'b')
+        self.assertEqual(SO.unique_axis({'alpha': '95.2(1)', 'beta': '90', 'gamma': '90'}), 'a')
+        self.assertIsNone(SO.unique_axis({'α': 90, 'β': 90.0, 'γ': 90}))                              # pseudo-orthorhombic: not established
+        self.assertIsNone(SO.unique_axis({'a': 7.1, 'b': 9.2, 'c': 5.3}))
+        self.assertIsNone(SO.unique_axis({'α': 91.2, 'β': 102.9, 'γ': 90}))
+        self.assertIsNone(SO.unique_axis(None))
+
+
+class OverbarAfterTheDigit(unittest.TestCase):
+    """A typed overbar is a combining mark AFTER its digit ('3' + U+0305); a spacing macron may trail
+    the digit too. Either is that digit's bar — never a dash between two parts of the symbol."""
+
+    def test_the_bar_goes_with_the_digit_before_it(self):
+        from pxrd_review import symops as SO
+        for bar in ('\u0304', '\u0305', '\u00af', '\u203e'):
+            for typed, key in (('R3%sm', 'R-3M'), ('Fm3%sm', 'FM-3M'), ('Ia3%sd', 'IA-3D'), ('P3%sm1', 'P-3M1'), ('P1%s', 'P-1'),
+                               ('P4%s3m', 'P-43M'), ('I4%s2d', 'I-42D'), ('R3%sc', 'R-3C')):
+                sym = typed % bar
+                self.assertEqual(SO.key_for(sym), key, repr(sym))
+                self.assertEqual(SO.find_in_text('space group %s, a = 5.1 Å' % sym)[0], key, repr(sym))
+                self.assertEqual(SO.find_in_text('The space group is %s.' % sym)[0], key, repr(sym))
+            self.assertEqual(SO.crystal_system('R3%sm' % bar), 'trigonal')
+
+    def test_a_bar_before_its_digit_is_read_as_before(self):
+        from pxrd_review import symops as SO
+        self.assertEqual(SO.key_for('R\u03043m'), 'R-3M')
+        self.assertEqual(SO.find_in_text('space group Fm\u00af3m, a = 5.6')[0], 'FM-3M')
+        self.assertEqual(SO.find_in_text('space group P\x021, a = 5.6')[0], 'P-1')
+        self.assertEqual(SO.find_in_text('space group R3m, a = 5.6')[0], 'R3M')
+
+
+class RhombohedralAxes(unittest.TestCase):
+    """A trailing R names the rhombohedral-axes cell, whose operators are not the hexagonal cell's."""
+
+    def test_a_trailing_r_is_the_rhombohedral_key(self):
+        from pxrd_review import symops as SO
+        for sym in ('R -3 c R', 'R-3cR', 'R-3c:R', 'R -3 c :R'):
+            self.assertEqual(SO.key_for(sym), 'R-3C:R', sym)
+            self.assertEqual(len(SO.lookup(sym)[0]), 12, sym)
+        self.assertEqual(SO.key_for('R 3 R'), 'R3:R')
+        for sym in ('R-3c', 'R -3 c H', 'R-3c:H'):                          # hexagonal axes: three times the operators
+            self.assertEqual(len(SO.lookup(sym)[0]), 36, sym)
+        self.assertEqual(SO.find_in_text('space group R-3c, a = 4.99, c = 17.06')[0], 'R-3C')

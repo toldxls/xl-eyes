@@ -100,15 +100,33 @@ def _para_pieces(p):
             else:
                 walk(c)
     walk(p)
-    # a numeric superscript right after a unit or a number is an exponent (cm³, Å², 10³), not a
-    # citation: undo the '[n]' wrapping _run_text applied
-    for i in range(1, len(pieces)):
+    # a numeric superscript is not always a citation: undo the '[n]' wrapping _run_text applied for
+    #  - a mass number, standing directly before its element (⁵⁷Fe, ²³⁸U/²³⁵U);
+    #  - an exponent: after a number (10³), a negative one after any unit (cm⁻¹, g cm⁻³), a square or a cube after a
+    #    length (cm³, Å²) or after R, r, e (R²). After a unit any other number is left a citation ('at 100 K⁴' cites 4):
+    #    no such power is written, and dropping it left its entry 'never cited'.
+    for i in range(len(pieces)):
         r, t = pieces[i]
         if t.startswith('[') and t.endswith(']') and re.fullmatch(r'\[[\d,\s–—\-]+\]', t):
-            prev = ''.join(x for _, x in pieces[:i]).rstrip()
-            if re.search(r'(?:\d|Å|\b(?:cm|mm|nm|µm|um|km|dm|m|g|kg|mg|mol|L|ml|K|s|Hz|R|r|e|Å|Ang))$', prev):
+            inner = t[1:-1].strip()
+            before = ''.join(x for _, x in pieces[:i]); prev = before.rstrip()
+            nxt = pieces[i + 1][1] if i + 1 < len(pieces) else ''
+            own = ''.join(c.text or '' for c in r if c.tag == W + 't')
+            if (inner.isdigit() and _ELEMENT_NEXT.match(nxt) and own == own.rstrip()
+                    and (not before or before[-1].isspace() or before[-1] in '(/[–—-−+=~δΔ∆')):
+                pieces[i] = (r, t[1:-1])            # not 'earlier.¹ In this work': a citation ends a word or a sentence
+            elif re.search(r'\d$', prev):
+                pieces[i] = (r, t[1:-1])
+            elif re.search(r'(?:Å|\b(?:cm|mm|nm|µm|um|km|dm|m|g|kg|mg|mol|L|ml|K|s|Hz|R|r|e|Å|Ang))$', prev) and (
+                    re.match(r'[–—\-]', inner)
+                    or (inner in ('2', '3') and re.search(r'(?:Å|\b(?:cm|mm|nm|µm|um|km|dm|m|R|r|e|Ang))$', prev))):
                 pieces[i] = (r, t[1:-1])
     return pieces
+
+# an element symbol opening the text right after a superscript number: the number is that nuclide's mass number
+_ELEMENT_NEXT = re.compile(r'(?:H|He|Li|Be|B|C|N|O|F|Ne|Na|Mg|Al|Si|P|S|Cl|Ar|K|Ca|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|As|Se|Br|Kr|'
+                           r'Rb|Sr|Y|Zr|Nb|Mo|Tc|Ru|Rh|Pd|Ag|Cd|In|Sn|Sb|Te|I|Xe|Cs|Ba|La|Ce|Pr|Nd|Pm|Sm|Eu|Gd|Tb|Dy|Ho|Er|Tm|Yb|Lu|'
+                           r'Hf|Ta|W|Re|Os|Ir|Pt|Au|Hg|Tl|Pb|Bi|Po|At|Rn|Fr|Ra|Ac|Th|Pa|U|Np|Pu|Am|Cm)(?![a-z])')
 
 MC_ALT = '{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent'
 
@@ -246,7 +264,9 @@ def surnames(author_block, limit=12):
 _YEAR = r'(?:1[5-9]\d{2}|20\d{2})'
 YEAR_TOKEN = re.compile(r'(?<![\d\-–/])\(?(' + _YEAR + r')([a-h])?\)?(?![\d\-–/])')
 PAREN_YEAR = re.compile(r'\(\s*(' + _YEAR + r')([a-h])?\s*\)')
-IN_PRESS = re.compile(r'\b(?:in\s+press|in\s+review|forthcoming|submitted|accepted|no\s+date|n\.d\.)\b', re.I)
+# unpublished work, as an entry's year and as a citation's: one vocabulary for both, so '(Smith, submitted)' finds its entry
+_PRESS = r'in\s+press|in\s+review|forthcoming|submitted|accepted|no\s+date|n\.d\.'
+IN_PRESS = re.compile(r'\b(?:' + _PRESS + r')\b', re.I)
 HEADING = re.compile(r'^\s*(?:\d+\.?\s*)?(references?(?:\s+cited|\s+and\s+notes)?|literature\s+cited|'
                      r'bibliography|works\s+cited|reference\s+list|sources)\s*:?\s*$', re.I)
 # Where a reference entry's author block starts: 'Kampf, A.R.', 'Kampf AR', 'Van Cappellen, P.',
@@ -409,7 +429,7 @@ def find_reference_list(paras):
     for p in paras:
         if not p.text.strip():
             continue
-        if _entry_like(p.text) and p.where == 'body':
+        if _entry_like(p.text) and p.where == 'body' and not _CAPTION_OPEN.match(p.text):
             if run_start is None:
                 run_start = p.idx; n = 0
             n += 1
@@ -420,6 +440,10 @@ def find_reference_list(paras):
     if best[0] >= 5:
         return None, best[1], best[2], 'no "References" heading found — using the run of %d entry-like paragraphs' % best[0]
     return None, None, None, 'no reference list found'
+
+# How a caption or an appendix opens — 'Figure 1.', 'Fig. 2:', 'Table S1.', 'Appendix A'. Never a reference entry,
+# whatever year it carries (a photo credit, a cited source): directly after the list it closes it.
+_CAPTION_OPEN = re.compile(r'^\s*(?:(?:fig(?:ure)?s?\.?|tables?|schemes?|plates?)\s*S?\d+[a-z]?\b|appendix\b|appendices\b)', re.I)
 
 def _list_end(paras, start):
     """Walk forward from the first entry until a heading-like paragraph closes the list."""
@@ -432,6 +456,8 @@ def _list_end(paras, start):
             continue
         if seen >= 3 and numbered >= seen - 1 and not NUMBERING.match(t) and not _entry_like(t):
             return p.idx                    # a numbered list ends where the numbering stops
+        if seen and _CAPTION_OPEN.match(t):
+            return p.idx                    # 'Figure 1. … (photo by A. Jones, 2021)': a caption, not an entry with a year
         if _entry_like(t) or (seen and YEAR_TOKEN.search(t)):
             seen += 1; numbered += bool(NUMBERING.match(t)); continue
         if seen and (LIST_END.match(t) or _looks_like_heading(t)):
@@ -477,23 +503,43 @@ def _cut_non_authors(block):
             return block[:m.start()]
     return block
 
+# A web address or a DOI inside an entry: its digits are not the entry's year ('…/mgm.2018.112', '…/gscanmin.43.6.1839').
+# One wrapped across a line comes back with a space after a '/', '-' or '_': the piece after it belongs to it.
+_ENTRY_URL = re.compile(r'(?:https?://|www\.|\bdoi:\s*|\b10\.\d{4,9}/)\S+(?:(?<=[/_\-])\s\S+)?', re.I)
+_PAREN_PRESS = re.compile(r'\(\s*(?:' + _PRESS + r')\s*\)', re.I)
+
+def _entry_year(t):
+    """(year, suffix, offset) of the publication year an entry states; year 'in press' for unpublished work, None
+    (offset = where the author block is cut) when it states none. A bracketed year wins, then a bracketed '(in press)'
+    that no bare year precedes. Of several bare years the first is taken that does not read as part of a title or a
+    name: one glued to a word ('JANA2006'), or standing in running text ('The 1887 find', 'approved in 2019'). The
+    first, not the last: what follows an entry in a .pdf (a running head, the next entry) carries years of its own."""
+    s = _ENTRY_URL.sub(lambda m: ' ' * len(m.group(0)), t)          # blanked, not cut: the offsets stay those of t
+    m = PAREN_YEAR.search(s)
+    if m:
+        return m.group(1), m.group(2), m.start()
+    # '2018.112', '43.6.1839': a piece of a DOI that lost its head to a line break, not a year
+    cands = [m for m in YEAR_TOKEN.finditer(s) if not (re.search(r'\d\.$', s[:m.start(1)]) or re.match(r'\.\d', s[m.end(1):]))]
+    m = _PAREN_PRESS.search(s)
+    if m and not (cands and cands[0].start() < m.start()):          # '(in press)' where the year would stand
+        return 'in press', None, m.start()
+    if not cands:
+        m = IN_PRESS.search(s)
+        return ('in press', None, m.start()) if m else (None, None, min(len(t), 250))
+    def in_text(m):
+        head, tail = s[:m.start()], s[m.end():].lstrip()
+        return bool(re.search(r'[^\W\d_]$', head) or tail[:1].islower()
+                    or re.search(r'(?<![^\W\d_])[^\W\d_A-ZÀ-Þ]{2,}\s+$', head))
+    pick = next((m for m in cands if not in_text(m)), cands[0])
+    return pick.group(1), pick.group(2), pick.start()
+
 def parse_entry(text, idx, para, start, end):
     t = text.strip()
     number = None
     m = NUMBERING.match(t)
     if m:
         number = int(next(g for g in m.groups() if g)); t = t[m.end():]
-    year = suffix = None
-    m = PAREN_YEAR.search(t)
-    if m:
-        year, suffix, ypos = m.group(1), m.group(2), m.start()
-    else:
-        m = YEAR_TOKEN.search(t)
-        if m:
-            year, suffix, ypos = m.group(1), m.group(2), m.start()
-        else:
-            m = IN_PRESS.search(t)
-            year, ypos = ('in press', m.start()) if m else (None, min(len(t), 250))
+    year, suffix, ypos = _entry_year(t)
     m = AUTHOR_LIST.match(t)
     if m and (ypos == 0 or m.end() <= ypos + 2 or ypos == min(len(t), 250)):
         block = _cut_non_authors(m.group(1))   # a proper author list: names AND a reliable count
@@ -538,16 +584,22 @@ _NAME = _PARTS + r"[A-ZÀ-ÞĀ-ſ][^\W\d_]*(?:[-'’][^\W\d_]+)*"
 # each optionally 'et al.'
 _AUTH = (r"(?P<auth>" + _NAME + r"(?:(?:\s*,\s*" + _NAME + r")*\s*,?\s*(?:and|&)\s*" + _NAME + r")?"
          r"(?P<etal>\s+et\s+al\.?)?)")
+# 'in press' reads as a year anywhere; the other words for unpublished work are ordinary words too ('the version Smith
+# submitted', '2019, accepted for publication'), so they count only alone in a year's place: right after the comma or
+# the opening bracket, with no year beside them
 _YR = r"(?:" + _YEAR + r"[a-h]?|in\s+press)"
-_YEARS = r"(?P<years>" + _YR + r"(?:(?:\s*,\s*|\s+and\s+|\s*&\s*)(?:" + _YR + r"|[a-h]\b))*)"
+_YEARS = (r"(?P<years>(?:(?<=,\s)|(?<=,)|(?<=\())(?:" + _PRESS + r")|"
+          + _YR + r"(?:(?:\s*,\s*|\s+and\s+|\s*&\s*)(?:" + _YR + r"|[a-h]\b))*)")
 _AFTER = r"(?![\w\-–/])"          # 'IMA 2024-012', 'Xxx2026_data', page ranges: not a year
+# a company's closing abbreviation keeps its period before the year: '(Bruker AXS Inc., 2016)', 'Oxford Diffraction Ltd. (2006)'
+_ABBR = r"(?:(?:(?<=\bInc)|(?<=\bLtd)|(?<=\bCo))\.)?"
 # "Smith (2019)", "Smith and Jones (2019a, b)", "Smith et al. (2019, 2020)"
-NARRATIVE = re.compile(_AUTH + r"\s*\(\s*" + _YEARS + r"\s*\)" + _AFTER)
+NARRATIVE = re.compile(_AUTH + _ABBR + r"\s*\(\s*" + _YEARS + r"\s*\)" + _AFTER)
 # "Smith et al. 2019" / "Smith et al., 2019" without parentheses (only with et al.)
 NARRATIVE_ETAL = re.compile(_AUTH.replace('(?P<etal>\\s+et\\s+al\\.?)?', '(?P<etal>\\s+et\\s+al\\.?)')
                             + r"(?:\s*,\s*|\s+)" + _YEARS + _AFTER)
 # inside a parenthetical chunk: "Smith 2019", "Smith, 2019", "Smith et al., 2019a,b"
-IN_PAREN = re.compile(_AUTH + r"(?:\s*,\s*|\s+)" + _YEARS + _AFTER)
+IN_PAREN = re.compile(_AUTH + _ABBR + r"(?:\s*,\s*|\s+)" + _YEARS + _AFTER)
 PAREN_NUM = re.compile(r'\(\s*([1-9]\d{0,2}(?:\s*[–—\-]\s*[1-9]\d{0,2})?(?:\s*,\s*[1-9]\d{0,2}(?:\s*[–—\-]\s*[1-9]\d{0,2})?)*)\s*\)')
 URLISH = re.compile(r'https?:|www\.|doi|\.org|\.com|\.html?', re.I)
 ARTICLE_BEFORE = re.compile(r'\b(?:the|a|an|The|A|An)\s+$')
@@ -586,6 +638,12 @@ Fityk Peakfit PDF Unitcell Powder Powdercell ISODISTORT Bilbao FINDSYM VASP CAST
 Gaussian Materials Studio CrystalExplorer Superflip Charge Flipping
 """.split())
 
+# Words that open a sentence or a bracket before a citation: never the first word of a two-word author.
+_OPENERS = _STOP | set(_fold(w) for w in """
+Following Subsequently Also Thus Both Unlike Like While And But As Compare Cf Contrary Previously Originally Initially
+Finally Moreover Furthermore Indeed Here There Where Only Hence
+""".split())
+
 def _years_of(s):
     """'2019a, b, 2020' -> [('2019','a'), ('2019','b'), ('2020',None)]; 'in press' -> [('in press',None)]"""
     out, last = [], None
@@ -593,8 +651,8 @@ def _years_of(s):
         tok = tok.strip()
         if not tok:
             continue
-        if re.fullmatch(r'in\s+press', tok, re.I):
-            out.append(('in press', None)); continue
+        if re.fullmatch(_PRESS, tok, re.I):
+            out.append(('in press', None)); continue        # one year for every word an entry may carry: the two must meet
         m = re.fullmatch(r'(' + _YEAR + r')([a-h])?', tok)
         if m:
             last = m.group(1); out.append((last, m.group(2)))
@@ -631,12 +689,15 @@ def _mk_cites(m, para, offset, out, seen_spans, narrative=False):
         # and, inside brackets, '(Bruker AXS, 2022)' / '(…; Rigaku Oxford Diffraction, 2023)': a corporate author read as its last word
         lead = (re.search(r"((?:[A-ZÀ-ÞĀ-ſ][^\W\d_'’\-]*\s+){1,3})$", before) if narrative
                 else re.search(r"[(\[;]\s*((?:(?:[A-Z]\.)+\s*|[A-ZÀ-ÞĀ-ſ][^\W\d_'’\-.]*\.?\s+){1,5})$", before))     # '(Niigata Prefecture Archeological Research Corporation, 2006)', '(U.S. Geological Survey, 2024)'
-    if lead:
-        lw = lead.group(1).split()
+    lw = lead.group(1).split() if lead else []
+    while lw and _fold(lw[0]) in _OPENERS:
+        lw.pop(0)                                   # 'In Zhang et al. (2020)', '(See Wu et al., 2011)': how a sentence opens, not part of a name
+    if lw:
         alts = [_fold(''.join(lw[i:]) + words[0]) for i in range(len(lw))] + [_fold(w) for w in lw]   # the whole name joined, and each word: the list files it under one of them
     soft = (names[0] in _SOFT
             or (first.isupper() and len(first) <= 8)                     # IMA, USGS, NIST
-            or bool(lead)
+            or bool(lw)
+            or not re.match(_YR, m.group('years'))                       # 'Name (accepted)': also plain prose
             or (narrative and len(names) == 1 and not etal              # 'the Meritorious (1981)',
                 and (bool(ARTICLE_BEFORE.search(before))                 # '… (1994) Service Awards'
                      or bool(re.match(r'\s+[A-Z]', after)))))
@@ -668,22 +729,30 @@ def find_citations(paras):
                 pos += len(chunk) + 1
     return out
 
-def find_numeric_citations(paras, parens=False):
+def find_numeric_citations(paras, parens=False, last=None):
     """[(numbers, para idx, start, end)] for '[3]', '[4–7, 12]' (and numeric superscripts);
-    with parens=True also the Science-style '(1–3)', '(4, 5)'."""
+    with parens=True also the Science-style '(1–3)', '(4, 5)'.
+    last: the list's highest entry number. A number well past it is not a citation of the list — a zone axis ('[201]',
+    '[310]'), a mass number — and a range that runs well past it ('[2-10]': index text as often as a range) counts for
+    what it covers of the list and no further. Two past the end still is a citation: an entry the list lost."""
     out = []
+    past = last + 2 if last else None
     for p in paras:
         for m in (PAREN_NUM if parens else BRACKET_NUM).finditer(p.text):
             if re.fullmatch(r'[01]{3}', m.group(1).strip()):
                 continue                    # '[100]', '[001]': a crystallographic direction
+            if re.search(r'(?<!\d)0', m.group(1)):
+                continue                    # '[012]', '[021]': no reference number opens with a zero — indices
             nums = []
             for tok in re.split(r'\s*,\s*', m.group(1)):
                 r = re.split(r'\s*[–—\-]\s*', tok)
                 if len(r) == 2 and r[0].isdigit() and r[1].isdigit():
                     a, b = int(r[0]), int(r[1])
                     if 0 < b - a < 50:
+                        if past and b > past:
+                            b = last
                         nums.extend(range(a, b + 1)); continue
-                if tok.strip().isdigit():
+                if tok.strip().isdigit() and not (past and int(tok) > past):
                     nums.append(int(tok))
             if nums:
                 out.append((nums, p.idx, m.start(), m.end()))
@@ -841,7 +910,16 @@ def form_findings(cites, entries, matched):
             continue
         ents, names = matched[id(c)]
         if len(ents) != 1:
-            continue                                # ambiguous match: leave it
+            # 'Cooper et al. (2019)' against a 2019a and a 2019b entry: every entry it reaches is the same first author's,
+            # the same year, each under its own letter — which one is meant cannot be read from the citation
+            if (not c.suffix and all(x.suffix and x.year == c.year and x.names[0] == ents[0].names[0] for x in ents)
+                    and len({x.suffix for x in ents}) == len(ents)):
+                key = (names[0], c.year, c.suffix, None)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(Form('suffix', c, ents[0], 'the list has %d entries this citation fits (%s) — it needs the letter'
+                                    % (len(ents), ', '.join(x.year + x.suffix for x in ents))))
+            continue                                # any other ambiguous match: leave it
         e = ents[0]
         key = (names[0], c.year, c.suffix, e.idx)
         if key in seen:
@@ -851,9 +929,11 @@ def form_findings(cites, entries, matched):
         if (c.suffix or '') != (e.suffix or ''):
             twins = [x for x in entries if x.names and x.names[0] == e.names[0] and x.year == e.year]
             if len(twins) > 1 and not c.suffix:
-                out.append(Form('suffix', c, e, 'the list has %d %s (%s) entries (%s) — the citation '
-                                'needs the letter' % (len(twins), c.who.split(' et al')[0], e.year,
-                                                       ', '.join(e.year + (x.suffix or '') for x in twins))))
+                # the twins share the FIRST author and the year; the co-authors named here single out one of them
+                out.append(Form('suffix', c, e, 'the list letters its %d %s entries of %s (%s); this citation fits the %s '
+                                'one — it needs the letter' % (len(twins), c.who.split(' et al')[0].split(' and ')[0].split(',')[0],
+                                                              e.year, ', '.join(e.year + (x.suffix or '') for x in twins),
+                                                              e.year + (e.suffix or ''))))
             else:
                 out.append(Form('suffix', c, e, 'cited as %s, listed as %s — make them agree (a letter '
                                 'is only needed when the list has two %s %s entries)'
@@ -929,8 +1009,8 @@ def analyze(paras):
     res['entries'] = entries
     body = [p for p in paras if not (start <= p.idx < end) and p.idx != h]
     cites = find_citations(body)
-    ncites = find_numeric_citations(body)
     numbered = entries and sum(e.number is not None for e in entries) >= 0.7 * len(entries)
+    ncites = find_numeric_citations(body, last=max(max(e.number or 0 for e in entries), len(entries)) if numbered else None)
     n_num = sum(len(n) for n, *_ in ncites)
     hard = [c for c in cites if not c.soft]
     if numbered and len(hard) < 3:
@@ -951,6 +1031,11 @@ def analyze(paras):
         firsts = set().union(*[_joined(e) for e in entries if e.names]) if entries else set()
         cites = [c for c in cites if not (c.soft and c.names[0] not in firsts
                                           and not any(a in firsts for a in c.alts))]
+        # 'Name (submitted)', '(Name, accepted)': read as a citation only where the list holds that author's unpublished
+        # entry — the words are prose as often as a year, and many lists leave unpublished work out by rule
+        unpublished = set().union(*[_joined(e) for e in entries if e.names and e.year == 'in press']) if entries else set()
+        cites = [c for c in cites if not (c.year == 'in press' and not re.search(r'in\s+press', c.raw)
+                                          and c.names[0] not in unpublished and not any(a in unpublished for a in c.alts))]
         res['cites'] = cites; res['n_cites'] = len(cites)
         o, u, pr, matched = match_author_year(cites, entries)
         res['orphans'], res['uncited'], res['pairs'] = o, u, pr
@@ -1088,13 +1173,26 @@ def _split_run(r, t, a, b):
         return r, [(r, t)]
     parent = r.getparent()
     pieces = []
+    # what else the run holds (a footnote reference, a symbol, a drawing, a field mark) stays ONCE, on the side of the
+    # text it stood on: a copy made whole put it in every piece — three footnote marks for one
+    def only(run, side):
+        tt = run.find(W + 't'); kids = list(run); k = kids.index(tt)
+        for c in (kids[k + 1:] if side != 'after' else []) + (kids[:k] if side != 'before' else []):
+            if c.tag != W + 'rPr':
+                run.remove(c)
     if a > 0:
-        before = copy.deepcopy(r); _set_text(before.find(W + 't'), t[:a])
+        before = copy.deepcopy(r); _set_text(before.find(W + 't'), t[:a]); only(before, 'before')
         parent.insert(parent.index(r), before); pieces.append((before, t[:a]))
+    if b < len(t):
+        after = copy.deepcopy(r); _set_text(after.find(W + 't'), t[b:]); only(after, 'after')
+        parent.insert(parent.index(r) + 1, after)
+    kids = list(r); k = kids.index(ts[0])
+    for c in (kids[:k] if a > 0 else []) + (kids[k + 1:] if b < len(t) else []):
+        if c.tag != W + 'rPr':
+            r.remove(c)                         # now in the piece before / after
     _set_text(ts[0], t[a:b]); pieces.append((r, t[a:b]))
     if b < len(t):
-        after = copy.deepcopy(r); _set_text(after.find(W + 't'), t[b:])
-        parent.insert(parent.index(r) + 1, after); pieces.append((after, t[b:]))
+        pieces.append((after, t[b:]))
     return r, pieces
 
 def _runs_for_span(pieces, start, end):
@@ -1195,6 +1293,39 @@ def _load(path):
         return None, load_pdf(path)
     raise SystemExit('refs_check: not a .docx or .pdf: %s' % path)
 
+def _foreign_marks(path):
+    """Counter of the comments and tracked changes in a docx that the tool did not write, each as
+    (kind, author, date, text). Empty when the file cannot be read."""
+    import zipfile
+    from collections import Counter
+    from lxml import etree
+    from pxrd_review.annotate_review import AUTHOR
+    out = Counter()
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, dtd_validation=False, huge_tree=False)
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            for part, tags in (('word/document.xml', ('ins', 'del')), ('word/comments.xml', ('comment',))):
+                if part not in names:
+                    continue
+                root = etree.fromstring(z.read(part), parser)
+                for tag in tags:
+                    for el in root.iter(W + tag):
+                        who = el.get(W + 'author') or ''
+                        if who != AUTHOR:
+                            text = ''.join(x.text or '' for x in el.iter(W + 't', W + 'delText'))
+                            out[(tag, who, el.get(W + 'date') or '', text)] += 1
+    except Exception:
+        return Counter()
+    return out
+
+def copy_was_edited(source, copy_path):
+    """True when the annotated copy carries a comment or a tracked change that neither the tool wrote nor the
+    manuscript already had: somebody worked in the copy, and a rerun would discard that. The copy IS the manuscript
+    plus the tool's comments, so a co-author's marks in the manuscript are in it from the first run — by themselves
+    they say nothing about the copy."""
+    return bool(_foreign_marks(copy_path) - _foreign_marks(source))
+
 def check_file(path, out_dir=None, annotate=True, force=False, quiet=False, companions=(), triage=None):
     """companions: extra .docx/.pdf (tables, captions, supplement) whose text counts as BODY —
     a citation there needs an entry in the manuscript's list too, and satisfies one.
@@ -1220,12 +1351,10 @@ def check_file(path, out_dir=None, annotate=True, force=False, quiet=False, comp
     findings = bool(res['orphans'] or res['uncited'] or res['pairs'] or res.get('form'))
     if doc is not None and annotate and res['list'] is not None and findings:
         out_path = os.path.join(out_dir, stem + '_refs.docx')
-        if os.path.exists(out_path) and not force:
-            from pxrd_review.annotate_review import _has_foreign_comment, _has_tracked_changes
-            if _has_foreign_comment(out_path) or _has_tracked_changes(out_path):
-                print('  NOT overwriting %s — it carries someone\'s comments or tracked changes '
-                      '(pass --force to replace it).' % out_path)
-                return res
+        if os.path.exists(out_path) and not force and copy_was_edited(path, out_path):
+            print('  NOT overwriting %s — it carries comments or tracked changes made since the tool wrote it '
+                  '(pass --force to replace it).' % out_path)
+            return res
         n = annotate_docx(doc, paras, res, out_path, triage)
         if not quiet:
             print('  annotated copy (%d comments) → %s' % (n, out_path))

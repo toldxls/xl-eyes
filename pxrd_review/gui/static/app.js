@@ -71,11 +71,21 @@ const mantissa = s => (s == null ? '' : String(s).replace(/\(.*$/, '').trim()); 
 // ---- dashboard -------------------------------------------------------------
 async function loadEntries() {
   clearTimeout(S.pollTimer);
-  const r = await fetch('/api/entries').then(x => x.json());
-  const parts = (r.folder || '').split(/[\\/]/).filter(Boolean);   // either separator: a Windows path never split on '/' alone, so the chip showed the whole path
-  $('#folder').textContent = (parts.length > 2 ? '…/' : '') + parts.slice(-2).join('/');
-  $('#folder-ctl').title = (r.folder || '') + '  — click to change folder';
-  $('#folder').dataset.path = r.folder || '';             // the bare path (the title is decorated)
+  let r;
+  try { r = await fetch('/api/entries').then(x => x.json()); }
+  catch (_) {                                              // one lost poll (a dropped connection, the machine asleep) is asked again, at a growing interval — it never ends the polling
+    S.pollFails = (S.pollFails || 0) + 1;
+    clearTimeout(S.pollTimer);
+    S.pollTimer = setTimeout(loadEntries, Math.min(15000, 1200 * S.pollFails));
+    return;
+  }
+  S.pollFails = 0;
+  if (window.MODE === undefined || window.MODE === 'entries') {   // the header's folder chip belongs to the mode on screen: Manuscript / Tables write their own folder there (ms.js)
+    const parts = (r.folder || '').split(/[\\/]/).filter(Boolean);   // either separator: a Windows path never split on '/' alone, so the chip showed the whole path
+    $('#folder').textContent = (parts.length > 2 ? '…/' : '') + parts.slice(-2).join('/');
+    $('#folder-ctl').title = (r.folder || '') + '  — click to change folder';
+    $('#folder').dataset.path = r.folder || '';           // the bare path (the title is decorated)
+  }
   renderMindatChip(r.mindat);
   S.entries = r.entries;
   renderList();
@@ -395,6 +405,7 @@ async function openEntry(key) {
     return;
   }
   if (S.key !== key) return;        // out-of-order response — a newer entry owns the panes now
+  delete S.docxHtml[key];           // the docx may have changed on disk since it was rendered (it opens in Word from here): the view is rendered again, like the analysis
   S.a = r.analysis;
   S.t = normalizeTriage(r.triage);
   S.ue = r.user_edits || [];  // reviewer's own marks in the reviewed copy (live, not cached)
@@ -458,7 +469,7 @@ function renderHead() {
   const rv = $('#e-reviewed'); rv.checked = !!S.t.reviewed;
   rv.onchange = () => {
     S.t.reviewed = rv.checked;
-    const row = S.entries.find(e => e.key === S.key);
+    const row = S.entries.find(e => e.key === S.a.key);   // the entry on screen — S.key is already the next one while it loads
     if (row) row.reviewed = rv.checked;   // sync the sidebar tick NOW, before renderList
     saveTriage(); renderList();
   };
@@ -473,7 +484,7 @@ function postTriagePreview() {
   const cs = a.cell.status;
   if (cs === 'match') { for (const ax in a.params) tally('param:' + ax); }
   else tally('cell');                                   // investigate / no-match comment
-  if (a.lam && a.lam[0] === 'flag') tally('lam');       // anode mismatch
+  if (a.lam && a.lam[0] === 'flag' && cs === 'match') tally('lam');   // anode mismatch — its comment goes in beside a matched cell only
   for (const f of a.findings) if (f.written) tally(fkeyOf(f));
   return { write, suppress };
 }
@@ -526,7 +537,10 @@ function renderFindings() {
     const [st, msg] = a.lam;
     if (st !== 'ok') {
       const level = st === 'flag' ? 'flag' : (st === 'calc' ? 'note' : 'check');
-      rows.push({ fkey: 'lam', level, code: 'RADIATION', msg, written: st === 'flag', anchor: 'radiation', minor: st !== 'flag' });
+      // the annotator writes the anode comment only when the cell matched: with no match the cell comment is all the docx gets
+      const lamWritten = st === 'flag' && cs === 'match';
+      rows.push({ fkey: 'lam', level, code: 'RADIATION', msg, written: lamWritten, anchor: 'radiation', minor: st !== 'flag',
+                  unwritten: st === 'flag' && !lamWritten ? 'the radiation comment is written only beside a matched cell — with no cell match the docx gets the cell comment alone' : null });
     }
   }
 
@@ -564,7 +578,7 @@ function fRow(r) {
   const top = el('div', { class: 'f-top' }, el('span', { class: 'sev ' + r.level }, SEV_LABEL[r.level] || r.level));
   if (r.level !== 'ok')                       // an 'OK' result writes nothing — no tag needed
     top.append(r.written ? el('span', { class: 'wtag written' }, 'written to docx')
-                         : el('span', { class: 'wtag console' }, 'console-only'));
+                         : el('span', { class: 'wtag console', title: r.unwritten || null }, r.unwritten ? 'not written (cell unmatched)' : 'console-only'));
   top.append(el('span', { class: 'f-code' }, r.code));
   return el('div', { class: 'finding lvl-' + r.level + (r.minor ? ' minor' : ''), 'data-fkey': r.fkey, onclick: () => focusFinding(r.fkey) },
     top,
@@ -1897,9 +1911,13 @@ function renderMindat() {
 
 // ---- triage save (debounced) ----------------------------------------------
 function saveTriage() {
-  if (!S.key || !S.t) return;       // no entry cleanly open — nothing to save under
+  if (!S.a || !S.t) return;         // no entry cleanly open — nothing to save under
+  // S.t is the triage of the entry ON SCREEN (S.a), and is saved under that entry's key. S.key is only the selection:
+  // while the next entry loads it already names that one, and the server replaces the whole record of the key it is sent.
+  const key = S.a.key;
+  if (S.pendingSave && S.pendingSave.key !== key) flushTriage();   // a save still waiting for the entry shown before: sent, not overwritten
   clearTimeout(S.saveTimer);
-  S.pendingSave = { key: S.key, payload: JSON.stringify(S.t) };   // capture NOW (entry may change first)
+  S.pendingSave = { key, payload: JSON.stringify(S.t) };   // capture NOW (entry may change first)
   S.saveTimer = setTimeout(flushTriage, 350);
 }
 // write any debounced triage IMMEDIATELY — called before we open another entry, switch folder,
@@ -1962,8 +1980,8 @@ document.querySelectorAll('#views button').forEach(b =>
     renderList();
   }));
 $('#rerun-entry').addEventListener('click', () => {
-  if (!S.key) return;               // no entry cleanly open
-  rerun('/api/rerun/' + encodeURIComponent(S.key), $('#rerun-entry'),
+  if (!S.key || !S.a) return;       // no entry cleanly open
+  rerun('/api/rerun/' + encodeURIComponent(S.a.key), $('#rerun-entry'),   // the entry on screen, whose verdicts were just given
         'Rerunning…', 'regenerated this docx ✓');
 });
 $('#rerun-all').addEventListener('click', () =>

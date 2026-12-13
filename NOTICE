@@ -13,14 +13,20 @@ installed separately via pip (see requirements.txt).
 
   PyMuPDF       AGPL-3.0 OR commercial (Artifex)   <-- read this
 
-PyMuPDF (imported as `fitz`) is used only in the PDF I/O layer. Exactly two files import
-it, and nothing else in the codebase touches it:
+PyMuPDF (imported as `pymupdf`; one module still uses its older name `fitz`) is used only
+to read and render PDF files. These files import it, and nothing else in the codebase
+touches it:
 
   pxrd_review/cell_lambda_check.py    text extraction  (_pdf_text_fitz)
+  pxrd_review/paper_extract.py        page text and word positions
+  pxrd_review/checkcif.py             the text of a checkCIF report
+  pxrd_review/figure_trace.py         a figure's vector paths and pixels
+  pxrd_review/regression_check.py     writes one synthetic pdf for a regression case
   pxrd_review/gui/_pdf_worker.py      page render + text, in an isolated subprocess
 
-The GUI (pxrd_review/gui/review_gui.py) never imports fitz itself; it routes its PDF
-reads through that worker. Swapping the renderer is therefore a change to those two files.
+The GUI (pxrd_review/gui/review_gui.py) never imports it itself: page renders and an
+entry's text go through that worker, and the Manuscript, Tables and spectrum routes call
+the modules above. Swapping the renderer is therefore a change to those files.
 
   - Private/personal use and local single-user runs trigger NO AGPL obligations.
   - DISTRIBUTING a combined work, or offering it to users OVER A NETWORK

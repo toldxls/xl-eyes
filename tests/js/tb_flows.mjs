@@ -5,7 +5,8 @@
 // file, a typed sheet keeping a block number of the whole-file list, a folder switch keeping the hidden picks.
 import { JSDOM } from 'jsdom';
 
-const base = process.argv[2];
+const base = process.argv[2], folder2 = process.argv[3];
+const LOG = [], CANNED = {};                                               // every request the page makes; a reply to give for Fill ▸, per paper
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const dom = await JSDOM.fromURL(base + '/', {
   runScripts: 'dangerously', resources: 'usable', pretendToBeVisual: true,
@@ -13,7 +14,12 @@ const dom = await JSDOM.fromURL(base + '/', {
     w.matchMedia = w.matchMedia || (() => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
     w.ResizeObserver = w.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} };
     w.navigator.sendBeacon = () => true;
-    w.fetch = (u, o) => fetch(new URL(u, base).href, o);                   // node's fetch, relative URLs against the server
+    w.fetch = (u, o) => {                                                  // node's fetch, relative URLs against the server
+      LOG.push(((o && o.method) || 'GET') + ' ' + u);
+      const m = /^\/api\/tb\/extract\?pdf=([^&]+)/.exec(String(u)), canned = m && CANNED[decodeURIComponent(m[1])];
+      if (canned) return Promise.resolve(new Response(JSON.stringify(canned), { headers: { 'Content-Type': 'application/json' } }));
+      return fetch(new URL(u, base).href, o);
+    };
     w.scrollTo = () => {}; w.HTMLElement.prototype.scrollIntoView = function () {};
   },
 });
@@ -90,6 +96,92 @@ try {
   const clr = [...w.document.querySelectorAll('.tb-site-bar button')].find(b => b.textContent === 'clear all');
   clr && clr.click(); await sleep(600);
   check('bv_site_options_clear', E("tbSitesFor('rutile')") === '' && E("tbOpt('bvs', 'sites')") === '', { spec: E("tbSitesFor('rutile')"), raw: E("tbOpt('bvs', 'sites')") });
+
+  const D = w.document, pane = t => D.querySelector('.tb-pane[data-pane="' + t + '"]');
+  const until = async (cond, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await sleep(50); } return false; };
+  const type = (tab, name, v) => { const i = pane(tab).querySelector('[data-opt="' + name + '"]'); i.value = v; i.dispatchEvent(new w.Event('change', { bubbles: true })); };
+  const collect = t => E(`JSON.stringify(tbCollect('${t}'))`);
+  const mark = (tab, name) => { const l = pane(tab).querySelector('[data-opt="' + name + '"]').closest('.opt'); return (l.getAttribute('data-verified') || '') + '|' + (l.getAttribute('title') || ''); };
+
+  // 9. the bond-valence workbook is written from the Bond valence tab (its button stood in the Gladstone–Dale pane, which
+  //    wrote the Gladstone–Dale workbook again), and 'open' finds it
+  E("TBS.key = 'rutile'; tbSetTab('bvs')"); await sleep(300);
+  const buttons = t => [...pane(t).querySelectorAll('[data-export]')].map(b => b.dataset.export).sort().join(',');
+  const n9 = LOG.length; pane('bvs').querySelector('[data-export="xlsx"]')?.click();
+  await until(() => E("TBS.last.bvs") === 'rutile_bv.xlsx');
+  const posted = LOG.slice(n9).filter(x => x.startsWith('POST') && /export/.test(x));
+  E('TBS.last = {}');
+  check('bv_workbook_from_its_own_tab', buttons('bvs') === 'word,xlsx' && buttons('gd') === 'word,xlsx' && posted.length === 1 && posted[0].startsWith('POST /api/tb/bvs/rutile/export?')
+        && E("tbOutputName('bvs')") === 'rutile_bv.xlsx', { bvs: buttons('bvs'), gd: buttons('gd'), posted, open: E("tbOutputName('bvs')") });
+
+  // 10. a symmetry code that is no n_klm is written as the .cif gives it — as text, in the cheat sheet too
+  E("tbSetTab('coords'); tbPickCif('oddcode')"); await until(() => !!D.querySelector('#tb-body .tb-symcodes'));
+  const sheet = (D.querySelector('#tb-body .tb-symcodes') || {}).textContent || '';
+  check('symmetry_code_label_is_text', !D.querySelector('#tb-body #injected') && sheet.includes('<i id=injected>3</i>'), { injected: !!D.querySelector('#tb-body #injected'), sheet: sheet.slice(-160) });
+
+  // 11. a restored Gladstone–Dale mode lights its button and shows its field: 'wt' restored into the hidden input alone
+  //     left the formula field on screen while the wt% values were the ones sent
+  const gdShown = () => D.querySelector('#tb-gd-mode button.on').dataset.gdmode + ' formula ' + (D.querySelector('#tb-gd-formula').classList.contains('hidden') ? 'hidden' : 'shown')
+    + ' wt ' + (D.querySelector('#tb-gd-wt').classList.contains('hidden') ? 'hidden' : 'shown');
+  E("tbApplyOpts({ gd: { mode: 'wt', wt: 'CaO=56.03,CO2=43.97' } })"); const asWt = gdShown();
+  E("tbApplyOpts({ gd: { mode: 'formula' } })"); const asFormula = gdShown();
+  check('gd_mode_restored_with_its_field', asWt === 'wt formula hidden wt shown' && asFormula === 'formula formula shown wt hidden', { asWt, asFormula });
+  E("tbSetOpt('gd', 'wt', '')");
+
+  // 12. '← EPMA' hands over the means of the file the EPMA tab has now: none after another file is picked, none after a
+  //     reduction that failed
+  const body = () => D.querySelector('#tb-body').textContent;
+  E("tbSetTab('epma'); tbPickData('probe.csv', 'probe')"); type('epma', 'basis', 'O=8');
+  await until(() => E("!!TBS.epmaWt && TBS.epmaWt.file") === 'probe.csv');
+  const reduced = E("JSON.stringify(TBS.epmaWt)");
+  E("tbPickData('probe2.csv', 'probe')"); const onPick = E('TBS.epmaWt');
+  await until(() => E("!!TBS.epmaWt && TBS.epmaWt.file") === 'probe2.csv');
+  E("tbPickData('notes.csv', 'probe')"); await until(() => body().includes('⚠'));
+  const failed = { body: body().slice(0, 80), means: E('TBS.epmaWt') };
+  E("tbSetTab('gd')"); D.querySelector('#tb-gd-from-epma').click(); await sleep(100);
+  const refused = { wt: E("tbOpt('gd', 'wt')"), mode: E("tbOpt('gd', 'mode')") };
+  E("tbSetTab('epma'); tbPickData('probe.csv', 'probe')"); await until(() => E("!!TBS.epmaWt && TBS.epmaWt.file") === 'probe.csv');
+  E("tbSetTab('gd')"); D.querySelector('#tb-gd-from-epma').click(); await sleep(100);
+  const handed = { wt: E("tbOpt('gd', 'wt')"), mode: E("tbOpt('gd', 'mode')"), said: D.querySelector('#rerun-status').textContent };
+  check('epma_means_follow_the_file', /probe\.csv/.test(reduced) && onPick === null && failed.body.includes('⚠') && failed.means === null && refused.wt === '' && refused.mode === 'formula'
+        && /^CaO=/.test(handed.wt) && handed.mode === 'wt' && handed.said.includes('probe.csv'), { reduced, onPick, failed, refused, handed });
+  D.querySelector('#tb-gd-mode button[data-gdmode="formula"]').click(); E("tbSetOpt('gd', 'wt', '')");
+
+  // 13. Fill ▸ (the extractor's reply given here: what the PAGE does with it is under test). A value typed over loses the
+  //     mark of the reading it replaced; the other marks stay
+  CANNED.testite = { ok: true, readers: 'read', notes: [], checks: 'composition: agrees', bvcheck: 'bond valence: the table agrees',
+    fill: { epma: { basis: 'O=21', add: 'H2O=difference', charge: 'Fe', standards: 'CaO=anorthite', name: 'testite', method: 'basis: 21 O' },
+            gd: { n: '1.7000', density: '3.100', name: 'testite', cif: 'rutile' }, bvs: { params: 'bo', u6set: '1' }, pxrd: { name: 'testite' }, _cif: 'rutile' },
+    status: { epma: { basis: 'agrees', name: 'agrees' }, gd: { n: 'agrees', density: 'unverified', name: 'agrees' }, bvs: { params: 'agrees' }, pxrd: { name: 'agrees' } } };
+  CANNED.otherite = { ok: true, readers: 'read', notes: [], fill: { epma: { name: 'otherite', method: '' }, gd: { name: 'otherite' }, bvs: {}, pxrd: { name: 'otherite' } },
+    status: { epma: { name: 'agrees' }, gd: { name: 'agrees' }, pxrd: { name: 'agrees' } } };
+  const fillFrom = async key => { D.querySelector('#tb-paper').value = key; await E('tbFillFromPaper()'); await sleep(100); };
+  await fillFrom('testite');
+  const filled = { n: E("tbOpt('gd', 'n')"), mark: mark('gd', 'n') };
+  type('gd', 'n', '1.9'); await sleep(50);
+  check('typed_value_loses_its_mark', filled.n === '1.7000' && filled.mark.startsWith('agrees|an oracle agrees') && mark('gd', 'n') === '|' && mark('gd', 'density').startsWith('unverified|'),
+        { filled, typed: mark('gd', 'n'), density: mark('gd', 'density') });
+
+  // 14. another paper filled: what it does not state is empty — not the paper's before it. The same paper filled again
+  //     keeps what was typed since
+  await fillFrom('otherite');
+  const second = { epma: collect('epma'), gd: collect('gd'), bvs: collect('bvs'), pxrd: collect('pxrd'), lit: D.querySelector('#tb-params button.on').dataset.params };
+  type('epma', 'basis', 'O=8'); await fillFrom('otherite');
+  check('second_paper_starts_empty', second.epma === '{"name":"otherite"}' && second.gd === '{"mode":"formula","name":"otherite"}' && second.bvs === '{"params":"gh","hb":"oo"}'
+        && second.pxrd === '{"name":"otherite"}' && second.lit === 'gh' && E("tbOpt('epma', 'basis')") === 'O=8', { second, refilled_basis: E("tbOpt('epma', 'basis')") });
+
+  // 15. another folder (LAST: the server moves to it): every input back at the page's default, no mark, no check of the
+  //     last folder's paper — and nothing of the last folder written into this one's saved options
+  await fillFrom('testite'); await sleep(600);
+  const had = { marks: D.querySelectorAll('.tb-opts .opt[data-verified]').length, checks: E('!!TBS.mscheck && !!TBS.papercheck') };
+  await E(`msOpenFolder(${JSON.stringify(folder2)})`); await sleep(500);
+  const clean = { folder: E('TBS.folder'), epma: collect('epma'), gd: collect('gd'), bvs: collect('bvs'), pxrd: collect('pxrd'), marks: D.querySelectorAll('.tb-opts .opt[data-verified]').length,
+    checks: E('!!TBS.mscheck || !!TBS.papercheck'), lit: D.querySelector('#tb-params button.on').dataset.params };
+  E("tbSetTab('epma'); tbPickData('probe.csv', 'probe')"); await sleep(900);                  // an option set here: this folder's options are saved
+  const saved = JSON.stringify((await fetch(base + '/api/tb/state').then(x => x.json())).opts);
+  check('another_folder_starts_clean', had.marks > 0 && had.checks && clean.folder.endsWith(folder2.split('/').pop()) && clean.epma === '{}' && clean.gd === '{"mode":"formula"}'
+        && clean.bvs === '{"params":"gh","hb":"oo"}' && clean.pxrd === '{}' && clean.marks === 0 && !clean.checks && clean.lit === 'gh'
+        && saved.includes('probe.csv') && !/testite|O=21|anorthite|1\.7000/.test(saved), { had, clean, saved });
 } catch (ex) {
   out._error = { ok: false, detail: String(ex && ex.stack || ex) };
 }

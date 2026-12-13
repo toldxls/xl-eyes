@@ -111,7 +111,7 @@ def atoms_of(st, ions=False, adp=True):
         for rot, tr in st.ops:
             p = [v % 1.0 for v in B._apply((rot, tr), site.frac)]
             p = [0.0 if abs(v - 1.0) < 1e-6 else v for v in p]
-            if any(all(abs(p[m] - q[m]) < 1e-4 or abs(abs(p[m] - q[m]) - 1) < 1e-4 for m in range(3)) for q in seen):
+            if any(st._same(p, q) for q in seen):                # by distance, as the site multiplicities are: (x, 2x, z) printed 0.1536, 0.3073 has images a digit apart, one atom
                 continue
             seen.append(p)
             beta = None

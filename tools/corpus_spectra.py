@@ -3,7 +3,7 @@ credits to Bartlett & Cooney or to Libowitzky recomputed, and — from all of it
 
     python3 tools/corpus_spectra.py "<pdf folders, comma-separated>" [OUT_DIR] [TAG]
                                     [--baseline spectra_library<tag>.jsonl] [--papers LIST] [--only SUBSTR] [--limit N]
-                                    [--build-windows] [--no-cache]
+                                    [--build-windows --published "<folders of published papers>"] [--no-cache]
 
 Outputs, in OUT_DIR (the private review_out — nothing here goes into the repo but the windows):
   spectra_library<tag>.jsonl   one line per paper that states a band: its bands (position, technique, shape, group,
@@ -16,7 +16,14 @@ Outputs, in OUT_DIR (the private review_out — nothing here goes into the repo 
                                for a reader change, as tools/corpus_paper_extract.py does it for the other readers
   --build-windows              writes pxrd_review/data/band_windows.json: per group and mode, the percentiles of the
                                positions the papers assign to it. AGGREGATES ONLY — no paper, no mineral — and a bin
-                               needs MIN_PAPERS papers behind it. Folders of unpublished work never feed it (EXCLUDE).
+                               needs MIN_PAPERS papers behind it. Unpublished work never feeds it, and the rule
+                               fails closed: a paper feeds the windows only from a folder NAMED as published
+                               (--published, or $PXRD_PUBLISHED_DIRS) and never from a path the name filter knows
+                               (EXCLUDE: a proposal folder in any of its forms, the tool's own output). Without
+                               --published nothing is written. The report and the build print, folder by folder,
+                               what fed the windows and what was kept out, and why (WHAT FEEDS THE WINDOWS).
+
+OUT_DIR may be left out when $PXRD_CORPUS_OUT names it.
 
 The papers are read from the page-text cache the other corpus tools keep (--no-cache reads the pdfs); the run is
 serial and takes seconds, and its outputs are a function of the papers and the code alone.
@@ -32,7 +39,8 @@ import corpus_paper_extract as CPE
 MIN_PAPERS = 8                                       # a window with fewer papers behind it is not shipped
 MIN_PAPERS_TECH = 12                                 # … and one of a single technique needs more: at 8–10 papers the Raman or the
                                                      # infrared half of a bin was the noisier window, not the sharper one
-EXCLUDE = re.compile(r'CNMNC|proposal|review_out|pxrd-review', re.I)     # unpublished work, the tool's own output and its bundles
+EXCLUDE = re.compile(r'CNMNC|proposal|review_out|pxrd-review'            # unpublished work, the tool's own output and its bundles …
+                     r'|(?:^|[\\/])M\d{4}(?!\d)[^\\/]*[\\/]', re.I)         # … and a folder named by a memo number alone ('M1234', 'M1234 notes')
 WINDOW_MODES = {1, 2, 3, 4}                          # the numbered modes of a polyatomic group …
 WINDOW_EXTRA = {('OH', 'stretch'), ('H2O', 'bend'), ('H2O', 2)}          # … and the two water / hydroxyl bands every hydrated mineral has
 PCTS = (5, 25, 50, 75, 95)
@@ -106,6 +114,53 @@ def read_paper(pdf, cif):
     return rec, text
 
 
+def published_roots(arg):
+    """--published (else $PXRD_PUBLISHED_DIRS) -> the real paths of the folders named as published papers, or None."""
+    arg = arg or os.environ.get('PXRD_PUBLISHED_DIRS') or ''
+    roots = [os.path.realpath(os.path.expanduser(x.strip())) for x in arg.split(',') if x.strip()]
+    return roots or None
+
+
+def feeds_windows(pdf, published=None):
+    """May this paper's bands enter the windows? -> (True, '') | (False, why not).
+    Two rules, and a paper must pass both: its path carries none of the names of unpublished work
+    (EXCLUDE), and — where the published folders are named — it lies under one of them. The second is
+    what makes the filter fail closed: a private folder in a form EXCLUDE has never met is kept out
+    by not being named, where a filter by name alone lets it through."""
+    m = EXCLUDE.search(pdf)
+    if m:
+        return False, "a path of unpublished work or of the tool's own output ('%s')" % m.group(0).strip('\\/')
+    if published is not None:
+        real = os.path.realpath(pdf)
+        if not any(real.startswith(r.rstrip(os.sep) + os.sep) for r in published):
+            return False, 'outside the folders named as published'
+    return True, ''
+
+
+def _folder_of(pdf, pdf_dirs):
+    """The folder a paper is counted under in WHAT FEEDS THE WINDOWS: the first level under the folder it was found from."""
+    for d in pdf_dirs:
+        rel = os.path.relpath(pdf, d)
+        if not rel.startswith('..'):
+            top = os.path.basename(os.path.normpath(d)); parts = rel.split(os.sep)
+            return os.path.join(top, parts[0]) if len(parts) > 1 else top
+    return os.path.dirname(pdf)
+
+
+def fed_lines(fed, published):
+    """WHAT FEEDS THE WINDOWS -> lines: the published folders as named, then per folder the papers that state a
+    band, fed or kept out and why. fed: {(folder, why not — '' when fed): papers}."""
+    L = ['WHAT FEEDS THE WINDOWS (the papers that state a band, by folder):']
+    if published:
+        L.append('  folders named as published: %s' % ', '.join(published))
+    else:
+        L.append('  NO folder is named as published (--published): the windows below are for reading only, from every folder the name filter lets through')
+    for (folder, why), n in sorted(fed.items()):
+        L.append('  %-52s %4d  %s' % (folder[:52], n, 'feeds the windows' if not why else 'KEPT OUT: ' + why))
+    L.append('  fed by %d papers; %d kept out' % (sum(n for (_f, why), n in fed.items() if not why), sum(n for (_f, why), n in fed.items() if why)))
+    return L
+
+
 def windows(recs):
     """{'group mode': {'technique': {'n', 'papers', 'p5' …}}} from the papers' own (not quoted) assigned bands."""
     acc = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -164,9 +219,13 @@ def diff(base, recs):
     return lines
 
 
-def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=None, build=False):
+def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=None, build=False, published=None):
+    if build and not published:
+        raise SystemExit('--build-windows writes a data file that ships: name the folders of PUBLISHED papers that may feed it '
+                         '(--published "<folders, comma-separated>", or $PXRD_PUBLISHED_DIRS). Nothing was read or written.')
     jobs = [j for j in CPE._jobs(pdf_dirs, only, subset, limit)]
-    recs = []; st = collections.Counter(); has = collections.Counter(); proof = []; windows_recs = []
+    CPE.not_run(subset, jobs, limit)
+    recs = []; st = collections.Counter(); has = collections.Counter(); proof = []; windows_recs = []; fed = collections.Counter()
     for pdf, cif, base in jobs:
         st['papers'] += 1
         try:
@@ -182,7 +241,9 @@ def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=No
         if rec is None:
             continue
         recs.append(rec)
-        if not EXCLUDE.search(pdf):
+        ok, why = feeds_windows(pdf, published)
+        fed[(_folder_of(pdf, pdf_dirs), why)] += 1
+        if ok:
             windows_recs.append(rec)
         st['with bands'] += 1; st['bands'] += len(rec['bands']); st['assigned'] += sum(1 for b in rec['bands'] if b[3])
         rels = {c[0][:3] for c in rec['claims']}
@@ -233,6 +294,7 @@ def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=No
             if ln.startswith(FORMULA_KINDS):
                 L.append('  %-30s %s' % (rec['paper'][:30], ln))
     w = windows(windows_recs)
+    L += [''] + fed_lines(fed, published)
     L += ['', 'BAND WINDOWS (group, mode, technique: bands / papers, 5th–25th–50th–75th–95th percentile; a bin needs %d papers):' % MIN_PAPERS]
     for key, entry in w.items():
         for t, e in entry.items():
@@ -246,6 +308,7 @@ def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=No
     with open(os.path.join(out_dir, 'spectra_report%s.txt' % tag), 'w', encoding='utf-8') as f:
         f.write('\n'.join(L) + '\n')
     if build:
+        print('\n'.join(fed_lines(fed, published)) + '\n')                 # said before the file that ships is written
         dest = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pxrd_review', 'data', 'band_windows.json')
         doc = {'about': 'Where published mineral descriptions place each vibrational band: percentiles of the stated positions (cm-1) per group and mode. '
                         'Aggregates only; rebuilt by tools/corpus_spectra.py --build-windows.',
@@ -263,15 +326,20 @@ def main(pdf_dirs, out_dir, tag, baseline=None, only=None, subset=None, limit=No
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('pdf_dirs', help='pdf + cif folders, comma-separated (searched recursively)')
-    ap.add_argument('out_dir', nargs='?', default='/Users/travis/Desktop/Minerals_task_group/review_out')
+    ap.add_argument('out_dir', nargs='?', help='where the library and the report go (default: $PXRD_CORPUS_OUT)')
     ap.add_argument('tag', nargs='?', default='')
     ap.add_argument('--baseline', help="an earlier run's spectra_library<tag>.jsonl to diff against")
     ap.add_argument('--papers', help='a file with one pdf basename per line (or a comma list): only those papers')
     ap.add_argument('--only', help='only papers whose file name contains this')
     ap.add_argument('--limit', type=int, help='stop after N papers')
-    ap.add_argument('--build-windows', action='store_true', help='write pxrd_review/data/band_windows.json from this run')
+    ap.add_argument('--build-windows', action='store_true', help='write pxrd_review/data/band_windows.json from this run (needs --published)')
+    ap.add_argument('--published', help='the folders of PUBLISHED papers, comma-separated: only papers under them feed the windows (default: $PXRD_PUBLISHED_DIRS)')
     ap.add_argument('--no-cache', action='store_true', help='read every pdf with MuPDF instead of the page-text cache')
     a = ap.parse_args()
+    a.out_dir = CPE.out_dir_of(a.out_dir, ap)
+    published = published_roots(a.published)
+    if a.build_windows and not published:
+        ap.error('--build-windows needs the folders of PUBLISHED papers that may feed the shipped file: --published "<folders>" (or $PXRD_PUBLISHED_DIRS)')
     if a.no_cache:
         os.environ.pop('PXRD_PAGE_CACHE', None); PE.set_page_cache(None)
     else:
@@ -280,5 +348,5 @@ if __name__ == '__main__':
         os.environ['PXRD_PAGE_CACHE'] = cache; PE.set_page_cache(cache)
     subset = None
     if a.papers:
-        subset = set(open(a.papers, encoding='utf-8').read().split()) if os.path.exists(a.papers) else set(x.strip() for x in a.papers.split(',') if x.strip())
-    main(a.pdf_dirs.split(','), a.out_dir, a.tag, a.baseline, a.only, subset, a.limit, a.build_windows)
+        subset = CPE.subset_of(a.papers)
+    main(a.pdf_dirs.split(','), a.out_dir, a.tag, a.baseline, a.only, subset, a.limit, a.build_windows, published)

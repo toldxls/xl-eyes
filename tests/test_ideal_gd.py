@@ -197,7 +197,7 @@ O2 O 0 0.235 0
             burns = [('U1', 'O1', R, round(math.exp((rows['r'][0] - R) / rows['r'][1]), 2)) for R in Rs]
             L = PE.set_fit_lines(burns, st, cited=None)
             self.assertEqual(len(L), 2, L); self.assertIn('Burns et al. (1997)', L[1]); self.assertNotIn(' vs ', L[1])
-            L = PE.set_fit_lines(burns, st, cited='gh')                      # the text cites Gagné & Hawthorne; the numbers are Burns'
+            L = PE.set_fit_lines(burns, st, cited='gh', u6='params')         # the text cites Gagné & Hawthorne for U6+ as well; the numbers are Burns'
             self.assertIn('follow Burns et al. (1997)', L[1]); self.assertIn(' vs the Gagné and Hawthorne (2015) the text cites', L[1])
             gh = [('U1', 'O1', R, round(math.exp((rows['bs'][0] - R) / rows['bs'][1]), 2)) for R in Rs]
             L = PE.set_fit_lines(gh, st, cited='gh'); self.assertIn('Gagné and Hawthorne (2015)', L[1]); self.assertNotIn(' vs ', L[1])
@@ -381,7 +381,7 @@ class SiteScattering(unittest.TestCase):
         self.assertTrue(tabs[0]['before'])
         self.assertEqual(tabs[0]['rows'][1]['groups'], ['1.50 Mg 0.47 Fe2+ 0.71 Al 0.14 Fe3+ 0.18 Ti'])
         L = PE.site_scattering_check(pdf, {})
-        self.assertTrue(L[0].startswith('site scattering: 3 of 3 assigned populations'), L)
+        self.assertTrue(L[0].startswith('site scattering: 2 of 2 assigned populations'), L)   # X: the page font drops the box, the row is cut before its calculated value — and a refined 15.69(9) is not one
         self.assertEqual(len(L), 1, L)
 
     def test_manuscript_docx_table(self):

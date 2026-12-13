@@ -119,6 +119,44 @@ class FolderGuard(unittest.TestCase):
             self.assertEqual(r.status_code, 200); bi.assert_called_once()
             self.assertEqual(self.cli._load()['gui'], os.path.abspath(self.root))     # and it is what the launcher reopens
 
+    def test_a_bare_review_out_is_asked_about_as_the_folder_it_opens(self):
+        # picking <root>/review_out opens <root>: it is <root> that is surveyed, and the question names it
+        G = self.G
+        ro = os.path.join(self.root, 'review_out'); os.makedirs(ro, exist_ok=True)
+        found = lambda f: {} if os.path.basename(f) == 'review_out' else {'I000001': 'x'}
+        try:
+            with mock.patch.object(G, 'SURVEY_MAX_DOCX', 10), mock.patch.object(G, 'build_index') as bi, mock.patch.object(G, 'start_analysis'), \
+                    mock.patch.object(G, '_opened'), mock.patch.object(G.C, 'discover', side_effect=found) as disc:
+                r = self.c.post('/api/folder', json={'folder': ro})
+                self.assertEqual(r.status_code, 409); d = json.loads(r.data)
+                self.assertTrue(d['broad']); self.assertEqual(d['folder'], os.path.abspath(self.root))
+                bi.assert_not_called()
+                self.assertEqual([c.args[0] for c in disc.call_args_list], [ro])    # the parent was not walked either
+                r = self.c.post('/api/folder', json={'folder': ro, 'confirm': True})
+                self.assertEqual(r.status_code, 200); bi.assert_called_once_with(self.root, None)
+            with mock.patch.object(G, 'build_index') as bi, mock.patch.object(G, 'start_analysis'), mock.patch.object(G, '_opened'), \
+                    mock.patch.object(G.C, 'discover', side_effect=found):
+                self.assertEqual(self.c.post('/api/folder', json={'folder': ro}).status_code, 200)      # a batch's review_out: opened unasked, as before
+                bi.assert_called_once_with(self.root, None)
+        finally:
+            shutil.rmtree(ro, ignore_errors=True)
+
+    def test_a_rerun_reads_the_papers_and_writes_the_folder_the_index_uses(self):
+        G = self.G
+        keep = {k: G.STATE.get(k) for k in ('folder', 'out_dir', 'pdf_root')}
+        try:
+            G.STATE.update(folder=self.batch, out_dir=os.path.join(self.batch, 'review_out'), pdf_root=None)
+            cmd = G._annotate_cmd(['--id', 'I000001'])
+            self.assertEqual(cmd[1:], ['-m', 'pxrd_review.annotate_review', self.batch, '--triage', os.path.join(self.batch, 'review_out', 'triage.json'), '--id', 'I000001'])
+            pool = os.path.join(self.tmp, 'shared'); out = os.path.join(self.tmp, 'elsewhere')
+            G.STATE.update(pdf_root=pool, out_dir=out)                       # papers paired from a pool above the folder, outputs kept elsewhere
+            cmd = G._annotate_cmd([])
+            self.assertEqual(cmd[cmd.index('--pdf-root') + 1], pool)
+            self.assertEqual(cmd[cmd.index('--out') + 1], out)
+            self.assertEqual(cmd[cmd.index('--triage') + 1], os.path.join(out, 'triage.json'))
+        finally:
+            G.STATE.update(keep)
+
     def test_nothing_to_open_starts_on_the_chooser(self):
         G = self.G
         self.cli._save('gui', self.batch)

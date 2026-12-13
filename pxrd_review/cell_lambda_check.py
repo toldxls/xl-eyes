@@ -923,6 +923,34 @@ def powder_collected_near(text, pos, before=260, after=40):
     anchored = bool(re.search(r'powder|pxrd', low)) or bool(_POWDER_HARDWARE.search(seg))
     return anchored and bool(_COLLECT_VERB.search(low))
 
+# The radiation token as papers write it. Joined by a hyphen or dash ('Cu-Kα', 'Mo–Kα') the K line must be NAMED (α / a /
+# alpha, or 'radiation' next): a bare 'Cu-K' is a bond or a join of two elements, and its distance would be read as a λ.
+# Also 'Cu K-alpha', the anode alone before 'radiation' ('Ni-filtered Cu radiation') and the metal spelled out ('copper Kα').
+_RAD_TOKEN = re.compile(
+    r'(Cu|Mo|Fe|Co|Cr|Ag)(?:\s?K(?=[αa\d\s)\].,;）]|$)|\s?K-alpha|[-–]K(?=α|a(?![a-z])|-?alpha|\s+radiation))'
+    r'|(?<![A-Za-z])(Cu|Mo|Fe|Co|Cr|Ag)(?=\s+radiation\b)'
+    r'|(?i:\b(copper|molybdenum|iron|cobalt|chromium|silver))\s+K(?=α|a(?![a-z])|-?alpha)')
+# An emission line of an element that is never a diffraction anode ('Na Kα', 'SKα', 'Pb Mα', 'Ba Lα'): beside one, an
+# anode element's K line is one more analytical line of the same microprobe list ('albite for Na Kα, hematite for Fe Kα').
+_PROBE_LINE = re.compile(r'(?<![A-Za-z])(?!(?:Cu|Mo|Fe|Co|Cr|Ag)\s?K)[A-Z][a-z]?\s?[KLM][αaβb]\d?(?![A-Za-z])')
+_ANY_K_LINE = re.compile(r'(?<![A-Za-z])([A-Z][a-z]?)\s?K[αa]?\d?\s*,\s*$')
+_PROBE_WORDS = re.compile(r'microprobe|electron[- ]probe|\bEPMA\b|\bWDS\b|wavelength[- ]dispersive|analy[sz]ing crystals?'
+                          r'|analytical (?:lines?|standards?)|(?<!internal )\bstandards\b', re.I)
+_XRD_WORDS = re.compile(r'diffract|\bp?xrd\b|powder|gandolfi|debye|guinier', re.I)
+def _probe_line_list(flat, pos, end, el):
+    """True when the element-K token at flat[pos:end] reads as an ANALYTICAL line, not a diffraction source: another
+    element's emission line stands within a few words of it, it continues a comma-separated run of K lines, or its
+    own sentence is about the microprobe / its standards (and not about a diffraction experiment as well)."""
+    if _PROBE_LINE.search(flat[max(0, pos - 40):pos]) or _PROBE_LINE.search(flat[end:end + 44]):
+        return True
+    mb = _ANY_K_LINE.search(flat[max(0, pos - 12):pos])
+    if mb and mb.group(1).lower() != el:
+        return True
+    lead = re.split(r'[.!?]\s+(?=[A-Z])', flat[max(0, pos - 300):pos])[-1]
+    tail = re.split(r'[.!?]\s+(?=[A-Z])', flat[end:end + 200])[0]
+    sent = lead + ' ' + tail
+    return bool(_PROBE_WORDS.search(sent)) and not _XRD_WORDS.search(sent)
+
 def find_radiation(text):
     flat = re.sub(r'\s+', ' ', text)
     out = []
@@ -930,8 +958,9 @@ def find_radiation(text):
     # 'MoKα radiation' → 'MoK radiation'). Accept the α-less form too: element + K
     # followed by α/a, a subscript digit, whitespace, a closing bracket, or
     # punctuation/end — but NOT another letter or hyphen (excludes 'Kr', 'K-edge').
-    for m in re.finditer(r'(Cu|Mo|Fe|Co|Cr|Ag)\s?K(?=[αa\d\s)\].,;）]|$)', flat):
+    for m in _RAD_TOKEN.finditer(flat):
         pos = m.start()
+        el = (m.group(1) or m.group(2) or _ANODE_WORDS[m.group(3).lower()]).lower()
         lam = None
         win = flat[pos:pos + 60]
         # λ-bound number first. An explicit 'nm' unit ('λ = 0.154178 nm') converts to Å
@@ -964,9 +993,13 @@ def find_radiation(text):
         before_char = flat[pos - 1] if pos > 0 else ' '
         after = flat[m.end():m.end() + 18]
         is_rad_phrase = (lam is not None
-                         or bool(re.match(r'[αa]?\d?\s*(radiation|source|tube|anode|line)', after, re.I))
+                         or bool(re.match(r'(?:alpha|[αa])?\d?\s*(radiation|source|tube|anode|line)', after, re.I))
                          or bool(re.search(r'\d{1,3}\s*(?:kv|ma)\b', after, re.I)))
         if before_char in '(,/' and not is_rad_phrase:
+            continue
+        # …and as often the list is prose, or the comma is followed by a space: 'albite for Na Kα, hematite for Fe Kα',
+        # 'chalcopyrite (CuKα, FeKα, SKα)', 'Fe Kα (hematite)'. Never a token the text itself calls a radiation.
+        if not is_rad_phrase and _probe_line_list(flat, pos, m.end(), el):
             continue
         # The list is as often set off by semicolons, each line followed by its standard and analysing
         # crystal — 'TiKα (TiO2, LLIF); FeKα (Fe2O3, LLIF)': hopmannite's FeKα was read as a second
@@ -979,8 +1012,12 @@ def find_radiation(text):
         # find_cells calls classify_context; passing the original `text` here read the
         # wrong region because whitespace collapse shifts every offset). The 4th field flags
         # an explicit powder-collection binding near the token (ranks the powder radiations).
-        out.append((m.group(1).lower(), lam, radiation_context(flat, pos),
-                    powder_collected_near(flat, pos)))
+        # 5th field: the text NAMES the token as a source (a λ, 'radiation' / 'X-rays' / tube / anode, or the tube settings
+        # within a few words) — what a radiation tagged 'powder' by section proximity alone needs before it can contradict an entry.
+        named = lam is not None or bool(re.search(r'radiation|x-?rays?\b|source|tube|anode|\d\s*kv\b|\d\s*ma\b',
+                                                  flat[m.end():m.end() + 40], re.I))
+        out.append((el, lam, radiation_context(flat, pos),
+                    powder_collected_near(flat, pos), named))
     return out
 
 # ----------------------------------------------------------------------------- comparison
@@ -1084,7 +1121,34 @@ def provenance_label(cd):
         return 'likely the single-crystal (SCXRD) structure-refinement cell — confirm'
     return 'powder vs SCXRD context unclear — confirm'
 
-def find_powder_conflict(docx_abc, matched, cands):
+# A cell QUOTED FOR COMPARISON is not this phase's own powder cell, though an isostructural species sits well inside the
+# 10 % window: a comparison-table row tagged with another mineral's name, or prose that introduces the numbers as a
+# related species' ('isostructural with otherite (a = …', 'otherite, for which a = …', '… were reported by').
+_OTHER_CELL_LEAD = re.compile(r'isostructural|isotyp|isomorph|homeotyp|\banalogu?es?\b|related (?:mineral|species|phase|compound)'
+                              r'|\bfor which\b', re.I)
+_OTHER_CELL_TAIL = re.compile(r'(?:were|was|are|is|as) reported (?:by|for)\b', re.I)
+_ITE_WORD = re.compile(r'\b([A-Za-z]{3,}ite(?:-\([A-Za-z0-9+]+\))?)\W*(?:(?:has|with|is|are|was|were|gave|gives|yielded)\W*)?$')
+_NOT_A_MINERAL = {'site', 'white', 'quite', 'unite', 'suite', 'write', 'composite', 'opposite', 'despite', 'definite',
+                  'finite', 'infinite', 'crystallite', 'satellite', 'requisite'}
+def _quoted_for_another(c, name=None):
+    """True when the candidate cell is given as ANOTHER species' (or the literature's), judged on its own phase tag
+    and on the sentence around its numbers. `name` is the entry's mineral name."""
+    if c.phase and name and not _phase_match(name, c.phase) \
+            and re.sub(r'-\(?[A-Za-z0-9+]+\)?$', '', c.phase).lower().endswith('ite'):
+        return True
+    sn = c.snippet or ''
+    at = sn.find(c.a) if c.a else -1
+    if at < 0:
+        return False
+    lead = re.split(r'[.!?]\s+(?=[A-Z])', sn[:at])[-1]
+    tail = re.split(r'[.!?]\s+(?=[A-Z])', sn[at:])[0]
+    if _OTHER_CELL_LEAD.search(lead) or _OTHER_CELL_TAIL.search(tail):
+        return True
+    mw = _ITE_WORD.search(re.sub(r'[\s(:,;]*\ba\s*=?\s*$', '', lead))       # the word the cell hangs on: 'otherite (a = …'
+    return bool(mw and mw.group(1).lower() not in _NOT_A_MINERAL and not _phase_match(name, mw.group(1))
+                and name)
+
+def find_powder_conflict(docx_abc, matched, cands, name=None):
     """A DISTINCT powder-context cell of the SAME phase (sorted axes each within 10 %)
     that differs from the matched (SCXRD) cell beyond tolerance — i.e. the paper has a
     powder-refined cell for this phase that the docx did not use. Returns it or None."""
@@ -1095,6 +1159,8 @@ def find_powder_conflict(docx_abc, matched, cands):
         if c is matched or c.context != 'powder':          # only an explicit powder cell counts
             continue
         if _SC_CUE.search(c.snippet or ''):                # …and not one mislabeled (it's an SC cell)
+            continue
+        if _quoted_for_another(c, name):                   # …nor another species' cell cited beside the pattern
             continue
         cc = sorted([v for v in (num_val(c.a), num_val(c.b), num_val(c.c)) if v is not None])
         if len(cc) < 3:
@@ -1120,7 +1186,7 @@ def _docx_matches_a_powder_cell(docx_abc, cands):
             return True
     return False
 
-def cell_source_finding(docx_abc, matched, cands):
+def cell_source_finding(docx_abc, matched, cands, name=None):
     """(sev, msg, evidence) for the 'docx used the single-crystal cell' check, or None.
     ICDD entries should carry the POWDER-refined cell. FLAG when the matched cell is the
     SCXRD cell AND the paper ALSO reports a DISTINCT same-phase POWDER/PXRD cell the docx
@@ -1141,7 +1207,7 @@ def cell_source_finding(docx_abc, matched, cands):
     prov = provenance_label(matched)
     if 'single-crystal' not in prov:
         return None
-    pc = find_powder_conflict(docx_abc, matched, cands)
+    pc = find_powder_conflict(docx_abc, matched, cands, name)
     if pc is not None:
         return ('flag',
                 'docx cell is the single-crystal (SCXRD) cell, but the paper reports a refined '
@@ -1193,7 +1259,7 @@ def _is_supp(name):
 def pdf_index(folder):
     cand = {}                                        # id -> [paths]
     # case-insensitive extension (publisher downloads arrive as '.PDF'), like cif/dft_index
-    for p in glob.glob(os.path.join(folder, '**', '*.[pP][dD][fF]'), recursive=True):
+    for p in glob.glob(os.path.join(glob.escape(folder), '**', '*.[pP][dD][fF]'), recursive=True):
         for k in _id_keys(os.path.basename(p)): cand.setdefault(k, []).append(p)
     # prefer the primary article PDF (no supp/table marker), then the shorter name
     return {k: sorted(ps, key=lambda p: (_is_supp(os.path.basename(p)), len(os.path.basename(p))))[0]
@@ -1238,14 +1304,16 @@ def discover(folder):
     reviewer copies) the MOST-REVIEWED one wins (most tracked changes/comments — so a sweep reads
     the corrected copy, not a raw transcription), then stable path order."""
     cand = {}
-    for dp in sorted(glob.glob(os.path.join(folder, '**', '*.docx'), recursive=True)):
+    for dp in sorted(glob.glob(os.path.join(glob.escape(folder), '**', '*.docx'), recursive=True)):
         base = os.path.basename(dp)
         if base.startswith('~$'):
             continue
         # skip the tool's own outputs — but only as SUBfolders of the root, tested on the path
         # RELATIVE to `folder`, so pointing the GUI directly AT a review_out folder still works.
         rel = os.path.relpath(dp, folder).replace(os.sep, '/')
-        if re.search(r'(?:^|/)(review_out|\.edit_backup)/', rel):
+        # Case-blind: on a case-insensitive disk (macOS, Windows) a returned 'Review_out' IS the default output folder,
+        # and a docx read from it as a source would be overwritten or deleted by the run that reads it.
+        if re.search(r'(?:^|/)(review_out|\.edit_backup)/', rel, re.I):
             continue
         eid = entry_id(dp)
         if eid:
@@ -1286,7 +1354,7 @@ def _cif_has_name(p):
 def cif_index(folder):
     """Build entry-id → CIF path index, looking in folder and its Files/ subfolder."""
     cand = {}
-    for p in glob.glob(os.path.join(folder, '**', '*.[cC][iI][fF]'), recursive=True):
+    for p in glob.glob(os.path.join(glob.escape(folder), '**', '*.[cC][iI][fF]'), recursive=True):
         ids = re.findall(ID_RE, os.path.basename(p))
         for pre, num in ids:
             cand.setdefault(_mk_key(pre, num), []).append(p)
@@ -1301,7 +1369,7 @@ def dft_index(folder):
     """Build entry-id → ICDD DataQuacker .dft path index (recursive). The .dft is a
     co-equal proxy (CIF-like structured ICDD record), used only as a soft cross-check."""
     cand = {}
-    for p in glob.glob(os.path.join(folder, '**', '*.[dD][fF][tT]'), recursive=True):
+    for p in glob.glob(os.path.join(glob.escape(folder), '**', '*.[dD][fF][tT]'), recursive=True):
         ids = re.findall(ID_RE, os.path.basename(p))
         for pre, num in ids:
             cand.setdefault(_mk_key(pre, num), []).append(p)
@@ -1378,7 +1446,7 @@ def report(docx_path, pdf_path):
                 print('          ℹ matched cell sits in a SINGLE-CRYSTAL/SCXRD context '
                       '(acceptable for some entries; reviewer to confirm)')
                 print('            evidence: …%s…' % re.sub(r'\s+', ' ', cd.snippet).strip())
-            src = cell_source_finding(d.authors_cell, cd, cands)
+            src = cell_source_finding(d.authors_cell, cd, cands, entry_name(docx_path))
             if src:
                 print('          %s [cell source] %s' % ('⚑' if src[0] == 'flag' else '·', src[1]))
         else:

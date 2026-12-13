@@ -11,6 +11,8 @@ and the checks are run again on the changed sentences. An outcome is
   CAUGHT  a finding (' vs ') the review would write,
   NOTED   an information line,
   MISSED  nothing said.
+Only what the fault ADDS is scored: a finding or a line the sentence carries as the paper prints it (another pair
+of the same sentence, off as published) is there before the fault and is not counted for it.
 The table is per relation and per the way the sentence ties the distance to its band (pxrd_review.spectro.Claim.paired),
 because that is what decides the grade: a pair the sentence makes itself can be a finding, a band taken from the
 sentence before cannot. A fault whose number occurs twice in its sentence is not seeded (counted as 'ambiguous').
@@ -27,11 +29,21 @@ D_STEPS = (0.02, 0.03, 0.05, 0.10)
 NU_STEPS = (10, 20, 50, 100)
 
 
-def outcome(raw, sents, k):
-    res = [r for r in S.check_claims(None, (raw, sents)) if r['claim'].sentence == sents[k]]
-    if any(r['grade'] == 'flag' for r in res):
+def graded(raw, sents, k):
+    """What the checks say of sentence k, as a multiset: (relation, stated distance, band, grade) per claim."""
+    return collections.Counter((r['claim'].relation, r['claim'].text, r['claim'].band, r['grade'])
+                               for r in S.check_claims(None, (raw, sents)) if r['claim'].sentence == sents[k])
+
+
+def outcome(raw, sents, k, base=None):
+    """The verdict on sentence k that the FAULT brought: what the sentence was graded before the fault
+    (`base`, `graded` of the paper as printed) is taken out first. A sentence can hold a pair the paper
+    itself prints off beside the pairs that reproduce; its finding is there at every size seeded, and
+    counting it would call every fault in that sentence caught."""
+    new = graded(raw, sents, k) - (base or collections.Counter())
+    if any(key[3] == 'flag' for key in new):
         return 'CAUGHT'
-    if any(r['grade'] == 'info' for r in res):
+    if any(key[3] == 'info' for key in new):
         return 'NOTED'
     return 'MISSED'
 
@@ -50,18 +62,20 @@ def seed_paper(pdf):
     if not re.search(r'Bartlett|Libowitzky', text):
         return []
     raw, sents = S.split(text)
-    out = []
+    out = []; before = {}
     for r in S.check_claims(text, (raw, sents)):
         c = r['claim']
         if r['status'] != 'reproduced' or c.paired not in ('band', 'mode', 'list', 'ctx', 'single'):
             continue
         k = sents.index(c.sentence)
+        if k not in before:
+            before[k] = graded(raw, sents, k)                    # the sentence as printed: only what a fault adds to this is scored
         for step in D_STEPS:
             for sign in (1, -1):
                 s2 = swap_once(sents[k], c.text, '%.*f' % (c.decimals, c.dist + sign * step))
                 if s2 is None:
                     out.append((c.relation, c.paired, 'distance', step, 'ambiguous')); continue
-                out.append((c.relation, c.paired, 'distance', step, outcome(raw, sents[:k] + [s2] + sents[k + 1:], k)))
+                out.append((c.relation, c.paired, 'distance', step, outcome(raw, sents[:k] + [s2] + sents[k + 1:], k, before[k])))
         if c.band is None:
             continue
         j = k if c.paired != 'ctx' else next((i for i in range(k - 1, max(-1, k - 4), -1) if re.search(r'(?<!\d)%g(?!\d)' % c.band, sents[i])), None)
@@ -72,13 +86,15 @@ def seed_paper(pdf):
                 s2 = swap_once(sents[j], '%g' % c.band, '%g' % (c.band + sign * step))
                 if s2 is None:
                     out.append((c.relation, c.paired, 'band', step, 'ambiguous')); continue
-                out.append((c.relation, c.paired, 'band', step, outcome(raw, sents[:j] + [s2] + sents[j + 1:], k)))
+                out.append((c.relation, c.paired, 'band', step, outcome(raw, sents[:j] + [s2] + sents[j + 1:], k, before[k])))
     return out
 
 
 def main(pdf_dirs, out_dir, tag, only=None, subset=None, limit=None):
     acc = collections.defaultdict(collections.Counter); n_papers = 0
-    for pdf, _cif, base in CPE._jobs(pdf_dirs, only, subset, limit):
+    jobs = CPE._jobs(pdf_dirs, only, subset, limit)
+    CPE.not_run(subset, jobs, limit)
+    for pdf, _cif, base in jobs:
         try:
             rows = seed_paper(pdf)
         except Exception as e:
@@ -112,14 +128,15 @@ def main(pdf_dirs, out_dir, tag, only=None, subset=None, limit=None):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('pdf_dirs', help='pdf folders, comma-separated (searched recursively)')
-    ap.add_argument('out_dir', nargs='?', default='/Users/travis/Desktop/Minerals_task_group/review_out')
+    ap.add_argument('out_dir', nargs='?', help='where the report goes (default: $PXRD_CORPUS_OUT)')
     ap.add_argument('tag', nargs='?', default='')
-    ap.add_argument('--papers'); ap.add_argument('--only'); ap.add_argument('--limit', type=int)
+    ap.add_argument('--papers', help='a file with one pdf basename per line (or a comma list)'); ap.add_argument('--only'); ap.add_argument('--limit', type=int)
     a = ap.parse_args()
+    a.out_dir = CPE.out_dir_of(a.out_dir, ap)
     from pxrd_review import paths
     cache = os.environ.get('PXRD_PAGE_CACHE') or os.path.join(paths.cache_dir(), 'pages')
     os.environ['PXRD_PAGE_CACHE'] = cache; PE.set_page_cache(cache)
     subset = None
     if a.papers:
-        subset = set(open(a.papers, encoding='utf-8').read().split()) if os.path.exists(a.papers) else set(x.strip() for x in a.papers.split(',') if x.strip())
+        subset = CPE.subset_of(a.papers)
     main(a.pdf_dirs.split(','), a.out_dir, a.tag, a.only, subset, a.limit)

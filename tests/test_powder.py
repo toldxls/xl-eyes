@@ -135,6 +135,155 @@ class Audit(unittest.TestCase):
         om = [r for r in out['records'] if r['kind'] == 'omitted']
         self.assertTrue(not om or om[0]['severity'] == 'note', out['lines'])
 
+# a monoclinic cell (P 1 21/c 1, β = 101.2°): h k l and −h k l are different lines
+MONO = """data_mono
+_chemical_formula_sum 'Ca S O4'
+_cell_length_a 6.993
+_cell_length_b 7.001
+_cell_length_c 6.245
+_cell_angle_alpha 90
+_cell_angle_beta 101.20
+_cell_angle_gamma 90
+_cell_formula_units_Z 4
+_space_group_name_H-M_alt 'P 1 21/c 1'
+loop_
+_space_group_symop_operation_xyz
+'x, y, z'
+'-x, y+1/2, -z+1/2'
+'-x, -y, -z'
+'x, -y+1/2, z+1/2'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_U_iso_or_equiv
+Ca1 Ca 0.2500 0.1200 0.0800 0.010
+S1 S 0.7400 0.3500 0.2100 0.010
+O1 O 0.6100 0.2200 0.0700 0.015
+O2 O 0.9300 0.2700 0.2900 0.015
+O3 O 0.6500 0.4200 0.3900 0.015
+O4 O 0.7800 0.5100 0.0800 0.015
+"""
+
+# a 6c site (x, 2x, z) of P 63 m c whose constrained pair is printed rounded, each to its own last digit
+HEX = """data_hex
+_chemical_formula_sum 'S Zn'
+_cell_length_a 3.8230
+_cell_length_b 3.8230
+_cell_length_c 6.2610
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 120
+_cell_formula_units_Z 2
+_space_group_name_H-M_alt 'P 63 m c'
+loop_
+_space_group_symop_operation_xyz
+'x, y, z'
+'-y, x-y, z'
+'-x+y, -x, z'
+'-x, -y, z+1/2'
+'y, -x+y, z+1/2'
+'x-y, x, z+1/2'
+'-y, -x, z'
+'-x+y, y, z'
+'x, x-y, z'
+'y, x, z+1/2'
+'x-y, -y, z+1/2'
+'-x, -x+y, z+1/2'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_U_iso_or_equiv
+Zn1 Zn 0.3333 0.6667 0.0000 0.010
+S1 S 0.1536 0.3073 0.3750 0.010
+"""
+
+
+class Indices(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='pi_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_an_overbar_belongs_to_its_digit(self):
+        for t, hkl in (('2 1 -1', (2, 1, -1)), ('2 1 1\u0305', (2, 1, -1)), ('2\u0305 1 1', (-2, 1, 1)), ('1\u03051 2', (-1, 1, 2)), ('2 1 1\u0304', (2, 1, -1)),
+                       ('\u22122 1 1', (-2, 1, 1)), ('2 1 \u00af1', (2, 1, -1)), ('2 1 \u203e1', (2, 1, -1)), ('2 \u03051 1', (2, -1, 1)),
+                       ('211', (2, 1, 1)), ('2\u030511', (-2, 1, 1)), ('-211', (-2, 1, 1)), ('10 0 2', (10, 0, 2))):
+            self.assertEqual(PA._hkl(t), hkl, repr(t))
+        self.assertIsNone(PA._hkl('1002')); self.assertIsNone(PA._hkl('10 2'))                      # not three indices by any one reading
+
+    def test_headers_with_units_and_the_4_3_axis(self):
+        self.assertEqual([PA._hdr(h) for h in ('dcalc (Å)', 'dobs (Å)', 'dcalc, Å', 'dcalc/Å', 'd(calc) [Å]', 'dcalc', 'h k l', 'Iobs')],
+                         ['dcalc', 'dobs', 'dcalc', 'dcalc', 'dcalc', 'dcalc', 'hkl', 'iobs'])
+        tet = (7.456, 7.456, 8.604, 90, 90, 90)
+        for sg in ('P 43 21 2', 'P 43', 'P 43 2 2', 'P4322', 'P4(3)2(1)2', 'P 41 21 2'):
+            self.assertEqual(PA._system(tet, sg), 'tetragonal', sg)
+        for sg in ('P 43 3 2', 'I -4 3 d', 'P 21 3', 'P a -3', 'F d -3 m', 'F 4 3 2'):
+            self.assertEqual(PA._system((7.456, 7.456, 7.456, 90, 90, 90), sg), 'cubic', sg)
+
+    def _mono_table(self, name, fmt, scale, units=' (Å)', drop=None):
+        """Every line of the monoclinic pattern in a table whose dcalc column comes from a cell `scale` times the .cif's;
+        `drop(pattern)` names one line to leave out, its observed line kept under a weak line of no index of the cell."""
+        from docx import Document
+        cif = _write(self.tmp, 'mono.cif', MONO); st = B.Structure(cif)
+        pat = [x for x in PC.pattern(cif, 1.5406, 1.6, structure=st) if x['I'] >= 2.0]
+        self.assertGreater(sum(1 for x in pat if min(x['hkl']) < 0), 5)
+        doc = Document()
+        doc.add_paragraph('Powder X-ray data were collected with Cu Kα radiation. Unit-cell parameters refined from the powder data: a = %.4f(10), b = %.4f(10), c = %.4f(10) Å, β = 101.20(1)°.'
+                          % (6.993 * scale, 7.001 * scale, 6.245 * scale))
+        t = doc.add_table(rows=1, cols=5)
+        for c, h in zip(t.rows[0].cells, ('Iobs', 'dobs' + units, 'dcalc' + units, 'Icalc', 'hkl')):
+            c.text = h
+        gone = drop(pat) if drop else None
+        for x in pat:
+            r = t.add_row().cells
+            r[0].text = '%d' % round(x['I']); r[1].text = '%.3f' % (x['d'] * scale); r[2].text = '%.3f' % (x['d'] * scale)
+            r[3].text, r[4].text = ('1', '9 9 9') if x is gone else ('%d' % round(x['I']), fmt(x['hkl']))
+        path = os.path.join(self.tmp, name); doc.save(path)
+        return (path, cif, len(pat)) if not drop else (path, cif, gone)
+
+    def test_a_table_with_combining_overbars_is_read_as_typed(self):
+        bar = lambda h: ' '.join(('%d\u0305' % -v) if v < 0 else '%d' % v for v in h)
+        for scale in (1.0, 1.003):
+            path, cif, n = self._mono_table('bar.docx', bar, scale)
+            out = PA.audit(path, cif)
+            self.assertEqual(len(out['rows']), n)
+            self.assertEqual([r for r in out['records'] if r['kind'] in ('omitted', 'cell')], [], out['lines'])
+            self.assertTrue(any('dcalc: the column follows from' in ln for ln in out['lines']), out['lines'])
+
+    def test_a_row_whose_signs_are_lost_hides_none_of_its_family(self):
+        # the overbars gone (drawn objects, a font's glyph) and the column computed from the powder cell: every reflection is
+        # in the table under an index with the wrong sign — none of them is omitted
+        lost = lambda h: ' '.join('%d' % abs(v) for v in h)
+        for scale in (1.0018, 1.003):
+            path, cif, n = self._mono_table('lost.docx', lost, scale, units='')
+            out = PA.audit(path, cif)
+            self.assertEqual(len(out['rows']), n)
+            self.assertEqual([r['text'] for r in out['records'] if r['kind'] == 'omitted'], [], out['lines'])
+        # with its signs as typed, a column that runs off the .cif's cell still shows a strong line left out
+        signed = lambda h: ' '.join(str(v) for v in h)
+        strongest_negative = lambda pat: max((x for x in pat if min(x['hkl']) < 0), key=lambda x: x['I'])
+        path, cif, gone = self._mono_table('gone.docx', signed, 1.0018, units='', drop=strongest_negative)
+        om = [r for r in PA.audit(path, cif)['records'] if r['kind'] == 'omitted']
+        self.assertEqual([r['severity'] for r in om], ['flag'], om); self.assertIn(' '.join(str(v) for v in gone['hkl']) + ' ', om[0]['text'])
+
+    def test_images_of_a_special_position_are_one_atom(self):
+        cif = _write(self.tmp, 'hex.cif', HEX); st = B.Structure(cif)
+        self.assertEqual([s.mult for s in st.sites], [2, 6])
+        atoms, _gs = PC.atoms_of(st)
+        self.assertEqual(len(atoms), 8)                                                         # 2 Zn + 6 S, as the multiplicities say
+        exact = _write(self.tmp, 'hex2.cif', HEX.replace('0.3073', '0.3072')); st2 = B.Structure(exact)
+        a, b = PC.pattern(cif, 1.5406, 1.2, structure=st), PC.pattern(exact, 1.5406, 1.2, structure=st2)
+        self.assertEqual([x['hkl'] for x in a], [x['hkl'] for x in b])
+        self.assertLess(max(abs(x['I'] - y['I']) for x, y in zip(a, b)), 1.0)                   # one digit of rounding moves no line by a point
+
+
 if __name__ == '__main__':
     unittest.main()
 

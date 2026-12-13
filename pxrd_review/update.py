@@ -137,12 +137,20 @@ def start():
             _state['result'] = res; _state['status'] = 'done'
     threading.Thread(target=run, daemon=True).start()
 
+def by_hand(co=None, source='main', info=None):
+    """The upgrade as one line to paste into a terminal: `git pull` for a checkout, else pip under the name `python`
+    (the interpreter's own path means nothing typed elsewhere), the address quoted — a release wheel's carries a '#'."""
+    if co:
+        return 'git -C "%s" pull --ff-only' % co
+    cmd = pip_command(source, info)
+    return 'python %s "%s"' % (' '.join(cmd[1:-1]), cmd[-1])
+
 def status():
     co = checkout()
     with _lock:
         return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': co,
                 'command': 'pxrd update',
-                'pip': ('git -C "%s" pull --ff-only' % co) if co else ' '.join(pip_command()[1:]).replace(sys.executable, 'python'),
+                'pip': by_hand(co),
                 'releases_url': RELEASES_URL}
 
 # ------------------------------------------------------------------ the GUI's "Update now"
@@ -258,17 +266,34 @@ def main(argv=None):
         else:
             print('git pull failed (exit %d): resolve it in the checkout (local changes? not fast-forward?), or --force to pip-install a copy' % rc)
         return rc
-    if not info['newer']:
-        print('up to date — nothing to install.' if not newer(info['installed'], info['newest'] or '0') else
-              'this copy (%s) is AHEAD of GitHub (%s) — nothing to install.' % (info['installed'], info['newest']))
+    # what this run would install, and whether THAT is newer: `--release` installs the latest release's wheel, which can
+    # be behind main (main is bumped before the release is cut) — comparing and reporting the larger of the two announced
+    # main's version over a wheel of the version already installed
+    use_release = bool(a.release and info.get('wheel') and info.get('release'))
+    target, is_newer = info['newest'], info['newer']
+    if use_release:
+        target = info['release']; is_newer = newer(target, info['installed'])
+    if not is_newer:
+        if use_release and info['newer']:
+            print('the latest release (%s) is not newer than this copy (%s) — nothing to install from it; main is ahead (%s): '
+                  '`pxrd update` without --release installs that.' % (target, info['installed'], info['newest']))
+        elif not newer(info['installed'], target or '0'):
+            print('up to date — nothing to install.')
+        else:
+            print('this copy (%s) is AHEAD of %s (%s) — nothing to install.'
+                  % (info['installed'], 'the latest release' if use_release else 'GitHub', target))
         if not a.force:
             return 0
-        print('(--force: installing %s over it)' % (info['newest'] or 'main'))
+        print('(--force: installing %s over it)' % (target or 'main'))
     elif a.check:
-        print('NEWER: %s — run  pxrd update  to install it (or --release for the hash-pinned wheel)' % info['newest'])
+        rel = info.get('release')
+        alt = ''
+        if not use_release and rel and info.get('wheel') and newer(rel, info['installed']):
+            alt = ' (or --release for the hash-pinned wheel%s)' % ('' if rel == target else ' of %s' % rel)
+        print('NEWER: %s — run  pxrd update%s  to install it%s' % (target, ' --release' if use_release else '', alt))
         return 1
     else:
-        print('newer: %s — installing' % info['newest'])
+        print('newer: %s — installing' % target)
     if a.release and not info.get('wheel'):
         print('the latest release has no wheel asset; installing from main instead')
     cmd = pip_command('release' if a.release else 'main', info)
@@ -284,7 +309,7 @@ def main(argv=None):
         return 0
     rc = subprocess.call(cmd)
     if rc == 0:
-        print('done — restart the tool (close the GUI tab or Ctrl-C it, then run it again) to use %s.' % (info['newest'] or 'the new version'))
+        print('done — restart the tool (close the GUI tab or Ctrl-C it, then run it again) to use %s.' % (target or 'the new version'))
     else:
         print('pip failed (exit %d). Run the line above by hand — on Windows from a fresh Command Prompt.' % rc)
     return rc

@@ -21,10 +21,12 @@ _FLAG = re.compile(r' vs |but the \.cif|but it is bonded|is bonded to .* not|doe
 
 
 def is_flag(s):
-    """Is a paper-check report line a finding (a Word comment) by its WORDS? A doubt ('[unverified]'), a line that says it
-    is 'not a difference' and a line marked '(information)' are not, whatever else they carry — the paper sentence an
-    information line quotes can hold ' vs '."""
-    return bool(_FLAG.search(s)) and '[unverified]' not in s and 'not a difference' not in s and '(information)' not in s
+    """Is a paper-check report line a finding (a Word comment) by its WORDS? A line that marks itself a doubt, a note or
+    information ('[unverified]', '(information)', 'not verifiable: …', 'not a difference' — `paper_extract.note_grade`, the
+    one list the Manuscript window reads too) is not, whatever else it carries — the paper sentence an information line
+    quotes can hold ' vs '."""
+    from pxrd_review.paper_extract import note_grade
+    return bool(_FLAG.search(s)) and not note_grade(s)
 
 
 def find_files(target, cif=None, checkcif=None):
@@ -52,9 +54,10 @@ def find_files(target, cif=None, checkcif=None):
     return docx, cif, checkcif
 
 
-def _quoted(text):
-    """The anchors a report line offers: quoted spans, then a table cell before ' — ', then the numbers it names."""
-    out = [q.strip('… ') for q in re.findall(r"[‘']([^’']{6,120})[’']", text)]
+def _quoted(text, numbers=True):
+    """The anchors a report line offers: quoted spans, then a table cell before ' — ', then the numbers it names
+    (`numbers=False` for a line whose numbers are not the manuscript's: they are no place in it)."""
+    out = [q.strip('… ') for q in re.findall(r"(?<![A-Za-z])[‘']([^’']{6,120})[’']", text)]      # the apostrophe of "the .cif's" opens no quotation
     m = re.search(r'site (\w+) is named', text)
     if m:
         out.insert(0, m.group(1))
@@ -62,8 +65,35 @@ def _quoted(text):
     if m:
         out.append(re.sub(r'\^[^^]*\^', '', m.group(1)).strip())
     m = re.search(r'^(?:\s*)([A-Z][a-z]?\d{0,2}[A-Za-z]?):', text)
-    out += re.findall(r'(?<![\d.])(\d+\.\d{2,4})(?![\d.])', text)[:3]
+    if numbers:
+        out += re.findall(r'(?<![\d.])(\d+\.\d{2,4})(?![\d.])', text)[:3]
     return [a for a in out if a]
+
+
+def _cif_anchors(rec):
+    """The anchors of a .cif-audit flag: what it quotes of the manuscript and the value the MANUSCRIPT gives — never a number of
+    the .cif's own (a riding H's Ueq, an occupancy, a distance), which stands in the manuscript only by chance. A flag
+    with nothing of the manuscript in it has no place there and stays in the report."""
+    text = rec['text']
+    out = _quoted(text, numbers=False)
+    if rec['kind'] == 'number':
+        out += re.findall(r' gives (\d+\.\d+),', text)[:1]
+    elif rec['kind'] == 'density':
+        vals = re.findall(r'(\d\.\d{3})(?= stated| and \d\.\d{3} in different| in different)', text)
+        out += vals + [v.rstrip('0') for v in vals if v.endswith('0') and not v.endswith('.0')]
+    return [a for a in out if a]
+
+
+_TOKEN = re.compile(r'[A-Za-z]{0,3}\d+(?:\.\d+)?[A-Za-z]?')
+
+
+def _find_anchor(a, text):
+    """Where the anchor stands in a paragraph, or -1. A number or a site label is matched as a whole token: '0.98' is not in
+    '10.985', nor 'S2' in 'H2S2O7'."""
+    if not _TOKEN.fullmatch(a):
+        return text.find(a)
+    m = re.search(r'(?<![A-Za-z0-9.])%s(?![A-Za-z0-9]|\.\d)' % re.escape(a), text)
+    return m.start() if m else -1
 
 
 def annotate(docx, findings, out_path, base=None):
@@ -80,9 +110,10 @@ def annotate(docx, findings, out_path, base=None):
         placed = False
         for a in anchors:
             for p in paras:
-                if p.elem is None or a not in p.text:
+                s = _find_anchor(a, p.text) if p.elem is not None else -1
+                if s < 0:
                     continue
-                s = p.text.index(a); e = s + len(a)
+                e = s + len(a)
                 pieces = pieces_by.setdefault(p.idx, R._para_pieces(p.elem))
                 runs = R._runs_for_span(pieces, s, e)
                 if not runs:
@@ -144,7 +175,7 @@ def review(target, cif=None, checkcif=None, out_dir=None, annotate_copy=True, qu
             section('.cif audit', out['lines'][1:])
             for r in out['records']:
                 if r['severity'] == 'flag':
-                    flags.append((r['text'], _quoted(r['text'])))
+                    flags.append((r['text'], _cif_anchors(r)))
         except Exception as e:
             section('.cif audit', ['could not run (%s)' % str(e)[:100]])
         try:

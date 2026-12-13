@@ -44,11 +44,20 @@ document.querySelectorAll('#mode button[data-mode]').forEach(b => b.addEventList
 async function msLoad() {
   clearTimeout(MSS.pollTimer);
   let r;
-  try { r = await fetch('/api/ms/state').then(x => x.json()); } catch (_) { return; }
-  const parts = (r.folder || '').split('/').filter(Boolean);
-  $('#folder').textContent = r.folder ? ((parts.length > 2 ? '…/' : '') + parts.slice(-2).join('/')) : '(no manuscript folder — click to choose)';
-  $('#folder-ctl').title = (r.folder || '') + '  — click to change folder';
-  $('#folder').dataset.path = r.folder || '';
+  try { r = await fetch('/api/ms/state').then(x => x.json()); }
+  catch (_) {                                        // a lost poll is asked again, at a growing interval: the list would otherwise stay on 'analyzing…'
+    MSS.pollFails = (MSS.pollFails || 0) + 1;
+    clearTimeout(MSS.pollTimer);
+    if (window.MODE === 'manuscript') MSS.pollTimer = setTimeout(msLoad, Math.min(15000, 1000 * MSS.pollFails));
+    return;
+  }
+  MSS.pollFails = 0;
+  if (window.MODE !== 'entries') {                   // a reply that lands after the switch back to review mode leaves that mode's folder chip alone
+    const parts = (r.folder || '').split('/').filter(Boolean);
+    $('#folder').textContent = r.folder ? ((parts.length > 2 ? '…/' : '') + parts.slice(-2).join('/')) : '(no manuscript folder — click to choose)';
+    $('#folder-ctl').title = (r.folder || '') + '  — click to change folder';
+    $('#folder').dataset.path = r.folder || '';
+  }
   MSS.files = r.files || []; MSS.ncifs = (r.cifs || []).length;
   msRenderList();
   // the paper just used in the Tables mode opens here, so it need not be searched for again (taken once)
@@ -70,14 +79,15 @@ function msSummaryBadges(f) {
   if (f.has_annotated) out.push({ level: 'fix', label: 'annotated copy' });
   return out;
 }
-const msHasFindings = f => f.summary && Object.values(f.summary).some(n => n > 0);
+const MS_COUNTED = ['orphan', 'pair', 'uncited', 'form', 'calc'];   // the kinds that are findings (and badged above); a calcinfo line says what was re-done
+const msHasFindings = f => !!f.summary && MS_COUNTED.some(k => f.summary[k] > 0);
 function msMatchesView(f) {
   if (MSS.view === 'all') return true;
   if (MSS.view === 'findings') return f.pending || msHasFindings(f) || f.error;
   if (MSS.view === 'clean') return !f.pending && !msHasFindings(f) && !f.error;
   return true;
 }
-const msFindingCount = f => f.summary ? Object.values(f.summary).reduce((a, n) => a + (n || 0), 0) : -1;
+const msFindingCount = f => f.summary ? MS_COUNTED.reduce((a, k) => a + (f.summary[k] || 0), 0) : -1;
 function msSortKey() { try { return localStorage.getItem('ms-sort') || 'name'; } catch (e) { return 'name'; } }
 function msSorted(list) {
   const by = msSortKey();
@@ -159,6 +169,7 @@ async function msOpen(key) {
     msRenderList(); return;
   }
   if (MSS.key !== key) return;
+  delete MSS.docxHtml[key + '|source']; delete MSS.docxHtml[key + '|annotated'];   // either file may have changed on disk since it was rendered; a stale view would also shift the paragraphs '? look' scrolls to
   MSS.a = r.analysis;
   MSS.t = r.triage || {}; MSS.t.findings = MSS.t.findings || {};
   MSS.others = r.others || []; MSS.companions = r.companions || [];
@@ -192,14 +203,15 @@ function msRenderHead(r) {
     const on = MSS.companions.includes(k);
     box.append(el('span', { class: 'ms-comp' + (on ? ' on' : ''), title: (on ? 'counted as body text — click to drop' : 'click to count its citations as body text (a table file, captions, supplement)'),
       onclick: async () => {
+        const key = a.key;                   // the paper these chips belong to — MSS.key is already the next one while it loads
         MSS.companions = on ? MSS.companions.filter(x => x !== k) : [...MSS.companions, k];
         MSS.t.companions = MSS.companions;
         await msFlushTriage(true);           // the server re-analyses with the new body
-        msOpen(MSS.key);
+        if (MSS.key === key) msOpen(key);
       } }, k));
   }
   // a paper .pdf: carry it into the Tables mode (Fill ▸ from this paper)
-  const row = MSS.files.find(f => f.key === MSS.key), tb = $('#ms-to-tables');
+  const row = MSS.files.find(f => f.key === a.key), tb = $('#ms-to-tables');
   if (tb) {
     tb.classList.toggle('hidden', !(row && row.pdf));
     tb.onclick = () => { if (row && row.pdf) { setMode('tables'); if (typeof tbFillFromPaper === 'function') tbFillFromPaper(row.pdf); } };
@@ -207,17 +219,31 @@ function msRenderHead(r) {
   const rv = $('#ms-reviewed'); rv.checked = !!MSS.t.reviewed;
   rv.onchange = () => {
     MSS.t.reviewed = rv.checked;
-    const row = MSS.files.find(f => f.key === MSS.key); if (row) row.reviewed = rv.checked;
+    const row = MSS.files.find(f => f.key === MSS.a.key); if (row) row.reviewed = rv.checked;
     msSaveTriage(); msRenderList();
   };
   msPreview();
 }
+// What Run writes (refs_check.check_file): a comment for each citation finding of a .docx that has a reference list, and
+// the report. A calculation line gets no comment, and a .pdf paper no copy at all — the page never claims either.
+const MS_COMMENTED = ['orphan', 'uncited', 'pair', 'form'];
+const msIsDocx = a => /\.docx$/i.test((a && a.name) || '');
+const msCommented = (a, f) => msIsDocx(a) && a.list != null && MS_COMMENTED.includes(f.kind);
 function msPreview() {
   const a = MSS.a; if (!a) return;
   let write = 0, sup = 0;
-  for (const f of a.findings) ((MSS.t.findings[f.fkey] || {}).verdict === 'dismiss') ? sup++ : write++;
-  $('#ms-preview').textContent = write ? `run writes ${write} comment${write > 1 ? 's' : ''}${sup ? ` · ${sup} suppressed` : ''}`
-                                       : (sup ? `${sup} suppressed (clean)` : 'nothing to write');
+  for (const f of a.findings) if (msCommented(a, f)) ((MSS.t.findings[f.fkey] || {}).verdict === 'dismiss') ? sup++ : write++;
+  $('#ms-preview').textContent = write ? `run writes comments for ${write} finding${write > 1 ? 's' : ''}${sup ? ` · ${sup} suppressed` : ''}`
+    : sup ? `${sup} suppressed (clean)`
+    : a.list == null ? 'nothing to write'
+    : msIsDocx(a) ? 'no comments to write' : 'run writes the report only (a .pdf gets no comments)';
+}
+// what a finished Run wrote, from the server's reply: `findings` = it had citation findings, `annotated` = a copy is on disk
+function msRunSays(r, a) {
+  if (r.findings && r.annotated && msIsDocx(a)) return 'annotated copy written ✓';
+  if (a.list == null) return 'nothing written — no reference list was found';
+  if (!msIsDocx(a)) return 'report written ✓ — a .pdf gets no annotated copy';
+  return 'report written ✓ — no citation findings, so no annotated copy was written' + (r.annotated ? ' (the earlier copy is left as it was)' : '');
 }
 
 // ---- findings ---------------------------------------------------------------
@@ -243,8 +269,10 @@ function msRow(f, t) {
   const k = MS_KIND[f.kind];
   const label = `${k.code}: ${f.label}`;
   const sev = t.verdict === 'dismiss' ? 'note' : k.sev;
-  const top = el('div', { class: 'f-top' }, el('span', { class: 'sev ' + sev }, SEV_LABEL[k.sev]),
-    el('span', { class: 'wtag ' + (t.verdict === 'dismiss' ? 'console' : 'written') }, t.verdict === 'dismiss' ? 'suppressed' : 'comment on run'),
+  const cm = msCommented(MSS.a, f), cited = MS_COMMENTED.includes(f.kind);
+  const wtag = !cm ? el('span', { class: 'wtag console', title: cited ? 'Run writes comments into a copy of a .docx only — for this paper the finding is in the report' : 'Run writes comments for the citation findings only — this line is shown on this page' }, cited ? 'report only' : 'not written')
+    : el('span', { class: 'wtag ' + (t.verdict === 'dismiss' ? 'console' : 'written') }, t.verdict === 'dismiss' ? 'suppressed' : 'comment on run');
+  const top = el('div', { class: 'f-top' }, el('span', { class: 'sev ' + sev }, SEV_LABEL[k.sev]), wtag,
     el('span', { class: 'f-code' }, k.code));
   const rec = () => { const x = (MSS.t.findings[f.fkey] = MSS.t.findings[f.fkey] || {}); x.label = label; return x; };
   const mk = (v, lbl) => el('button', { class: 'tbtn ' + v + (t.verdict === v ? ' on' : ''),
@@ -254,7 +282,7 @@ function msRow(f, t) {
     onclick: ev => ev.stopPropagation(), oninput: ev => { rec().note = ev.target.value; msSaveTriage(); } });
   // a spectroscopy line: the spectrum window, with this manuscript's stated bands beside whatever spectrum is opened there
   const spectra = (f.label || '').startsWith('spectro')
-    ? el('button', { class: 'tbtn look', title: 'Open the spectrum window with this manuscript beside it', onclick: ev => { ev.stopPropagation(); openSpectra('?ms=' + enc(MSS.key || '')); } }, 'spectrum ↗') : null;
+    ? el('button', { class: 'tbtn look', title: 'Open the spectrum window with this manuscript beside it', onclick: ev => { ev.stopPropagation(); openSpectra('?ms=' + enc((MSS.a && MSS.a.key) || '')); } }, 'spectrum ↗') : null;
   return el('div', { class: 'finding lvl-' + sev, 'data-fkey': f.fkey, onclick: () => msLook(f) },
     top,
     el('div', { class: 'f-msg' }, f.label + ' — ' + f.msg),
@@ -384,16 +412,22 @@ async function msLoadReport() {
 }
 
 // ---- triage save + run ----------------------------------------------------------
+// MSS.t and MSS.companions belong to the paper ON SCREEN (MSS.a) and are saved under ITS key. MSS.key is only the
+// selection: while the next paper loads it already names that one, and the server replaces the whole record it is sent.
 function msSaveTriage() {
-  if (!MSS.key || !MSS.t) return;
+  if (!MSS.a || !MSS.t) return;
+  if (MSS.pendingSave && MSS.pendingSave.key !== MSS.a.key) msFlushTriage();   // a save still waiting for the paper shown before: sent, not overwritten
   clearTimeout(MSS.saveTimer);
   MSS.t.companions = MSS.companions;
-  MSS.pendingSave = { key: MSS.key, payload: JSON.stringify(MSS.t) };
+  MSS.pendingSave = { key: MSS.a.key, payload: JSON.stringify(MSS.t) };
   MSS.saveTimer = setTimeout(msFlushTriage, 350);
 }
 function msFlushTriage(now) {
   clearTimeout(MSS.saveTimer);
-  if (now && MSS.key && MSS.t) { MSS.t.companions = MSS.companions; MSS.pendingSave = { key: MSS.key, payload: JSON.stringify(MSS.t) }; }
+  if (now === true && MSS.a && MSS.t) {
+    if (MSS.pendingSave && MSS.pendingSave.key !== MSS.a.key) msFlushTriage();
+    MSS.t.companions = MSS.companions; MSS.pendingSave = { key: MSS.a.key, payload: JSON.stringify(MSS.t) };
+  }
   const p = MSS.pendingSave; MSS.pendingSave = null;
   if (!p) return Promise.resolve();
   return fetch('/api/ms/triage/' + enc(p.key), { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -401,24 +435,26 @@ function msFlushTriage(now) {
 }
 window.addEventListener('beforeunload', msFlushTriage);
 
-async function msRun(force) {
-  if (!MSS.key) return;
-  await msFlushTriage(true);
+async function msRun(force, again) {
+  const a = again || MSS.a; if (!a) return;
+  const key = a.key;                                  // the paper on screen when Run was pressed: another may be opened while it runs
+  await msFlushTriage(MSS.a === a);
   const b = $('#ms-run'), orig = b.textContent;
   b.disabled = true; b.classList.add('busy'); b.textContent = 'Running…';
   let r;
-  try { r = await fetch('/api/ms/run/' + enc(MSS.key) + (force ? '?force=1' : ''), { method: 'POST' }).then(x => x.json()); }
+  try { r = await fetch('/api/ms/run/' + enc(key) + (force ? '?force=1' : ''), { method: 'POST' }).then(x => x.json()); }
   catch (ex) { r = { ok: false, error: String(ex) }; }
   b.disabled = false; b.classList.remove('busy'); b.textContent = orig;
+  const who = MSS.key === key ? '' : (a.name || key) + ' — ';   // the reply is about the paper that ran, named when it is no longer the one on screen
   if (!r.ok && r.needs_force) {
-    if (window.confirm(r.error + '\n\nOverwrite it?')) return msRun(true);
-    msStatus('run cancelled'); return;
+    if (window.confirm(who + r.error + '\n\nOverwrite it?')) return msRun(true, a);
+    msStatus(who + 'run cancelled'); return;
   }
-  msStatus(r.ok ? 'annotated copy written ✓' : ('run failed' + (r.error ? ': ' + r.error : '')));
+  msStatus(who + (r.ok ? msRunSays(r, a) : ('run failed' + (r.error ? ': ' + r.error : ''))));
   if (r.ok) {
-    delete MSS.docxHtml[MSS.key + '|annotated'];
-    const row = MSS.files.find(f => f.key === MSS.key); if (row) row.has_annotated = r.annotated;
-    msOpen(MSS.key);
+    delete MSS.docxHtml[key + '|annotated'];
+    const row = MSS.files.find(f => f.key === key); if (row) row.has_annotated = r.annotated;
+    if (MSS.key === key) msOpen(key); else msRenderList();
   }
 }
 $('#ms-run').addEventListener('click', () => msRun(false));

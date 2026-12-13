@@ -348,6 +348,13 @@ def _crop(grid, region):
     r0, c0, r1, c1 = region
     return [[v if r0 <= r <= r1 and c0 <= c <= c1 else None for c, v in enumerate(row)] if r0 <= r <= r1 else [] for r, row in enumerate(grid)]
 
+# a statistic's word as a cell's whole text ('Average', 'Std Dev:', 'Minimum'): the label of a statistics row kept RIGHT of the block
+_STATS_BARE = re.compile(r'(?:%s)[\s.:]*' % _STATS_ROW.pattern[3:-3], re.I)
+# the label of a row (or the heading of a table) of the reduction worked out under the points: apfu, mole proportions, cations / atoms per n O
+_DERIVED_ROW = re.compile(r'\ba\.?p\.?f\.?u\b|\bmol(?:\.|e|es|ar|ecular)?\s*(?:prop|ratio|fraction|quot)|\b(?:atomic|cation|anion)\s+prop|'
+                          r'\b(?:cations?|anions?|atoms?|ions?)\s+(?:per|p\.?\s*f\.?\s*u|on\s+the\s+basis|based\s+on|for|\()|\bformula\s+(?:on|based|per|proportions?|units?)\b|'
+                          r'\b(?:per|basis\s+of)\s+\d+(?:\.\d+)?\s*(?:O|oxygens?|anions?|cations?)\b', re.I)
+
 def probe_blocks(path, sheet=None, region=None):
     """Every block of analyses in the file, in the order found: [{'heads', 'points', 'labels', 'standards', 'source', 'label',
     'size', 'sheet', 'box'}] — a header row naming the oxides with the points below it, or the constituents down a column with
@@ -416,8 +423,18 @@ def probe_blocks(path, sheet=None, region=None):
                     vals = [r2[ci] if ci < len(r2) else None for ci in run]
                     if any(_constituent_label(v) for v in vals):
                         break                                   # a name under the header: a column of names (before any number) or the next block ('n.d.' is a value)
-                    # a statistic of the points (Average, Std Dev, min, max): its word stands left of the numbers
-                    if any(_is_stats_cell(v) for v in r2[:first_col]):
+                    # a statistic of the points (Average, Std Dev, min, max): its word stands left of the numbers — or right of
+                    # them, where the sheet keeps its labels there, and then only as the cell's WHOLE text (a comment on a
+                    # real point, 'average of 3 spots', is a point) and only right of the row's LAST block (beside another
+                    # table those cells are that table's labels)
+                    if any(_is_stats_cell(v) for v in r2[:first_col]) or max(run) >= max(heads) and any(isinstance(v, str) and _STATS_BARE.fullmatch(v.strip()) for v in r2[max(run) + 1:]):
+                        in_stats = True; continue
+                    # the formula worked out under the points ('apfu (O = 6)', 'Mol. prop.', 'Cations per 6 O'): its row is no
+                    # analysis, and standing alone as a heading it opens another table (the points' own apfu), not more points.
+                    # Read in the block's own label cell only: further left the words are another table's
+                    if pts and any(isinstance(r2[c], str) and _DERIVED_ROW.search(r2[c]) for c in {lab_col, first_col - 1} if 0 <= c < len(r2)):
+                        if not any(_is_num(v) for v in vals):
+                            break
                         in_stats = True; continue
                     lab = r2[lab_col] if lab_col >= 0 and len(r2) > lab_col and r2[lab_col] not in (None, '') else None
                     if sum(_is_num(v) for v in vals) >= max(1, len(run) // 2):
@@ -431,6 +448,15 @@ def probe_blocks(path, sheet=None, region=None):
                         gap += 1                                # a comment / blank line inside the block
                         if gap > 6 or any(isinstance(v, str) and _STATS_ROW.search(v) for v in vals):
                             break
+                # a first column headed by a bare symbol ('Pt' for point, 'In') that only counts the points — whole numbers
+                # rising down three rows or more beside wt% that carry decimals — is the point number, not platinum wt%
+                if len(pts) >= 3 and len(run) >= 3 and parse_constituent(run[first_col]).kind == 'element' \
+                        and all(pt[0] == pt[0] and float(pt[0]).is_integer() for pt in pts) and all(b_[0] > a_[0] for a_, b_ in zip(pts, pts[1:])) \
+                        and any(v == v and not float(v).is_integer() for pt in pts for v in pt[1:]):
+                    if lab_col < 0 or not had_labels:
+                        labels = ['%g' % pt[0] for pt in pts]; lab_col = first_col
+                    run = OrderedDict((ci, h) for ci, h in run.items() if ci != first_col)
+                    pts = [pt[1:] for pt in pts]; first_col = min(run)
                 if searched and len(labels) > 1 and len(set(labels)) == 1:
                     labels = [str(k + 1) for k in range(len(labels))]          # a sample name on every row ('Finchite'): number the points
                 if pts:
@@ -578,6 +604,18 @@ def reduce(ds, basis=('O', 21), adds=(), converts=(), drop=(), points=None, idea
             ca, cb = table[a]['c'], parse_constituent(b)
             k = (cb.mw / cb.n_cat) / (ca.mw / ca.n_cat)
             rec = table[a]
+            if b in table and b != a:
+                # the target is a row of the table already (FeO onto the Fe2O3 measured beside it): the converted wt% joins
+                # that row — keyed by the target, the row as measured overwrote the converted one and the constituent was lost.
+                # The mean is the sum of the two means (what the sheet writes); the spread is of the points' own sums
+                ja, jb = ([j for j, c in enumerate(cons) if c.formula == x and table[x]['source'] == 'measured'] for x in (a, b))
+                per = [(ds.points[i][ja[0]] * k if ds.points[i][ja[0]] == ds.points[i][ja[0]] else 0.0) + (ds.points[i][jb[0]] if ds.points[i][jb[0]] == ds.points[i][jb[0]] else 0.0)
+                       for i in sel if ds.points[i][ja[0]] == ds.points[i][ja[0]] or ds.points[i][jb[0]] == ds.points[i][jb[0]]] if ja and jb else []
+                _m, sd, lo, hi, n = _stats(per) if per else (0.0, 0.0, table[b]['mean'] + rec['mean'] * k, table[b]['mean'] + rec['mean'] * k, table[b]['n'])
+                table[b] = dict(table[b], mean=table[b]['mean'] + rec['mean'] * k, sd=sd, lo=lo, hi=hi, n=n,
+                                source='%s + converted from %s' % (table[b]['source'], a))
+                del table[a]
+                continue
             rec = dict(rec, c=cb, mean=rec['mean'] * k, sd=rec['sd'] * k, lo=rec['lo'] * k, hi=rec['hi'] * k,
                        source='converted from %s' % a)
             table = OrderedDict((b if key == a else key, rec if key == a else val) for key, val in table.items())
@@ -604,14 +642,24 @@ def reduce(ds, basis=('O', 21), adds=(), converts=(), drop=(), points=None, idea
             if r['c'].kind == 'element-anion' and r['c'].element in ('S', 'Se', 'Te'):
                 corr += r['mean'] * ATOMIC_WEIGHTS['O'] / ATOMIC_WEIGHTS[r['c'].element]   # one O per S, Se, Te — as the mole count below has it
         return corr
-    # iterate: structure-based additions depend on the normalisation, which depends on the total
-    for _ in range(12):
+    # iterate: structure-based additions depend on the normalisation, which depends on the total. A fixed apfu is a wt%
+    # ∝ 1/factor, so a pass is affine in 1/factor and on an anion basis closes only (anions added / basis) of the gap — a
+    # hydrate with 7 of its 11 O by structure was still 0.3 % out after a dozen. Three passes of an affine step give its
+    # fixed point outright (Aitken); the passes after it confirm, and a request no wt% can meet is refused
+    inv = []; changed = False
+    for it in range(60):
         rows = _apfu(table, basis, raw_anions, water_oh)
         changed = False
+        fac = rows['factor']
+        inv.append(1.0 / fac if fac > 0 and math.isfinite(fac) else None)
+        if it % 3 == 2 and None not in inv[-3:]:
+            g0, g1, g2 = inv[-3:]; den = (g2 - g1) - (g1 - g0)
+            g = g2 - (g2 - g1) * ((g2 - g1) / den) if den else 0.0
+            if g > 0 and math.isfinite(g):
+                fac = 1.0 / g
         for k, r in table.items():
             if 'struct_apfu' in r:
                 # wt% that gives struct_apfu at the current factor: apfu = mol × n_cat × factor
-                fac = rows['factor']
                 if fac > 0:
                     target = r['struct_apfu'] / (r['c'].n_cat * fac) * r['c'].mw
                     if abs(target - r['mean']) > 1e-6:
@@ -623,6 +671,9 @@ def reduce(ds, basis=('O', 21), adds=(), converts=(), drop=(), points=None, idea
                 table[diff_key]['mean'] = table[diff_key]['lo'] = table[diff_key]['hi'] = target; changed = True
         if not changed:
             break
+    if changed or not all(math.isfinite(r['mean']) for r in table.values()):
+        raise ValueError('%s by structure: no wt%% gives the apfu asked for on %s — what is fixed by structure takes up the whole basis'
+                         % (', '.join(k for k, r in table.items() if 'struct_apfu' in r) or diff_key, _basis_label(basis)))
     rows = _apfu(table, basis, raw_anions, water_oh)
     out = OrderedDict()
     for k, r in table.items():
@@ -837,7 +888,8 @@ def parse_template(s):
     """An ideal formula as typed -> its node list. ValueError when it does not parse (an unknown element, unbalanced brackets)."""
     s = re.sub(r'\s+', '', s or '').replace('•', '·').replace('⋅', '·')
     # '.' / '*' typed as the hydrate dot ('CaSO4.2H2O', '(PO4)2.10H2O'): a decimal point before a water count is not one
-    s = re.sub(r'[.*](?=(?:\d+(?:\.\d+)?|[nx]|\(\d+(?:\.\d+)?[-–]\d+(?:\.\d+)?\))?\(?H2O)', '·', s)
+    # — and the count is taken WITH its dot, so the point inside '·0.5H2O' / '.1.5H2O' is not met again as a second dot
+    s = re.sub(r'[.*·]((?:\d+(?:\.\d+)?|[nx]|\(\d+(?:\.\d+)?[-–]\d+(?:\.\d+)?\))?\(?H2O)', r'·\1', s)
     s = re.sub(r'(?<=[A-Za-z\d])[1-3]?[-−](?=[)\]},])', '', s)          # an anion's charge inside its brackets: '(OH-)6', '(O2-,OH)'
     def seq(i, close):
         out = []
@@ -1397,6 +1449,9 @@ def _write_reduction(wb, wr, red, ds, r_mean, published, notes, path, decimals=N
         elif r_mean and m and m.group(1) in raw_col:                                  # UO2 -> UO3: the same cations, the other oxide's weight
             ca = parse_constituent(m.group(1))
             wr.cell(row, 2, '=raw!%s%d*(%s/%d)/(%s/%d)' % (raw_col[m.group(1)], r_mean, _mw_formula(c)[1:].join('()'), c.n_cat, _mw_formula(ca)[1:].join('()'), ca.n_cat))
+        elif r_mean and k in raw_col and re.match(r'measured \+ converted from (\S+)$', r.source) and r.source.split()[-1] in raw_col:
+            a_ = r.source.split()[-1]; ca = parse_constituent(a_)                     # FeO onto the Fe2O3 measured beside it: the two means, one row
+            wr.cell(row, 2, '=raw!%s%d+raw!%s%d*(%s/%d)/(%s/%d)' % (raw_col[k], r_mean, raw_col[a_], r_mean, _mw_formula(c)[1:].join('()'), c.n_cat, _mw_formula(ca)[1:].join('()'), ca.n_cat))
         elif r.source == 'by difference':
             diff_row = row
         else:
@@ -1629,10 +1684,13 @@ def _write_check(wb, red, published, decimals, notes, table_total, first, last, 
         row += 2
         missing = [el for el, v in published.items() if el not in have and el not in ('O', 'H') and v]
         extra = sorted({r.c.element for r in red.rows.values() if r.wt >= 0.5 and r.c.kind != 'water'} - set(published) - {'O', 'H'})
+        # amber, never red: an element on one side only is, to the composition check, a doubt about what was READ (a row the
+        # table reader lost, a simplified or another formula sentence, REE under one group symbol) and never a finding — said
+        # as PROBLEM in red it stood under 'the composition check holds nothing against this formula' on the same sheet
         if missing:
-            wc.cell(row, 1, 'PROBLEM — in the formula, not in the table read: ' + ', '.join(missing)).fill = red_fill; row += 1
+            wc.cell(row, 1, 'note — in the formula, not in the table read: %s — the table may have been read incompletely; not held against the formula' % ', '.join(missing)).fill = amber; row += 1
         if extra:
-            wc.cell(row, 1, 'PROBLEM — in the table (≥ 0.5 wt%%), not in the formula read: %s' % ', '.join(extra)).fill = red_fill; row += 1
+            wc.cell(row, 1, 'note — in the table (≥ 0.5 wt%%), not in the formula read: %s — a minor constituent the formula leaves out, or another formula sentence was read; not held against the formula' % ', '.join(extra)).fill = amber; row += 1
         row += 1
     else:
         row = 3
@@ -1808,15 +1866,30 @@ def parse_icdd_formula(text, has_sulfur=False):
                     continue
                 return i + 1
             if tk == '!':
-                n = 1.0; i += 1
+                n = 1.0; i += 1; counted = False
                 if i < len(toks) and re.match(r'^\d+(\.\d+)?$', toks[i]):
-                    n = float(toks[i]); i += 1
+                    n = float(toks[i]); i += 1; counted = True
                 if i + 2 < len(toks) and toks[i] == 'H' and toks[i + 1] == '2' and toks[i + 2] == 'O':
                     add('H', 2, n * mult); add('O', 1, n * mult); i += 3
                     if len(items) > 1:
                         items[-1] += n                                        # '[(OH)1.25F0.06·0.69H2O]Σ2.00': the water is an item of the group
                 elif i + 1 < len(toks) and toks[i] == 'H' and toks[i + 1] == 'O':
                     add('H', 1, n * mult); add('O', 1, n * mult); i += 2
+                elif counted:
+                    # '·5(H2O)', '·2CaCO3': the count before the dot's unit multiplies the whole unit — everything up to the
+                    # next dot or the end of the group it stands in (dropped, a '·5(H2O)' read as ONE water)
+                    j = i; depth = 0
+                    while j < len(toks) and not (depth == 0 and toks[j] in ('!', ')', ']', '}')):
+                        depth += 1 if toks[j] in ('(', '[', '{') else -1 if toks[j] in (')', ']', '}') else 0
+                        j += 1
+                    one = j > i and toks[i] in ('(', '[', '{') and not any(x in ('(', '[', '{') for x in toks[i + 1:j - 1]) \
+                        and toks[j - 1] in (')', ']', '}')                   # one bracketed unit: an item ×n, like the bare water
+                    items.append(0.0)
+                    inner(i, j, mult * n)
+                    got = items.pop()
+                    if len(items) > 1:
+                        items[-1] += n if one else got * n
+                    i = j
                 continue
             if tk in ('?', 'S?'):
                 if tk == 'S?':

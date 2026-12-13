@@ -604,3 +604,58 @@ class LooseKeysAreTheSites(unittest.TestCase):
         ok, n, miss = PS.bond_hits(St(), [('Si1', 'O10', 1.61), ('Si1', 'O11', 1.63), ('Si1', 'O12', 1.60)])
         self.assertEqual((ok, n), (3, 3))
         self.assertEqual(PS.bond_hits(St(), [('Si', 'O10', 1.61)])[:2], (1, 1))    # a bare 'Si' still finds Si1 (a table naming no Si1 beside it)
+
+
+class WaterAndSiteLettersThatAreAlsoElements(unittest.TestCase):
+    """'W1', 'W2' in a coordinates table are the water molecules unless the paper's formula has tungsten,
+    and 'Y1' a site letter unless it has yttrium: read as the elements, two waters become cations and the
+    calcium they coordinate loses those bonds from its sum — while the printed bonds, matched by label
+    alone, still verify the build."""
+    CELL = (8.0, 8.5, 9.0)
+
+    def _rows(self, tetra='S1', water=('W1', 'W2'), octa='Y1'):
+        import math
+        f = lambda p: tuple((p[k] / self.CELL[k]) % 1.0 for k in range(3))
+        ca, s, mg = (2.0, 2.0, 2.0), (5.5, 5.5, 5.5), (2.0, 6.3, 6.5)
+        t = 1.47 / math.sqrt(3)
+        atoms = [('Ca1', ca), (tetra, s), (octa, mg),
+                 ('O1', (s[0] + t, s[1] + t, s[2] + t)), ('O2', (s[0] + t, s[1] - t, s[2] - t)), ('O3', (s[0] - t, s[1] + t, s[2] - t)), ('O4', (s[0] - t, s[1] - t, s[2] + t)),
+                 ('O5', (ca[0], ca[1] + 2.38, ca[2])), ('O6', (ca[0], ca[1] - 2.36, ca[2])), ('O7', (ca[0], ca[1], ca[2] + 2.42)), ('O8', (ca[0], ca[1], ca[2] - 2.44)),
+                 (water[0], (ca[0] + 2.40, ca[1], ca[2])), (water[1], (ca[0] - 2.45, ca[1], ca[2]))]
+        for k, (dx, dy, dz) in enumerate(((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))):
+            d = 2.07 + 0.01 * k
+            atoms.append(('O%d' % (9 + k), (mg[0] + dx * d, mg[1] + dy * d, mg[2] + dz * d)))
+        bonds = [('Ca1', water[0], 2.40), ('Ca1', water[1], 2.45), ('Ca1', 'O5', 2.38), ('Ca1', 'O7', 2.42),
+                 (tetra, 'O1', 1.47), (tetra, 'O2', 1.47), (tetra, 'O3', 1.47), (tetra, 'O4', 1.47)]
+        return [(lab,) + f(p) + ('0.012(1)',) for lab, p in atoms], bonds
+
+    TEXT = ('Testite is triclinic, space group P1, a = 8.000(1), b = 8.500(1), c = 9.000(1) Å, α = 90.00(1), β = 90.00(1), γ = 90.00(1)°, '
+            'V = 612.0 Å3, Z = 1. The empirical formula, calculated on the basis of 12 O apfu, is %s.')
+
+    def _build(self, formula, **kw):
+        rows, bonds = self._rows(**kw)
+        st, info = PS.build(None, text=self.TEXT % formula, bonds=bonds, rows=rows)
+        self.assertIsNotNone(st, info)
+        self.addCleanup(PS.discard, info)
+        return st, info
+
+    def test_water_labels_are_oxygen_and_the_calcium_keeps_their_bonds(self):
+        from pxrd_review import bv_check as B
+        st, info = self._build('Ca1.00Mg1.00S1.00O10(H2O)2')
+        els = {s.label: s.element for s in st.sites}
+        self.assertEqual((els['W1'], els['W2'], els['S1'], els['Ca1']), ('O', 'O', 'S', 'Ca'))
+        self.assertTrue({'W1', 'W2'} <= {s.label for s in st.anions})
+        self.assertTrue(info['bonds_verified'])
+        res = B.compute(st, B.Params(prefer='gh'), None, 'none')[0]
+        ca = next(bonds for c, bonds, *_r in res if c.label == 'Ca1')
+        self.assertTrue({'W1', 'W2'} <= {b.anion.label for b in ca}, [b.anion.label for b in ca])
+        # 'Y1' with no yttrium in the formula is a site letter: the formula's octahedral cation, inferred and out of the index
+        self.assertEqual(els['Y1'], 'Mg'); self.assertIn('Y1', info['inferred'])
+
+    def test_the_formula_that_names_the_element_keeps_it(self):
+        st, info = self._build('Ca1.00Y1.00W1.00O10(H2O)2', tetra='W1', water=('O15', 'O16'))
+        els = {s.label: s.element for s in st.sites}
+        self.assertEqual((els['W1'], els['Y1']), ('W', 'Y'))
+        self.assertEqual(info['inferred'], [])
+        # an occupancy column that names tungsten has the say, whatever the formula read
+        self.assertEqual(PS.site_element('W1', 'W0.95 0.012(1)'), 'W')

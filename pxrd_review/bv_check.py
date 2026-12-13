@@ -127,6 +127,9 @@ def _num(s):
     s = s.strip()
     if s in ('.', '?', ''):
         return None
+    f = re.match(r'^([-+]?\d+)/(\d+)$', s)                 # a special position typed as a fraction: '1/3', '-1/4'
+    if f and int(f.group(2)):
+        return int(f.group(1)) / int(f.group(2))
     m = re.match(r'^([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)', s)
     return float(m.group(1)) if m else None
 
@@ -239,6 +242,10 @@ def _element_of(label, type_symbol, known=None):
     ox = None
     src = (type_symbol or '').strip()
     # 'Fe3+' (SHELXL), 'Bi+3' / 'S-2' (JANA), 'Fe+' / 'Cl-'
+    # a symbol in capitals ('CA', 'SI', 'FE3+': files written that way throughout) is the two-letter element when there is
+    # one — read letter by letter it was C, S, F, with nothing said
+    if re.match(r'^[A-Z]{2}(?![A-Za-z])', src) and src[:2].capitalize() in ELEMENTS:
+        src = src[:2].capitalize() + src[2:]
     m = re.match(r'^([A-Z][a-z]?)(?:(\d+)([+-])|([+-])(\d+)|([+-]))?', src)
     el = None
     if m and m.group(1) in ELEMENTS:
@@ -256,7 +263,12 @@ def _element_of(label, type_symbol, known=None):
             el = 'O'
         else:
             m = re.match(r'^([A-Z][a-z]?)', lab)
-            if m and m.group(1) in ELEMENTS:
+            # a label in capitals ('CA1', 'SI2') for an element the formula has; an H or O the formula also has keeps its
+            # letter ('HO1' is the H on O1, 'OS1' an O of the sulfate)
+            two = lab[:2].capitalize() if re.match(r'^[A-Z]{2}(?![a-z])', lab) else None
+            if two and two in ELEMENTS and two in (known or ()) and not (lab[0] in 'HO' and lab[0] in known):
+                el = two
+            elif m and m.group(1) in ELEMENTS:
                 el = m.group(1)
             elif m and m.group(1)[0] in ELEMENTS:
                 el = m.group(1)[0]
@@ -298,6 +310,9 @@ def _symops(block, notes=None):
     raise ValueError('the .cif lists no symmetry operators (_space_group_symop_operation_xyz) and the space '
                      'group %r is not in the operator table — add the operator loop (SHELXL, JANA and '
                      'CrysAlisPro write it)' % sg)
+
+# X–O distances (Å) of the halogen oxyanions: Cl–O 1.42–1.50 (perchlorate, chlorate), Br–O 1.60–1.68, I–O 1.77–2.0
+_HALATE_O = {'Cl': (1.3, 1.7), 'Br': (1.45, 1.9), 'I': (1.6, 2.1)}
 
 class Structure:
     def __init__(self, path, ox_override=None, include_h=True):
@@ -360,7 +375,10 @@ class Structure:
                     type_ox[el] = int(round(_num(on)))
         known = set(re.findall(r'[A-Z][a-z]?', b['items'].get('_chemical_formula_sum', ''))) & ELEMENTS
         has_o = any(_element_of(l, t, known)[0] == 'O' for l, t in zip(labels, types))
-        raw = []
+        if ox_override:                                  # a SITE key holds whatever its case ('Cu4a' for the label Cu4A)
+            low = {k.lower(): v for k, v in ox_override.items() if k not in ELEMENTS}
+            ox_override = dict(ox_override, **{l: low[l.lower()] for l in labels if l not in ox_override and l.lower() in low})
+        raw = []; capitals = []
         for i, lab in enumerate(labels):
             if None in (xs[i], ys[i], zs[i]):
                 continue
@@ -369,17 +387,32 @@ class Structure:
                 self.notes.append('site %s: element not recognised — skipped' % lab); continue
             if el == 'H' and not self.include_h:
                 continue
+            if len(el) == 2 and ((types[i] or '').strip() or lab)[:2] == el.upper():
+                capitals.append('%s as %s' % (lab, el))
             # the .cif's own coordinates, NOT wrapped into [0,1): its symmetry codes (n_klm) refer to
             # them, and every distance routine here already searches the neighbouring cells
             raw.append([lab, el, ox, [xs[i], ys[i], zs[i]], occ[i], uiso[i], types[i]])
+        if capitals:
+            self.notes.append('symbols in capitals read as two-letter elements: %s%s' % (', '.join(capitals[:8]), ' …' if len(capitals) > 8 else ''))
+        # What a listed atom is bonded to is looked for among the SYMMETRY EQUIVALENTS of the other rows, not only where
+        # they are listed: an asymmetric unit need not be connected (a sulfate S whose four O are listed as their inverted
+        # images is still S6+, a nitrate N still N5+). The listed positions are tried first — they settle nearly every row.
+        eq = {}                                          # id(row) -> its equivalent positions, kept for the sites below
+        def images_of(o):
+            if id(o) not in eq:
+                eq[id(o)] = self._equivalents(o[3])
+            return eq[id(o)]
+        def near(r, els, cutoff):
+            if any(o[1] in els and self.within(r[3], o[3], cutoff) for o in raw):
+                return True
+            p = [v % 1.0 for v in r[3]]
+            return any(o[1] in els and any(self.within(p, q, cutoff) for q in images_of(o)) for o in raw)
         # ammonium: an N bonded to H is NH4+
         self.nh4 = set()
         for r in raw:
             if r[1] != 'N':
                 continue
-            has_h = any(o[1] == 'H' and self.within(r[3], o[3], 1.15) for o in raw)
-            bonded_o = any(o[1] == 'O' and self.within(r[3], o[3], 1.5) for o in raw)
-            if has_h or not bonded_o:
+            if any(o[1] == 'H' and self.within(r[3], o[3], 1.15) for o in raw) or not near(r, ('O',), 1.5) or near(r, ('H',), 1.15):
                 self.nh4.add(r[0])          # ammonium — with or without its H refined
         # a sulfide sulfur in a structure that also holds oxygen (a thiosulfate, an oxysulfide, a
         # sulfate-sulfide): S, Se or Te with no oxygen within 1.8 Å is the anion, not S6+ (12835's S3
@@ -388,8 +421,23 @@ class Structure:
         if has_o:
             for r in raw:
                 if r[1] in ('S', 'Se', 'Te') and r[2] is None and not (r[0] in ox_override or r[1] in ox_override or r[1] in type_ox) \
-                        and not any(o[1] in ('O', 'F', 'Cl') and self.within(r[3], o[3], {'S': 1.65, 'Se': 1.9, 'Te': 2.15}[r[1]]) for o in raw):   # S–O 1.47, Se–O 1.70, Te–O 1.88–2.0 Å
+                        and not near(r, ('O', 'F', 'Cl'), {'S': 1.65, 'Se': 1.9, 'Te': 2.15}[r[1]]):   # S–O 1.47, Se–O 1.70, Te–O 1.88–2.0 Å
                     self.chalc_anion.add(r[0])
+        # a halogen bonded to three or more oxygens is the cation of an oxyanion — an iodate's I5+, a chlorate's Cl5+, a
+        # perchlorate's or periodate's 7+ (four or more O) — not a halide: as I− its column vanished and its oxygens, left with
+        # no valence, were proposed as water donors. Only O that can be there WITH the halogen count (occupancies summing
+        # past 1; two alternatives of one split place 1.5 Å apart are not a bond), each by its occupancy.
+        self.halate = {}
+        if has_o:
+            for r in raw:
+                if r[1] in _HALATE_O and r[2] is None and not (r[0] in ox_override or r[1] in ox_override or r[1] in type_ox):
+                    lo, hi = _HALATE_O[r[1]]; p = [v % 1.0 for v in r[3]]; n_o = 0.0
+                    for o in raw:
+                        if o[1] == 'O' and o[4] + r[4] > 1.001:
+                            n_o += min(o[4], 1.0) * sum(1 for q in images_of(o) for i, j, k in self._images_within(p, q, hi)
+                                                        if lo <= self.dist(p, [q[0] + i, q[1] + j, q[2] + k]) <= hi)
+                    if n_o >= 2.5:
+                        self.halate[r[0]] = (7 if n_o >= 3.5 else 5, int(round(n_o)))
         # merge rows sharing a position into one (mixed) site
         merged = []
         for r in raw:
@@ -415,6 +463,9 @@ class Structure:
                     ox_final = ox_override[el]
                 elif el in type_ox:
                     ox_final = type_ox[el]
+                elif lab in self.halate:
+                    ox_final = self.halate[lab][0]
+                    self.notes.append('%s assumed %s%+d (%d O at a bonding distance: an oxyanion, not a halide; --ox %s=N to change)' % (lab, el, ox_final, self.halate[lab][1], el))
                 elif el in ANION_ELEMENTS and not (el in ('S', 'Se', 'Te', 'N') and has_o) and el != 'H':
                     ox_final = ANION_OX[el]
                 else:
@@ -426,14 +477,15 @@ class Structure:
                 species.append(Species('NH' if is_nh else el, ox_final, oc))
             label = '/'.join(r[0] for r in m['rows'])
             el0 = species[0].element
-            positions = self._equivalents(m['frac'])
+            positions = eq.get(id(m['rows'][0])) or self._equivalents(m['frac'])
             self.sites.append(Site(label, el0, m['frac'], species, positions, len(positions),
                                    sum(s.occ for s in species), m['rows'][0][5]))
         # H atoms of an ammonium group are part of the NH4+ cation, not separate donors
         if self.nh4:
             keep = []
             for s in self.sites:
-                if s.element == 'H' and any(self.within(s.frac, n.frac, 1.15) for n in self.sites if n.label in self.nh4):
+                if s.element == 'H' and any(self.within(s.frac, n.frac, 1.15) or any(self.within([v % 1.0 for v in s.frac], q, 1.15) for q in n.positions)
+                                            for n in self.sites if n.label in self.nh4):
                     continue
                 keep.append(s)
             self.sites = keep
@@ -561,7 +613,11 @@ class Structure:
             if ox is None:
                 ox = own.get(el)
                 if ox is None or (ox > 0) != was_cation:
-                    ox = (-abs(ANION_OX.get(el, 2))) if not was_cation else DEFAULT_OX.get(el)
+                    # the usual valence as _sites takes it: the sulfide one (As3+, Fe2+, Cu+) in a structure with no oxygen
+                    no_o = not any(sp.element == 'O' for s in self.sites for sp in s.species)
+                    ox = (-abs(ANION_OX.get(el, 2))) if not was_cation else ((DEFAULT_OX_NO_O.get(el) if no_o else None) or DEFAULT_OX.get(el))
+                    if was_cation and ox is not None and el not in ('Si', 'Al', 'Mg', 'Ca', 'Na', 'K', 'H', 'C', 'P', 'B', 'Li', 'Be', 'Sr', 'Ba', 'Rb', 'Cs', 'Zn', 'Zr', 'Y', 'Sc', 'Ga', 'Ge', 'Th'):
+                        self.notes.append('%s: %s taken as %s%+d, the usual valence here — one written in the composition (%s%d+%.2f) is taken instead' % (site.label, el, el, ox, el, ox, occ))
             if ox is None:
                 raise ValueError('site %s: no usual valence for %s — write it (%s3+%.2f)' % (site.label, el, el, occ))
             if (ox > 0) != was_cation:
@@ -1011,6 +1067,8 @@ def estimate_hbonds(st, result, sums, params, mode='oo', hmax=None, donors=None,
                 continue
             if g['dh_val'] is not None and g['dh_val'] > 1.3:
                 continue
+            if g['labels'][0] in (getattr(st, 'nh4', None) or ()):
+                continue                    # N–H⋯O of an ammonium group: the acceptor has that valence from the NH4+ column already
             H = g['H']
             occ = min(H.occ_total, 1.0) if H is not None else 1.0
             s = fi_valence(g['da_val']) * occ
@@ -1445,12 +1503,16 @@ def check_bond_table(st, result, tables):
         if _norm_label(cat).startswith('O') and _norm_label(an).startswith('H'):
             continue                            # O–H donor distances: not a cation bond here
         key = resolve(cat, an)
+        mnum = NUM_CELL.match(tables[ti][ri][ci + 1]); dec = len(mnum.group(1).split('.')[1]) if mnum else 3
+        own = '%%.%df' % dec; cif_fmt = '%%.%df' % max(dec, 3)          # the manuscript's value as it is printed there
         if key is None:
-            L.append('table %d row %d: %s–%s %.3f — no such bond in the .cif within the cutoff' % (ti + 1, ri + 1, cat, an, d))
+            L.append('table %d row %d: %s–%s %s — no such bond in the .cif within the cutoff' % (ti + 1, ri + 1, cat, an, own % d))
             n_bad += 1; continue
         cands = comp[key]
         best = min(cands, key=lambda x: abs(x[0] - d))
-        tol = max(0.0015, (esd or 0) * 1.5)
+        # the printed rounding: a distance printed to two decimals (2.35 for 2.3464) carries ±0.005 — half a unit of its last
+        # decimal — on top of the 0.001 between a distance computed from rounded coordinates and the refinement's own
+        tol = max(0.0015, (esd or 0) * 1.5, 0.5 * 10 ** -dec + 0.001)
         # a merged site ('F1/OH1') is one bond in the table: mark its other half seen too
         twins = [x for (cc, aa), lst in comp.items() if cc == key[0] and aa != key[1] for x in lst
                  if abs(x[0] - best[0]) < 1e-6 and any(aa in a.label.split('/') and key[1] in a.label.split('/') for a in st.anions)]
@@ -1459,11 +1521,11 @@ def check_bond_table(st, result, tables):
             for x in twins:
                 x[2] += count
         elif abs(best[0] - d) <= 0.05:
-            L.append('table %d row %d: %s–%s %.3f but the .cif gives %.3f' % (ti + 1, ri + 1, cat, an, d, best[0]))
+            L.append('table %d row %d: %s–%s %s but the .cif gives %s' % (ti + 1, ri + 1, cat, an, own % d, cif_fmt % best[0]))
             best[2] += count; n_bad += 1
         else:
-            L.append('table %d row %d: %s–%s %.3f — nearest .cif distance for that pair is %.3f'
-                     % (ti + 1, ri + 1, cat, an, d, best[0]))
+            L.append('table %d row %d: %s–%s %s — nearest .cif distance for that pair is %s'
+                     % (ti + 1, ri + 1, cat, an, own % d, cif_fmt % best[0]))
             n_bad += 1
     # multiplicity and omissions
     for (cc, aa), lst in comp.items():
@@ -2162,6 +2224,13 @@ def _bv_cell(txt):
                     n_across = int(m.group(1))
                 else:
                     n_down = int(m.group(1))
+                # one superscript may carry both marks ('×4↓×2→', as this tool's own Word table writes them): the second
+                # is read only with its arrow — a bare second number is a footnote's
+                for m2 in re.finditer(r'(\d+)\s*([↓→])', mk[m.end():]):
+                    if m2.group(2) == '→':
+                        n_across = int(m2.group(1))
+                    else:
+                        n_down = int(m2.group(1))
         body = re.sub(r'\^[^^]*\^', ' ', part)
         # the arrow that says which way the mark counts stands on either side of it: '×2↓' as often
         # as '↓×2', and '→×4' as often as '0.41×4→'. Whichever side carries it, it is the same mark.
@@ -2418,12 +2487,16 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
             w_best = max(ws, key=lambda w: weighted[w])
             if weighted[w_best] > plain and weighted[w_best] >= 2:
                 col_mode[ci] = w_best
-                if w_best not in col_w and (shares_of.get(cat) and w_best in shares_of[cat]):
+                n_sp = len([sp for sp in next((r[0].species for r in result if r[0].label == cat), []) if sp.ox and sp.ox > 0])
+                if ci not in col_w and n_sp > 1 and (shares_of.get(cat) and w_best in shares_of[cat]):
                     L.append('table %d: the %s column is printed as one species\' share (×%.2f) of a mixed site' % (ti + 1, cat, w_best))
-        sum_col = next((ci for ci, x in enumerate(header) if re.match(r'^\s*(Σ|Sum|Total)', x, re.I)), None)
+                elif ci not in col_w and n_sp == 1 and abs(w_best - cat_occ.get(cat, 1.0)) < 1e-6:
+                    L.append('table %d: the %s column is printed weighted by the site\'s occupancy (×%.2f)' % (ti + 1, cat, w_best))
+        # a table may print two sums of a row — 'Σ' and 'Σ incl. H', 'Σ excl. H' and 'Σ': each is a sum, none a contribution
+        sum_cols = [ci for ci, x in enumerate(header) if re.match(r'^\s*(Σ|Sum|Total)', x, re.I)]
         col_kind = {}
         for ci, x in enumerate(header):
-            if ci in col_cat or ci == sum_col:
+            if ci in col_cat or ci in sum_cols:
                 continue
             if re.match(r'^\s*(D|Donor|Donated)\b', x.strip(), re.I) or re.search(r'\bdonor\b', x, re.I) and 'vu' not in x.lower():
                 col_kind[ci] = 'donor' if re.fullmatch(r'\s*(D|Donor|Donated)\s*\*{0,2}', x, re.I) else 'label'
@@ -2431,6 +2504,10 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                 col_kind[ci] = 'acceptor'
         ncell = nbad = 0
         col_tot = {ci: [0.0, 0.0, 0.0] for ci in col_cat}  # [per-bond reading, total reading, per-bond × the anion's occupancy]
+        # A cell printed to two decimals and counted ×n carries n times its rounding: '0.42×6↓' for six bonds of 0.4158 adds to
+        # 2.52 under a Σ of 2.49 formed from the unrounded valences. Each mark widens the 0.025 vu of the arithmetic by
+        # 0.005 for every count past the first, in the reading that multiplies by it.
+        col_slack = {ci: 0.0 for ci in col_cat}
         col_ok = {}; col_bad_lines = {}                     # per cation column: cells agreeing, and the line indices of those that do not
         # The paper's own Σ row says how much of a site it counted: a column whose printed sum is under
         # half the computed one is a site the paper weights by an occupancy the table does not print
@@ -2451,7 +2528,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
             lab = _norm_label(row[0])
             an = resolve_anion(lab)
             if an is not None:
-                row_pb = row_tot = row_alt = row_occ = 0.0; row_flagged = False; row_h = 0.0
+                row_pb = row_tot = row_alt = row_occ = 0.0; row_flagged = False; row_h = 0.0; slack_pb = slack_alt = 0.0; n_sums = 0
                 for ci, cat in col_cat.items():
                     if ci >= len(row):
                         continue
@@ -2483,12 +2560,15 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                     if reading == 'total':
                         row_pb += nums[0] / calc[0][1] * n_across; col_tot[ci][0] += nums[0]; col_tot[ci][2] += nums[0] * a_occ
                         row_occ += nums[0] / calc[0][1] * n_across * cat_occ.get(cat, 1.0)
+                        slack_pb += 0.005 * max(0.0, n_across / calc[0][1] - 1)
                     else:
                         row_pb += sum(v * na for v, _, na in segs); col_tot[ci][0] += sum(v * nd for v, nd, _ in segs)
                         col_tot[ci][2] += sum(v * nd for v, nd, _ in segs) * a_occ
                         row_occ += sum(v * na for v, _, na in segs) * cat_occ.get(cat, 1.0)
+                        slack_pb += 0.005 * sum(na - 1 for _, _, na in segs); col_slack[ci] += 0.005 * sum(nd - 1 for _, nd, _ in segs)
                     row_tot += sum(nums); col_tot[ci][1] += sum(nums)
                     row_alt += sum(v * max(nd, na) for v, nd, na in segs)   # a '×3↓' some authors also count in the row
+                    slack_alt += 0.005 * sum(max(nd, na) - 1 for _, nd, na in segs)
                     if cat in h_cols:
                         continue
                     if cat in thin_by_sigma:
@@ -2590,24 +2670,28 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                     else:
                         col_ok[cat] = col_ok.get(cat, 0) + 1
                         rec(ti, 'cell', an, cat, row[ci], nums, 'agrees', 'the column is printed ×%.2f (occupancy-weighted)' % wt if wt else '')
-                if sum_col is not None and sum_col < len(row):
+                for sum_col in [c_ for c_ in sum_cols if c_ < len(row)]:
                     m = re.search(r'\d+\.\d+', row[sum_col])
                     if m:
-                        given = float(m.group(0))
-                        extra = 0.0; last = None
+                        given = float(m.group(0)); n_sums += 1
+                        extra = 0.0; last = None; slack_x = 0.0
                         for ci, x in enumerate(row):
-                            if ci in col_cat or ci == sum_col or ci == 0:
+                            if ci in col_cat or ci in sum_cols or ci == 0:
                                 continue
                             kind = col_kind.get(ci)
                             segs_x = _bv_cell(x); nums = [v for v, _, _ in segs_x]
                             if nums and kind != 'label':
                                 v = sum(v_ * max(na_, 1) for v_, _, na_ in segs_x)
                                 extra += -v if kind == 'donor' else v
-                                last = (ci, v, kind)
+                                last = (ci, v, kind); slack_x += 0.005 * sum(max(na_, 1) - 1 for _, _, na_ in segs_x)
                             elif not nums and last and re.search(r'[×x]\s*\d+', x):
                                 n = int(re.search(r'[×x]\s*(\d+)', x).group(1))
-                                extra += (last[1] * (n - 1)) * (-1 if last[2] == 'donor' else 1)
+                                extra += (last[1] * (n - 1)) * (-1 if last[2] == 'donor' else 1); slack_x += 0.005 * max(n - 1, 0)
                         extra += row_h
+                        bare = (row_pb, row_tot, row_alt, row_occ)
+                        if len(sum_cols) > 1 and min(abs(t - given) for t in bare) <= 0.025 < min(abs(t + extra - given) for t in bare):
+                            extra = 0.0; slack_x = 0.0                # one of two Σ columns: the sum BEFORE the hydrogen columns
+                        slacks = (slack_pb + slack_x, slack_x, slack_alt + slack_x, slack_pb + slack_x)
                         # … or weighted by each cation's occupancy, which is how an anion's sum is FORMED over a split or partly
                         # occupied site (Cu4A / Cu4B) — and how this tool's own table adds its rows: written back, it failed its own
                         # arithmetic on one corpus structure in three (the seeded bond-valence matrix, 'none' row)
@@ -2615,12 +2699,14 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                         h_in_sum = 0.55 <= given - typed[0] <= 1.05 and (an in donors or _ANION_TAG.search(row[0] or ''))   # 'Σ 2.15§ — includes 0.87 vu from H10': the hydroxyl's own H, in the sum but in no column
                         if row_flagged or h_in_sum:
                             rec(ti, 'anion sum', an, None, row[sum_col], [given], 'not compared', 'a cell of the row already differs' if row_flagged else "the Σ includes the hydroxyl's own H")   # a wrong cell already explains the row
-                        elif min(abs(t - given) for t in typed) > 0.025:
+                        elif min(abs(t - given) - sl for t, sl in zip(typed, slacks)) > 0.025:
                             if re.search(r'(?<![\d.])0\d\d(?![\d.])', ' '.join(row)):
                                 L.append('table %d: Σ for %s is %.2f but its row adds to %.2f — a cell with a missing decimal point?' % (ti + 1, an, given, typed[0]))
                             else:
                                 L.append('table %d: Σ for %s is %.2f but its row adds to %.2f' % (ti + 1, an, given, typed[0]))
                             rec(ti, 'anion sum', an, None, row[sum_col], [given], 'differs', "ARITHMETIC: the paper's own row adds to %.2f" % typed[0])
+                        elif n_sums > 1:
+                            rec(ti, 'anion sum', an, None, row[sum_col], [given], 'not compared', "a second Σ of the row: its own arithmetic holds")   # the cation part is judged once, on the first
                         else:
                             # compare the CATION part of the row with the .cif (hydrogen-bond columns and
                             # H conventions vary; the .cif may have no H at all)
@@ -2628,7 +2714,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                                            for (a2, c2), lst in cells.items() if a2 == an and c2 not in h_cols
                                            for s, _, n2 in lst)
                             typed_cat = min(row_pb, row_alt) if abs(row_pb + extra - given) <= abs(row_alt + extra - given) else row_alt
-                            typed_cat = row_pb if abs(row_pb + extra - given) <= 0.025 else row_occ if abs(row_occ + extra - given) <= 0.025 else row_alt
+                            typed_cat = row_pb if abs(row_pb + extra - given) <= 0.025 + slacks[0] else row_occ if abs(row_occ + extra - given) <= 0.025 + slacks[3] else row_alt
                             if compare_anion_sums and abs(cat_only - typed_cat) > 0.08:
                                 L.append('table %d: Σ for %s: the cation part adds to %.2f in the table, %.2f from the .cif (parameters: %s)'
                                          % (ti + 1, an, typed_cat, cat_only, params_label))
@@ -2641,14 +2727,19 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                         m = re.search(r'\d+\.\d+', row[ci])
                         if m and cat not in h_cols:
                             given = float(m.group(0))
-                            if min(abs(t - given) for t in col_tot[ci]) > 0.025:
+                            # a column printed occupancy-weighted throughout has a Σ weighted the same way (or the site's plain sum under it)
+                            wt = col_mode.get(ci); mine = bvs_of.get(cat, given)
+                            if wt and abs(mine * wt - given) < abs(mine - given):
+                                mine = mine * wt
+                            if min(abs(t - given) - sl for t, sl in zip(col_tot[ci], (col_slack[ci], 0.0, col_slack[ci]))) > 0.025:
                                 L.append('table %d: Σ for %s is %.2f but its column adds to %.2f' % (ti + 1, cat, given, col_tot[ci][0]))
                                 rec(ti, 'cation sum', None, cat, row[ci], [given], 'differs', "ARITHMETIC: the paper's own column adds to %.2f" % col_tot[ci][0])
-                            elif abs(bvs_of.get(cat, given) - given) > 0.08 and cat_occ.get(cat, 1.0) >= 0.5:   # a site under half occupied: its sum is weighted as the paper chooses
-                                L.append('table %d: Σ for %s %.2f vs %.2f from the .cif (parameters: %s)' % (ti + 1, cat, given, bvs_of.get(cat), params_label))
+                            elif abs(mine - given) > 0.08 and cat_occ.get(cat, 1.0) >= 0.5:   # a site under half occupied: its sum is weighted as the paper chooses
+                                L.append('table %d: Σ for %s %.2f vs %.2f from the .cif (parameters: %s)' % (ti + 1, cat, given, mine, params_label))
                                 rec(ti, 'cation sum', None, cat, row[ci], [given], 'differs', '')
                             else:
-                                rec(ti, 'cation sum', None, cat, row[ci], [given], 'agrees' if cat_occ.get(cat, 1.0) >= 0.5 else 'not compared', '')
+                                rec(ti, 'cation sum', None, cat, row[ci], [given], 'agrees' if cat_occ.get(cat, 1.0) >= 0.5 else 'not compared',
+                                    'the column is printed ×%.2f (occupancy-weighted), its Σ with it' % wt if wt and mine != bvs_of.get(cat, given) else '')
         # a column for a site whose element is the paper's own assignment (a bond-distance structure's
         # 'X', 'A', 'M1' read from its prose — right 11 times in 17 on the corpus) in which NOTHING
         # agrees is the wrong element, not a paper's slip: those cells are set aside, not counted
@@ -3294,7 +3385,31 @@ def _parse_ox(s):
     for part in (s or '').split(','):
         if '=' in part:
             el, v = part.split('=', 1)
-            out[el.strip().capitalize() if len(el.strip()) > 1 else el.strip().upper()] = int(v)
+            k = el.strip(); c = k.capitalize() if len(k) > 1 else k.upper()
+            out[c if c in ELEMENTS else k] = int(v)             # 'fe' is Fe; a site label ('OW1', 'Cu4A') stays as written
+    return out
+
+def _ox_not_applied(st, ox):
+    """Notes for the --ox entries that changed nothing: an element's valence yields to the charge the .cif writes on a
+    type symbol ('Fe3+'), which only that SITE's own entry overrides; a key that is neither an element of the structure
+    nor one of its labels."""
+    out = []
+    labels = {l.lower() for s in st.sites for l in s.label.split('/')}
+    for key, v in (ox or {}).items():
+        if key.lower() in labels:
+            continue
+        kept = []
+        for s in st.sites:
+            parts = s.label.split('/')
+            for i, sp in enumerate(s.species):
+                lab = parts[i] if len(parts) == len(s.species) else s.label          # a merged site: the row of that species
+                if sp.element == key and sp.ox is not None and sp.ox != v and lab.lower() not in {k.lower() for k in ox}:
+                    kept.append((lab, sp.ox))
+        if kept:
+            out.append('--ox %s=%d not applied to %s: the .cif states %s on the type symbol — a site\'s own entry overrides it (--ox %s=%d)'
+                       % (key, v, _join(sorted({l for l, _ in kept})), _join(sorted({'%s%+d' % (key, o) for _, o in kept})), kept[0][0], v))
+        elif not any(sp.element == key for s in st.sites for sp in s.species) and not (key == 'N' and st.nh4):
+            out.append('--ox %s=%d: no such element or site label in the .cif' % (key, v))
     return out
 
 # ----------------------------------------------------------------------------- per-site options
@@ -3485,6 +3600,7 @@ def run(cif, table=None, params='gh', ox=None, cutoff=None, include_h=True, word
         if out is not None:
             return out
     st = Structure(cif, _parse_ox(ox), include_h=include_h)
+    st.notes.extend(_ox_not_applied(st, _parse_ox(ox)))
     site_tables = []
     try:
         if table and not table.lower().endswith('.docx'):
@@ -3602,7 +3718,7 @@ def main(argv=None):
     ap.add_argument('--table', help="the manuscript .docx — or the paper's .pdf — whose bond-distance / bond-valence tables to check; with --xlsx the workbook gets a 'check' sheet: the paper's table cell by cell against the structure's")
     ap.add_argument('--params', default='gh', choices=['gh', 'bo', 'ba'],
                     help='gh = Gagné & Hawthorne 2015 (default), bo = Brese & O\'Keeffe 1991, ba = Brown & Altermatt 1985')
-    ap.add_argument('--ox', help='oxidation states, e.g. Fe=2,Mn=3 (override the .cif / defaults)')
+    ap.add_argument('--ox', help="oxidation states, e.g. Fe=2,Mn=3 (override the defaults; a charge the .cif writes on a type symbol stands unless the site is named: Fe1=2)")
     ap.add_argument('--cutoff', type=float, help='neighbour cutoff in Å for every cation (default 3.2, larger for big cations)')
     ap.add_argument('--no-h', action='store_true', help='ignore hydrogen atoms')
     ap.add_argument('--hbonds', default='oo', choices=['oo', 'h', 'none'],

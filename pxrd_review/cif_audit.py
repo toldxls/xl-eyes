@@ -575,6 +575,15 @@ _TWIN_KIND = [('inversion', re.compile(r'\binversion\b|racemic', re.I)),        
               ('twofold', re.compile(r'two-?fold|2-fold|180\s*°|rotation twin|twin axis', re.I)),
               ('mirror', re.compile(r'reflection twin|twin plane|mirror', re.I)),
               ('threefold', re.compile(r'three-?fold|3-fold|120\s*°', re.I)), ('fourfold', re.compile(r'four-?fold|4-fold', re.I)), ('sixfold', re.compile(r'six-?fold|6-fold', re.I))]
+# the text CALLS the twin an inversion twin — 'inversion' alone does not ('an inversion centre', 'no inversion twinning')
+_INV_TWIN = re.compile(r'(?:inversion|racemic)[- ]twin|twin\w*\s+by\s+(?:an?\s+|the\s+)?(?:inversion|racemic)|\bracemic(?:ally)?\s+twinn|related by (?:an? |the )?inversion', re.I)
+
+
+def _calls_inversion_twin(twin_text):
+    return any(not re.search(r'\b(?:no|not|nor|neither|without|absence of|rule[sd]? out|excluded?)\b[^.;]{0,25}$', twin_text[max(0, mm.start() - 40):mm.start()], re.I)
+               for mm in _INV_TWIN.finditer(twin_text))
+
+
 # the axis or plane the text gives its twin: after the twin word, '[001]' or '(104)', not a viewing direction before it
 _TWIN_AXIS = re.compile(r'twin\w*[^.\[(]{0,80}?(?:about|along|around|axis|on|parallel to|by)\s*([\[(])\s*([-−¯‾]?\s?\d)\s*,?\s*([-−¯‾]?\s?\d)\s*,?\s*([-−¯‾]?\s?\d)\s*[\])]', re.I)
 # a twin matrix the text prints: 'twin matrix [1 0 0 / 0 1 0 / 0 0 1]', 'twin law ¯101,0¯10,00¯1', '{1 0 0 / 0 1 0 / 0 0 1}'
@@ -672,7 +681,9 @@ def check_twin(st, lines=None):
                     t2 = twin_law(st, M2); kinds_all.add('inversion' if t2['kind'] == 'inversion' or t2['symop'] == '-' else t2['kind'])
                 except Exception:
                     pass
-            if 'inversion' in stated and 'inversion' not in kinds_all and tl['kind'] in ('twofold', 'threefold', 'fourfold', 'sixfold', 'mirror'):
+            if m and m['twin'] and m['twin'][1] < 0:
+                kinds_all.add('inversion')                         # TWIN … −n: the law AND racemic twinning
+            if _calls_inversion_twin(twin_text) and 'inversion' not in kinds_all and tl['kind'] in ('twofold', 'threefold', 'fourfold', 'sixfold', 'mirror'):
                 rec('the manuscript calls it an inversion twin, but %s' % head, 'flag')
             if kinds_all == {'inversion'} and tl['kind'] == 'inversion' and any(k in stated for k in ('twofold', 'threefold', 'fourfold', 'sixfold', 'mirror')) and 'inversion' not in stated:
                 rec('the manuscript describes a rotation or reflection twin, but %s' % head, 'flag')
@@ -746,11 +757,17 @@ STATEMENTS = [
     ('GoF', re.compile(r'(?:\bGoF|Goodness[- ]of[- ]fit(?: on F2)?|\bS)\s*[=:]\s*(\d\.\d{2,3})', re.I), '_refine_ls_goodness_of_fit_ref', 'gof'),
     ('reflections collected', re.compile(r'\b(\d{3,6})\s*/\s*\d{3,5}\s*;?\s*R\s*\(?int', re.I), '_diffrn_reflns_number', 'int'),
     ('unique reflections', re.compile(r'\b\d{3,6}\s*/\s*(\d{3,5})\s*;?\s*R\s*\(?int', re.I), '_reflns_number_total', 'int'),
-    ('parameters', re.compile(r'parameters?\s*/\s*restraints?\s*[=:]?\s*(\d{1,4})\s*/\s*\d{1,3}\b|(?<!/)\bparameters?\s*[=:]?\s*(\d{1,4})\b', re.I), '_refine_ls_number_parameters', 'int'),
-    ('restraints', re.compile(r'parameters?\s*/\s*restraints?\s*[=:]?\s*\d{1,4}\s*/\s*(\d{1,3})\b|(?<!/)\brestraints?\s*[=:]?\s*(\d{1,3})\b', re.I), '_refine_ls_number_restraints', 'int'),
+    # 'Data / restraints / parameters | 2345 / 0 / 145' is a triple, read by position; 'Parameters/restraints | 30/2' a pair (not the tail of a longer
+    # list); the bare word needs '=', ':' or the cell boundary and a whole number that no list continues ('displacement parameters 1.5 times …' is none)
+    ('parameters', re.compile(r'/\s*restraints?\s*/\s*parameters?\s*[=:]?\s*\d{1,6}\s*/\s*\d{1,4}\s*/\s*(\d{1,4})\b(?!\.\d)(?!\s*/)'
+                              r'|(?<!/)(?<!/ )\bparameters?\s*/\s*restraints?\s*[=:]?\s*(\d{1,4})\s*/\s*\d{1,3}\b(?!\.\d)(?!\s*/)'
+                              r'|(?<!/)(?<!/ )\bparameters?[ ]*(?:[=:]|\t)\s*(\d{1,4})\b(?!\.\d)(?!\s*/)', re.I), '_refine_ls_number_parameters', 'int'),
+    ('restraints', re.compile(r'/\s*restraints?\s*/\s*parameters?\s*[=:]?\s*\d{1,6}\s*/\s*(\d{1,4})\s*/\s*\d{1,4}\b(?!\.\d)(?!\s*/)'
+                              r'|(?<!/)(?<!/ )\bparameters?\s*/\s*restraints?\s*[=:]?\s*\d{1,4}\s*/\s*(\d{1,3})\b(?!\.\d)(?!\s*/)'
+                              r'|(?<!/)(?<!/ )\brestraints?[ ]*(?:[=:]|\t)\s*(\d{1,3})\b(?!\.\d)(?!\s*/)', re.I), '_refine_ls_number_restraints', 'int'),
     ('μ', re.compile(r'(?:μ|mu|absorption coefficient)\s*(?:\(mm[-−–]1\))?\s*[=:]?\s*(\d+\.\d+)\s*(?:mm)', re.I), '_exptl_absorpt_coefficient_mu', 'f'),
     ('F(000)', re.compile(r'F\s*\(\s*000\s*\)\s*[=:]?\s*(\d{2,6}(?:\.\d+)?)\b'), '_exptl_crystal_f_000', 'f000'),
-    ('θmax', re.compile(r'(?:θ|theta)\s*(?:range|max)[^\d\n]{0,30}?(?:\d+\.\d+\s*(?:°|to|–|-)\s*)?(\d+\.\d+)\s*°', re.I), '_diffrn_reflns_theta_max', 'f'),
+    ('θmax', re.compile(r'(?<!2)(?<!2[ -])(?:θ|theta)\s*(?:range|max)[^\d\n]{0,30}?(?:\d+\.\d+\s*°?\s*(?:to|–|-|,)?\s*)?(\d+\.\d+)\s*°', re.I), '_diffrn_reflns_theta_max', 'f'),   # not '2θ range' / '2θmax'; the upper bound of '2.45° to 28.30°'
     ('a', re.compile(r'\ba\s*=\s*' + _NUM + r'\s*Å'), '_cell_length_a', 'cell'),
     ('b', re.compile(r'\bb\s*=\s*' + _NUM + r'\s*Å'), '_cell_length_b', 'cell'),
     ('c', re.compile(r'\bc\s*=\s*' + _NUM + r'\s*Å'), '_cell_length_c', 'cell'),
@@ -761,6 +778,19 @@ STATEMENTS = [
     ('Z', re.compile(r'\bZ\s*=\s*(\d{1,3})\b'), '_cell_formula_units_z', 'int'),
 ]
 _FINAL = re.compile(r'\bfinal\b|Crystal structure\s*:', re.I)
+_HEADED = re.compile(r'Crystal structure\s*:', re.I)      # a data form's item: it states the structure as it stands — unless the paragraph gives the quantity twice
+
+
+def _sentence_at(text, pos):
+    """The sentence of `text` that holds position `pos`: cut at '. ' / '? ' / '! ' before a capital or a bracket (a decimal
+    point and 'R1 = 0.035' are no ends)."""
+    a = 0; b = len(text)
+    for mm in re.finditer(r'(?<=[.!?])\s+(?=[A-Z(\[])', text):
+        if mm.end() <= pos:
+            a = mm.end()
+        elif mm.start() >= pos:
+            b = mm.start(); break
+    return text[a:b]
 _REFL_ANCHOR = re.compile(r'for\s+(\d{3,6})\s+(?:unique|independent|observed)?\s*reflections', re.I)
 
 
@@ -815,7 +845,7 @@ def check_numbers(st, lines):
                 elif how == 'f000':
                     tol = 1.0
                 else:
-                    tol = max(0.006, 0.002 * abs(cif))
+                    tol = max(0.006, 0.002 * abs(cif), 10 ** -(len(g.split('.')[1]) if '.' in g else 0) / 2.0 + 1e-9)   # … or the rounding of what is printed: μ 8.5 is 8.467
                 if abs(val - cif) <= tol:
                     continue
                 sent = text.strip()
@@ -828,10 +858,11 @@ def check_numbers(st, lines):
                 elif how == 'cell':
                     sev, why = 'note', 'the text (another determination?)'
                 else:
-                    anchor = _REFL_ANCHOR.search(text)
+                    sent = _sentence_at(text, m.start()).strip()      # 'final' and the reflection count anchor the value of their own sentence: the paragraph's other values are the refinement's history
+                    anchor = _REFL_ANCHOR.search(sent)
                     n_gt = _cif_num(st, '_reflns_number_gt')[0]; n_all = _cif_num(st, '_refine_ls_number_reflns')[0]
                     same = anchor and any(n and abs(float(anchor.group(1)) - n) < 0.5 for n in (n_gt, n_all))
-                    if same or _FINAL.search(text):
+                    if same or _FINAL.search(_HEADED.sub('', sent)) or (_HEADED.search(text[:m.start()]) and len(set(x.group(0) for x in rx.finditer(text))) == 1):
                         sev, why = 'flag', ('the text, for the .cif\'s own %s reflections' % anchor.group(1)) if same else 'the text (a final value)'
                     else:
                         sev, why = 'note', 'the text (an earlier stage of the refinement, or this one?)'
@@ -850,26 +881,64 @@ def _short(s, n=110):
 # ----------------------------------------------------------------------------- density
 
 _DENS = re.compile(r'(?:Density\s*\(?\s*calc\.?\s*\)?|D\s*\(?\s*calc\.?\s*\)?|Dcalc|D\s*x|calculated density|Density \(for above formula\)|Density)\s*[=:]?\s*(\d\.\d{2,3})\s*(?:g|Mg)', re.I)
-_IDEAL = re.compile(r'(?:ideal(?:ized)?|end-?member|simplified)\s+formula\s*(?:is|of\s+\w+\s+is|[:=])\s*(\S{4,80}(?:·\s*\d*\s*H2O)?)', re.I)   # a comma may sit inside the brackets: 'Ba3(Mg,Fe)…'
+# a comma may sit inside the brackets: 'Ba3(Mg,Fe)…'; a bracket group may follow a space: 'Ca2(SO4)2 (H2O)4'
+_IDEAL = re.compile(r'(?:ideal(?:ized)?|end-?member|simplified)\s+formula\s*(?:is|of\s+\w+\s+is|[:=])\s*(\S{4,80}(?:\s+[(\[][A-Z□][A-Za-z0-9,.()\[\]□+·]*[)\]]\d*(?:\.\d+)?(?![A-Za-z]))*)', re.I)
+_DOT = '·•⋅∙'
+
+
+def _close_hydrate(t):
+    """'CaSO4 · 2 H2O' / 'X . 4H2O' -> 'CaSO4·2H2O': the hydrate dot and its count typed with spaces are still one formula."""
+    t = re.sub(r'\s*[%s]\s*(?=\d*\.?\d*\s*\(?H2O)' % _DOT, '·', t)
+    t = re.sub(r'(?<=[)\]A-Za-z0-9])\s+\.\s*(?=\d*\.?\d*\s*\(?H2O)', '·', t)
+    return re.sub(r'·(\d*\.?\d*)\s+(?=\(?H2O)', r'·\1', t)
 
 
 def ideal_formula(lines):
     """The ideal formula the manuscript states ('Ideal formula: …', 'The ideal formula is …'): (text, counts) or None."""
     from pxrd_review import paper_extract as PE, epma as EP
     for kind, raw in lines:
+        raw = _close_hydrate(raw)
         m = _IDEAL.search(raw)
         if not m:
             continue
         f = m.group(1).rstrip(',.;:')
         if f.count('(') != f.count(')') or f.count('[') != f.count(']') or f.endswith(('(', '[')):
             continue                                                 # cut short: not the formula
+        if re.match(r'\s*(?:[%s]|[(\[]?[A-Z][a-z]?\d|\d*\.?\d*\s*\(?H2O)' % _DOT, raw[m.end(1):]):
+            continue                                                 # the formula goes on past the capture ('Mg3Si4 O10(OH)2'): a part of it is no formula
+        if re.search(r'(?<![A-Za-z])[xyznδ](?![a-z])|[%s]\s*\d+\.?\d*\s*[-–−]\s*\d' % _DOT, f):
+            continue                                                 # '·nH2O', 'Fe1–xS', '·10–12H2O': no one composition
         try:
             counts = EP.parse_icdd_formula(PE._journal_to_icdd(f))[0]
         except Exception:
             continue
+        if any(el in EP.ATOMIC_WEIGHTS and not counts.get(el) for el in re.findall(r'[A-Z][a-z]?', f)):
+            continue                                                 # an element the formula names was not counted ('(Ca,Na)2Si4O10' read as Si4O10)
+        w = re.search(r'[%s](\d+\.?\d*)?\(?H2O' % _DOT, f)
+        if w and counts.get('H', 0) < 2 * float(w.group(1) or 1) - 1e-6:
+            continue                                                 # the waters after the dot were not all counted
         if counts and sum(counts.values()) > 1:
             return f, counts
     return None
+
+
+_D_MEAS = re.compile(r'meas|observed|pycnomet|flotation|float|sink|heavy liquid|Berman|Clerici|toluene|methylene iodide', re.I)
+_D_CALC = re.compile(r'calc|\bD\s*x\b|for above formula', re.I)
+_D_IDEAL = re.compile(r'ideal|end-?member|simplified', re.I)
+
+
+def _density_of_ideal(raw, m):
+    """Is the density matched at `m` one calculated for the ideal formula? Not when its clause calls it measured (and the label
+    does not say calculated), and not when the formula it is tied to — the one named next after it in the clause, else the
+    last one before it — is the empirical one."""
+    a = max((x.end() for x in re.finditer(r'[;.](?=\s)|\t', raw[:m.start()])), default=0)
+    e = re.search(r'[;.](?=\s|$)', raw[m.end():]); b = m.end() + e.start() if e else len(raw)
+    if not _D_CALC.search(raw[a:m.start(1)]) and _D_MEAS.search(raw[a:b]):
+        return False
+    quals = [(x.start(), bool(_D_IDEAL.match(x.group(0)))) for x in re.finditer(r'empirical|ideal|end-?member|simplified', raw[a:b], re.I)]
+    after = [q for q in quals if q[0] + a >= m.end()]; before = [q for q in quals if q[0] + a < m.start()]
+    tied = after[0] if after else before[-1] if before else None
+    return tied is None or tied[1]
 
 
 def check_density(st, lines):
@@ -878,9 +947,10 @@ def check_density(st, lines):
     idf = ideal_formula(lines)
     stated = []
     for kind, raw in lines:
-        for m in _DENS.finditer(raw.translate(_D)):
-            if re.search(r'empirical', raw[m.end():m.end() + 60], re.I):
-                continue                                        # for the empirical formula: the composition check's business
+        t = raw.translate(_D)
+        for m in _DENS.finditer(t):
+            if re.search(r'empirical', t[m.end():m.end() + 60], re.I) or not _density_of_ideal(t, m):
+                continue                                        # for the empirical formula: the composition check's business; a measured density: nobody's
             stated.append((float(m.group(1)), raw))
     if not stated:
         return recs
@@ -889,6 +959,9 @@ def check_density(st, lines):
         return recs
     from pxrd_review import gd, epma as EP
     f, counts = idf
+    if re.search(r'[(\[][^()\[\]]*,[^()\[\]]*[)\]]', f):                  # '(Mg,Fe)': a site shared in no stated ratio has no one formula mass
+        recs.append({'kind': 'density', 'severity': 'note', 'text': 'density: %s stated; the ideal formula %s has a mixed site, so no single Z·M/V to compare it with' % (', '.join('%.3f' % v for v, _ in stated), f)})
+        return recs
     M = sum(EP.ATOMIC_WEIGHTS[el] * n for el, n in counts.items())
     D, Z, V = gd.density_from_cell(st.path, fw=M)
     seen = set()
@@ -914,6 +987,9 @@ _LABEL = re.compile(r"(?<![A-Za-z0-9/(\[)+½¼¾⅓⅔·])((?:OW|OH|Ow|Oh|W)\d{1
 _CITATION = re.compile(r'\(\d{4}[a-z]?\)|\b\d{1,4}\s*[–-]\s*\d{1,4}\.\s*$|Crystallogr|Mineral\w*,\s*\d')
 _ADP = {'U11', 'U22', 'U33', 'U12', 'U13', 'U23', 'B11', 'B22', 'B33'}
 _SG = re.compile(r'space group|setting|\bin\s+[A-Z]-?\d')
+# 'Table S2', 'Figs. S1 and S3', 'Supplementary Data S1': the number of a table, figure or deposited item, not a site
+_CAPTION_NO = re.compile(r'(?:\b(?:Tables?|Tabs?\.?|Figs?\.?|Figures?|Schemes?|Appendix|Appendices|Supplementa(?:ry|l)(?:\s+[A-Za-z]+){0,2}|Supporting\s+Information)\s*'
+                         r'(?:[A-Z]{1,2}\d{1,3}[a-z]?\s*(?:,|;|and|&|to|-|–|—)\s*(?:and\s+)?){0,6})$', re.I)
 
 
 def check_labels(st, lines):
@@ -928,6 +1004,8 @@ def check_labels(st, lines):
             lab = m.group(1)
             if lab in _ADP or lab.upper() in ('H2O', 'CO2', 'SO4', 'PO4'):
                 continue
+            if _CAPTION_NO.search(raw[max(0, m.start() - 90):m.start()]):
+                continue                                        # 'Table S2' in a sulfate, 'Fig. C1' in a carbonate
             el = re.match(r'^(OW|OH|Ow|Oh|W|[A-Z][a-z]?)', lab).group(1)
             el = 'O' if el in ('OW', 'OH', 'Ow', 'Oh', 'W') else el
             if el not in els:

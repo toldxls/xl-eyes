@@ -178,8 +178,12 @@ def html(cell):
 # ----------------------------------------------------------------------------- formatting helpers
 FRACTIONS = [(1/3, '⅓'), (2/3, '⅔'), (0.5, '½'), (0.25, '¼'), (0.75, '¾'), (1/6, '⅙'), (5/6, '⅚'), (1/8, '⅛'), (3/8, '⅜'), (5/8, '⅝'), (7/8, '⅞')]
 
-def coord(s):
-    """A fractional coordinate as printed: fixed special values as fractions, esds kept."""
+def coord(s, fixed=None):
+    """A fractional coordinate as printed: fixed special values as fractions, esds kept. A value with no esd is not
+    thereby a special one — a riding hydrogen, a coordinate held in the refinement, print none either — so a fraction is
+    written only for a coordinate the site symmetry fixes (`fixed`, from `_fixed_coords`; within 2e-4, which takes a
+    truncated 0.6666) or, the symmetry not saying so, for the fraction itself as far as the value's own decimals go
+    ('0.3333', '0.25' — not '0.2501', '0.3332')."""
     s = (s or '').strip()
     if '(' in s:
         return s
@@ -189,12 +193,31 @@ def coord(s):
     if abs(v) < 1e-6:
         return '0'
     whole = int(abs(v) + 1e-9); part = abs(v) - whole              # a site a cell out (y = 1.25) as 1¼
+    md = re.search(r'\.(\d+)$', s)
+    exact = 0.5 * 10 ** -len(md.group(1)) + 1e-9 if md else 1e-9     # half a unit of the last decimal written
     for f, sym in FRACTIONS:
-        if abs(part - f) < 2e-4:
+        if abs(part - f) < 2e-4 and (fixed or abs(part - f) <= exact):
             return ('-' if v < 0 else '') + (str(whole) if whole else '') + sym
     if abs(v - round(v)) < 1e-6:
         return str(int(round(v)))
     return s
+
+def _fixed_coords(st, frac, tol=1e-3):
+    """[x fixed, y fixed, z fixed] — the coordinates the site symmetry leaves no freedom: the operators that map
+    the position onto itself (up to a lattice translation) allow only shifts they all leave unchanged, and the mean
+    of their rotations projects onto those; a coordinate whose row of that projection is zero cannot move. (x, x, z)
+    on a diagonal mirror is tied, not fixed: its rows are not zero."""
+    mean = [[0.0] * 3 for _ in range(3)]; n = 0
+    for rot, tr in st.ops:
+        q = B._apply((rot, tr), frac)
+        if all(abs((q[k] - frac[k]) - round(q[k] - frac[k])) < tol for k in range(3)):
+            n += 1
+            for i in range(3):
+                for j in range(3):
+                    mean[i][j] += rot[i][j]
+    if not n:
+        return [False] * 3
+    return [all(abs(mean[i][j] / n) < 1e-6 for j in range(3)) for i in range(3)]
 
 def _u(s):
     s = (s or '').strip()
@@ -240,6 +263,20 @@ def symop_string(rot, tr):
 _NKLM = re.compile(r'^(\d+)(?:_(\d)(\d)(\d))?$')
 PRIMES = ('', '′', '″', '‴')
 
+def _listed(st):
+    """The codes that stand for 'the atom as listed': no code, and the IDENTITY with no translation — operator 1 in
+    nearly every .cif, but an operator list need not begin with x, y, z (the space-group table's, used for a .cif
+    that prints no operators, begins elsewhere), and there '1_555' is an image like any other."""
+    n = getattr(st, '_identity_n', None)
+    if n is None:
+        n = next((k + 1 for k, (rot, tr) in enumerate(st.ops)
+                  if all(abs(rot[i][j] - (1 if i == j else 0)) < 1e-6 for i in range(3) for j in range(3)) and all(abs(t) < 1e-6 for t in tr)), 1)
+        try:
+            st._identity_n = n
+        except AttributeError:
+            pass
+    return ('.', '', '?', '%d_555' % n)
+
 class SymCodes:
     """Superscripts for symmetry codes, shared by the bond and hydrogen-bond tables. A superscript is
     the operator's own number in the .cif (CIF code '3_655' -> 3, printed with its translation:
@@ -259,7 +296,7 @@ class SymCodes:
     def _register(self, code):
         """The operator string, the .cif operator + shift, and the label of one code."""
         code = self._norm(code)
-        if code in ('.', '', '?', '1_555') or code in self.codes:
+        if code in _listed(self.st) or code in self.codes:
             return
         m = _NKLM.match(code)
         n = int(m.group(1)) if m else 0
@@ -286,7 +323,7 @@ class SymCodes:
         code = self._norm(code)
         if pair:
             self.pairs[(self.table, pair)] = self.pairs.get((self.table, pair), 0) + 1
-        if code in ('.', '', '?', '1_555'):
+        if code in _listed(self.st):
             return None
         self.used.add(code); self.seen.add(code)
         self._register(code)
@@ -357,7 +394,8 @@ def coordinates_table(st, J=None):
         if site is None or site.label in done:
             continue
         done.add(site.label)
-        row = [C(site.label), _elem_occ(site.species), C(coord(xs[i])), C(coord(ys[i])), C(coord(zs[i])), C(uiso[i].strip() or '-')]
+        fx = _fixed_coords(st, [B._num(v) or 0.0 for v in (xs[i], ys[i], zs[i])])
+        row = [C(site.label), _elem_occ(site.species), C(coord(xs[i], fx[0])), C(coord(ys[i], fx[1])), C(coord(zs[i], fx[2])), C(uiso[i].strip() or '-')]
         if have_aniso:
             a = aniso.get(lab)
             if a and adp[i].strip().lower() != 'uiso':
@@ -402,7 +440,7 @@ def _loop_bonds(st):
 def _code_pos(st, site, code):
     """Where a symmetry code puts a site (fractional, the .cif's frame); None for a code not in n_klm form."""
     code = (code or '.').strip()
-    if code in ('.', '', '?', '1_555'):
+    if code in _listed(st):
         return list(site.frac)
     m = _NKLM.match(code)
     if not m or not 1 <= int(m.group(1)) <= len(st.ops):
@@ -485,9 +523,17 @@ def _bond_source(st, P, result):
     for c, bonds, *_r in result:
         if c.element == 'H' or not bonds:
             continue
-        mine = []
+        mine = []; mine_pos = []
         for cat, an, d, code in loop:
             if cat == c.label and B._num(d) is not None and (an, d, code) not in [(m[0], m[1], m[2]) for m in mine]:
+                # one row per IMAGE: a row the loop writes from the anion's side, turned round, may name an image the
+                # cation's own rows list under another operator (an anion on a special position is reached by several)
+                asite = st.site(an)
+                pos = _code_pos(st, asite, code) if asite is not None else None
+                if pos is not None and abs(st.dist(c.frac, pos) - B._num(d)) < 0.01:
+                    if any(a2 == an and max(abs(pos[k] - u[k]) for k in range(3)) < 1e-3 for a2, u in mine_pos):
+                        continue
+                    mine_pos.append((an, pos))
                 mine.append((an, d, code, B._num(d)))     # a mixed site (Ca1/Na1): each bond once, not per species
         taken = set(); used_pos = []
         imgs = None
@@ -523,7 +569,7 @@ def _inverse_code(st, code):
     translation abc) return the code of the inverse operation, so 'O1 Ca1 d n_abc' can be printed
     as Ca1–O1^(inverse). Identity stays identity; an unparseable code is returned as is."""
     code = (code or '.').strip()
-    if code in ('.', '', '?', '1_555'):
+    if code in _listed(st):
         return '.'
     m = re.match(r'^(\d+)(?:_(\d)(\d)(\d))?$', code)
     if not m or not (1 <= int(m.group(1)) <= len(st.ops)):
@@ -547,9 +593,8 @@ def _inverse_code(st, code):
             lat = [tr_inv[i] - t2[i] for i in range(3)]
             if all(abs(v - round(v)) < 1e-4 for v in lat):
                 lat = [int(round(v)) for v in lat]
-                if k == 0 and lat == [0, 0, 0]:
-                    return '.'
-                return '%d_%d%d%d' % (k + 1, 5 + lat[0], 5 + lat[1], 5 + lat[2])
+                inv_code = '%d_%d%d%d' % (k + 1, 5 + lat[0], 5 + lat[1], 5 + lat[2])
+                return '.' if inv_code in _listed(st) else inv_code
     return code
 
 def _neighbours_with_codes(st, site, cutoff):
@@ -562,9 +607,10 @@ def _neighbours_with_codes(st, site, cutoff):
     for other in st.sites:
         for n, op in enumerate(st.ops):
             q = B._apply(op, other.frac)
-            for i in range(-rng[0], rng[0] + 1):
-                for j in range(-rng[1], rng[1] + 1):
-                    for k in range(-rng[2], rng[2] + 1):
+            near = [int(round(p0[m] - q[m])) for m in range(3)]      # the cells searched lie around the SITE: an operator that inverts
+            for i in range(near[0] - rng[0], near[0] + rng[0] + 1):  # a coordinate listed a cell out puts its image two cells away
+                for j in range(near[1] - rng[1], near[1] + rng[1] + 1):
+                    for k in range(near[2] - rng[2], near[2] + rng[2] + 1):
                         qq = [q[0] + i, q[1] + j, q[2] + k]
                         d = st.dist(p0, qq)
                         if 0.3 < d <= cutoff:
@@ -575,15 +621,16 @@ def _neighbours_with_codes(st, site, cutoff):
                             found.append((other, d, code, tuple(round(v, 4) for v in qq)))
     # dedupe identical positions reached by different operators (special positions): the lowest operator number, then the
     # least shift, keeps it — the atom as listed (1_555) before any image ('10_555' sorted as text had come first)
+    listed = _listed(st)
     def _rank(code):
         n, t = code.split('_')
-        return (int(n), sum(abs(int(ch) - 5) for ch in t))
+        return (code not in listed, int(n), sum(abs(int(ch) - 5) for ch in t))
     seen = set(); out = []
     for other, d, code, pos in sorted(found, key=lambda x: (x[0].label, round(x[1], 4), _rank(x[2]))):
         key = (other.label, pos)
         if key in seen:
             continue
-        seen.add(key); out.append((other, d, '.' if code == '1_555' else code))
+        seen.add(key); out.append((other, d, '.' if code in listed else code))
     return out
 
 def bond_table(st, codes, P, J=None, result=None, xn=False):
@@ -601,7 +648,7 @@ def bond_table(st, codes, P, J=None, result=None, xn=False):
         src = []
         for rows_ in merged.values():
             # the loop's row (it carries the esd) before a computed one; of those, one with a code, which shows the image
-            pick = min(rows_, key=lambda r_: (not r_[6], r_[3] in ('.', '', '?', '1_555')))
+            pick = min(rows_, key=lambda r_: (not r_[6], r_[3] in _listed(st)))
             src.append(pick[:5] + (sum(r_[5] for r_ in rows_), pick[6]))
     for _c, _a, d, code, _b, _w, from_loop in src:       # the .cif's own codes first: a bond its loop lacks takes the prime
         if from_loop:

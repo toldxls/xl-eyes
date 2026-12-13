@@ -27,10 +27,14 @@ async function tbLoad() {
   $('#folder-ctl').title = (r.folder || '') + '  — click to change folder';
   $('#folder').dataset.path = r.folder || '';
   if (TBS.folder !== undefined && TBS.folder !== r.folder) {
-    // another folder: a block number, a range and a sheet name picked in the last one mean nothing here (its tables_opts.json
-    // restores this folder's own, if it has them) — set without saving, and the sheet panel closed
-    for (const k of ['block', 'region', 'sheet']) { const i = tbPane('epma').querySelector('[data-opt="' + k + '"]'); if (i) i.value = ''; }
-    tbSheetClose(); TBSH.data = null;
+    // another folder: nothing typed, picked, filled or checked in the last one belongs here. Every input goes back to what the
+    // page ships (this folder's tables_opts.json then restores its own — it holds no empty value, so a field it does not
+    // name kept the last folder's and was saved into this one), the marks and the checks of the last Fill go, a change of
+    // the last folder still waiting to be saved is dropped, not written here — set without saving, and the sheet panel closed
+    for (const t of Object.values(TBS.saveTimers || {})) clearTimeout(t);
+    tbDefaults();
+    TBS.key = null; TBS.epmaWt = null; TBS.last = {}; TBS.mscheck = TBS.papercheck = null; TBS.filled = null;
+    tbEpmaBlocks({}); tbSheetClose(); TBSH.data = null;
   }
   TBS.folder = r.folder;
   TBS.cifs = r.cifs || []; TBS.data = r.data || []; TBS.outputs = r.outputs || []; TBS.pdfs = r.pdfs || []; TBS.subfolders = r.subfolders || [];
@@ -112,6 +116,7 @@ function tbEpmaFileSet(key) {
   const changed = key !== tbOpt('epma', 'file');
   tbSetOpt('epma', 'file', key);
   if (changed) {
+    TBS.epmaWt = null;                                               // the means in hand are the last file's
     tbSetOpt('epma', 'block', ''); tbSetOpt('epma', 'region', ''); tbSetOpt('epma', 'sheet', '');
     TBSH.data = null; TBSH.a = TBSH.b = null;
     if (!$('#tb-sheet').classList.contains('hidden')) tbSheetOpen();   // its blocks were the last file's: clicking one read that number from this file
@@ -144,7 +149,9 @@ function tbOpt(tab, name) {
 function tbSetOpt(tab, name, value) {
   const i = tbPane(tab).querySelector('[data-opt="' + name + '"]');
   if (!i) return;
+  const was = i.type === 'checkbox' ? i.checked : i.value;
   if (i.type === 'checkbox') i.checked = value === '1' || value === true; else i.value = value == null ? '' : String(value);
+  if ((i.type === 'checkbox' ? i.checked : i.value) !== was) tbUnmark(i);   // another value: what vouched for the last one says nothing of it (Fill ▸ marks after it sets)
   tbSaveOpts(tab);
 }
 function tbCollect(tab) {
@@ -162,8 +169,22 @@ function tbApplyOpts(saved) {
       else i.value = o[i.dataset.opt];
     }
     if (tab === 'bvs') document.querySelectorAll('#tb-params button').forEach(b => b.classList.toggle('on', b.dataset.params === (o.params || 'gh')));
+    if (tab === 'gd') tbGdMode(tbOpt('gd', 'mode'));
   }
   if (saved.gd && saved.gd.cif && !TBS.key && TBS.cifs.some(c => c.key === saved.gd.cif)) TBS.key = saved.gd.cif;
+}
+// the formula / wt% switch as the hidden 'mode' input has it: the button lit and the field shown. A restored 'wt' that lit
+// nothing left the formula field on screen while the hidden wt% values were the ones sent.
+function tbGdMode(mode) {
+  document.querySelectorAll('#tb-gd-mode button').forEach(b => b.classList.toggle('on', (b.dataset.gdmode === 'wt') === (mode === 'wt')));
+  $('#tb-gd-formula').classList.toggle('hidden', mode === 'wt'); $('#tb-gd-wt').classList.toggle('hidden', mode !== 'wt');
+}
+// every input as the page ships it (read once, before anything is restored: a hidden input's default follows its value) —
+// what another folder starts from. A select goes to its first option, the blank or the default one.
+const TB_DEFAULTS = TB_TABS.map(tab => tbInputs(tab).map(i => [i, i.type === 'checkbox' ? i.checked : i.value]));
+function tbDefaults() {
+  for (const [i, v] of TB_DEFAULTS.flat()) { if (i.type === 'checkbox') i.checked = v; else if (i.tagName === 'SELECT') i.selectedIndex = 0; else i.value = v; }
+  tbUnmark();
 }
 function tbSaveOpts(tab) {
   TBS.saveTimers = TBS.saveTimers || {};                           // one timer per tab: Fill ▸ sets four tabs in one loop, and a
@@ -252,7 +273,7 @@ async function tbRender() {
   try { r = await fetch(url).then(x => x.json()); } catch (ex) { r = { ok: false, error: String(ex) }; }
   if (seq !== TBS.seq || tab !== TBS.tab) return;
   if (!r.ok) {
-    tbRenderBody('<div class="empty muted">⚠ ' + esc(r.error || 'failed') + '</div>'); if (tab === 'epma') tbEpmaBlocks({});
+    tbRenderBody('<div class="empty muted">⚠ ' + esc(r.error || 'failed') + '</div>'); if (tab === 'epma') { tbEpmaBlocks({}); TBS.epmaWt = null; }   // no reduction: no means to hand over
     if ((tab === 'coords' || tab === 'bvs') && tbSitesFor(TBS.key))        // a site option the build refused: the table is gone, so the way out is here
       $('#tb-body').append(el('p', {}, el('button', { class: 'ghost mini', onclick: () => { tbSitesSet(TBS.key, ''); tbRender(); } }, 'clear the site options of this .cif'),
                                ' ', el('code', {}, tbSitesFor(TBS.key))));
@@ -262,7 +283,7 @@ async function tbRender() {
   if (tab === 'coords' || tab === 'bvs') status = [r.name, r.formula, r.sg].filter(Boolean).join(' · ') + ((r.notes || []).length ? ' — ' + r.notes.join(' · ') : '');
   else if (tab === 'gd') status = (r.summary || []).map(s => s[0] + ' D ' + s[1].toFixed(3) + ': 1 − KP/KC = ' + (s[3] >= 0 ? '+' : '') + s[3].toFixed(3) + ' (' + s[4] + ')').join(' · ') || ('K_C = ' + r.KC.toFixed(4) + ' — give a density for the compatibility');
   else if (tab === 'epma') { status = (r.formula_ideal || r.formula) + ' · factor ' + r.factor.toFixed(4) + ' · charge ' + (r.charge >= 0 ? '+' : '') + r.charge.toFixed(3) + ' · ' + (r.n_points === 1 ? 'one row (the means)' : r.n_points + ' points') + ' · ' + r.source
-                                     + ((r.layout_notes || []).length ? ' — ' + r.layout_notes.join(' · ') : ''); TBS.epmaWt = r.wt; tbEpmaBlocks(r); }
+                                     + ((r.layout_notes || []).length ? ' — ' + r.layout_notes.join(' · ') : ''); TBS.epmaWt = { file: tbOpt('epma', 'file'), wt: r.wt }; tbEpmaBlocks(r); }
   else if (tab === 'pxrd') status = r.n_obs + ' observed, ' + r.n_calc + ' calculated → ' + r.n_rows + ' rows (' + r.n_calc_only + ' calc-only)';
   $('#tb-status').textContent = status; $('#tb-status').title = status;
   const html = r.html + (r.text && tab !== 'coords' && tab !== 'bvs' ? '<details class="tb-text"><summary class="muted">reduction / working (as pxrd prints it)</summary><pre>' + esc(r.text) + '</pre></details>' : '')
@@ -386,7 +407,7 @@ function tbEpmaBlocks(r) {
 $('#tb-epma-block').addEventListener('change', e => { tbSetOpt('epma', 'block', e.target.value); tbRender(); });
 $('#tb-epma-file').addEventListener('change', e => {                      // another file: its own default block, no region (runs before the pane's re-render)
   tbSetOpt('epma', 'block', ''); tbSetOpt('epma', 'region', ''); tbSetOpt('epma', 'sheet', '');
-  TBSH.data = null; TBSH.a = TBSH.b = null;
+  TBSH.data = null; TBSH.a = TBSH.b = null; TBS.epmaWt = null;
   if (e.target.value.startsWith('paper:')) tbCarryPaper(e.target.value);
   if (!$('#tb-sheet').classList.contains('hidden')) tbSheetOpen();
 });
@@ -502,7 +523,7 @@ function tbSymCodes(list) {
   const rows = list.map(c => {
     const tip = c.base ? 'operator ' + c.base_n + ' of the .cif (' + c.base + '), translation ' + (c.code.split('_')[1] || '555')
                        + ' = ' + tbShift(c.shift) + ' → ' + c.op : 'not an n_klm code: written as the .cif gives it';
-    return '<tr><td><sup>' + c.n + '</sup></td><td title="' + esc(tip) + '"><code>' + esc(c.code) + '</code></td><td>' + esc(c.op)
+    return '<tr><td><sup>' + esc(c.n) + '</sup></td><td title="' + esc(tip) + '"><code>' + esc(c.code) + '</code></td><td>' + esc(c.op)
          + '</td><td>' + esc(c.used.join(', ')) + '</td></tr>';
   }).join('');
   return '<details class="tb-text tb-symcodes" open><summary class="muted" title="' + esc(TB_SYMTIP) + '">symmetry codes — cheat sheet ⓘ</summary>'
@@ -555,7 +576,14 @@ async function tbFillFromPaper(pdfKey) {
   if (r.fill && r.fill._cif && TBS.cifs.some(c => c.key === r.fill._cif)) TBS.key = r.fill._cif;   // the same mineral's .cif
   TBS.mscheck = r.bvcheck && (r.bv_from_paper || TBS.key) ? { key: r.bv_from_paper ? 'paper:' + key : TBS.key, name: key, text: r.bvcheck, fromPaper: !!r.bv_from_paper } : null;   // the paper's bond-valence table vs that .cif — or vs the structure the paper prints, keyed to no .cif: shown on the Bond valence tab
   TBS.papercheck = r.checks ? { name: key, text: r.checks } : null;                            // what was read and what vouched for it: shown on the EPMA tab
-  document.querySelectorAll('.tb-opts .opt[data-verified]').forEach(l => l.removeAttribute('data-verified'));
+  tbUnmark();
+  // another paper than the one filled last: what Fill ▸ sets is emptied first, so that a basis, an index, a density, a
+  // parameter set or a Standard column this paper does not state is EMPTY — not the last paper's under this one's name
+  if (TBS.filled !== key) {
+    for (const [tab, names] of Object.entries(TB_FILLS)) for (const k of names) { if (tab === 'epma' && k === 'file') tbEpmaFileSet(''); else tbSetOpt(tab, k, tab === 'bvs' && k === 'params' ? 'gh' : ''); }
+    document.querySelectorAll('#tb-params button').forEach(b => b.classList.toggle('on', b.dataset.params === 'gh'));
+  }
+  TBS.filled = key;
   for (const tab of Object.keys(r.fill || {})) {
     if (tab.startsWith('_')) continue;
     for (const [k, v] of Object.entries(r.fill[tab])) {
@@ -572,12 +600,19 @@ async function tbFillFromPaper(pdfKey) {
   $('#tb-status').title = notes.join('\n');
 }
 $('#tb-fill').addEventListener('click', () => tbFillFromPaper());   // not the event: a truthy pdfKey would reset the select
+// the inputs Fill ▸ sets, per tab (the keys of the extractor's reply)
+const TB_FILLS = { epma: ['file', 'basis', 'add', 'charge', 'standards', 'name', 'method'], gd: ['n', 'density', 'name', 'cif'], bvs: ['params', 'u6set'], pxrd: ['obs', 'calc', 'name'] };
 // the mark beside a filled input: what vouched for the value (an oracle agrees / disagrees, or nothing could)
 const TB_MARK_TITLE = { agrees: 'an oracle agrees with this reading', disagrees: 'an oracle disagrees with this reading — see the checks', unverified: 'read, but not verified — check it', nooracle: 'read; nothing to check it against' };
 function tbMark(tab, name, status) {
   const i = tbPane(tab).querySelector('[data-opt="' + name + '"]'); if (!i || !status || status === 'none') return;
   const lab = i.closest('.opt'); if (!lab) return;
   lab.setAttribute('data-verified', status); lab.title = TB_MARK_TITLE[status] || status;
+}
+// … and the mark taken off again, with its tooltip: of one input (its value was typed over, or set from elsewhere), or of all
+function tbUnmark(i) {
+  for (const lab of i ? [i.closest('.opt')] : document.querySelectorAll('.tb-opts .opt[data-verified]'))
+    if (lab && lab.hasAttribute('data-verified')) { lab.removeAttribute('data-verified'); lab.removeAttribute('title'); }
 }
 async function tbOpenFile(name) {
   let ok = false;
@@ -601,6 +636,7 @@ document.querySelectorAll('#tb-gd-mode button').forEach(b => b.addEventListener(
 document.querySelectorAll('.tb-pane').forEach(p => {
   p.addEventListener('change', e => {
     if (!e.target.dataset.opt) return;
+    tbUnmark(e.target);                                              // typed over: the reading an oracle vouched for is no longer the value
     if (p.dataset.pane === 'epma' && e.target.dataset.opt === 'sheet') {
       // the blocks are numbered within the sheet named (or over the file): a block picked on the other list, or a range
       // on another sheet, would read something else without saying so
@@ -618,7 +654,7 @@ function tbOutputName(tab) {
   if (TBS.last[tab]) return TBS.last[tab];
   const stem = s => (s || '').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '');
   let cands = [];
-  if (tab === 'coords' || tab === 'bvs') cands = TBS.key ? [TBS.key + '_tables.docx'] : [];
+  if (tab === 'coords' || tab === 'bvs') cands = TBS.key ? [TBS.key + '_tables.docx'].concat(tab === 'bvs' ? [TBS.key + '_bv.xlsx'] : []) : [];
   else if (tab === 'epma') {
     const f = tbOpt('epma', 'file'), pp = TBS.pdfs.find(p => 'paper:' + p.key === f);    // a paper's table writes <stem>_docx_table / _paper_table, as the server names it
     const st = pp ? pp.name.replace(/\.[^.]+$/, '') + (/\.docx$/i.test(pp.name) ? '_docx_table' : '_paper_table') : (f || '').replace(/\.[^.]+$/, '');
@@ -633,9 +669,12 @@ document.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click'
   if (name) tbOpenFile(name); else msStatus('nothing written yet — click Write first');
 }));
 $('#tb-gd-from-epma').addEventListener('click', () => {
-  if (!TBS.epmaWt) { msStatus('run the EPMA tab first — its mean wt% values are handed over from there'); return; }
+  // the means of the file the EPMA tab has NOW: after another file was picked, or a reduction that failed, there are none
+  const f = tbOpt('epma', 'file');
+  if (!TBS.epmaWt || TBS.epmaWt.file !== f) { msStatus('run the EPMA tab first — its mean wt% values are handed over from there'); return; }
   document.querySelector('#tb-gd-mode button[data-gdmode="wt"]').click();
-  tbSetOpt('gd', 'wt', TBS.epmaWt.map(([k, v]) => k + '=' + v).join(','));
+  tbSetOpt('gd', 'wt', TBS.epmaWt.wt.map(([k, v]) => k + '=' + v).join(','));
   tbRender();
+  msStatus('mean wt% of ' + f.replace(/^paper:/, '') + ' handed over from the EPMA tab');
 });
 try { const t = localStorage.getItem('pxrd-tb-tab'); if (TB_TABS.includes(t)) tbSetTab(t); } catch (_) {}

@@ -44,7 +44,7 @@ def _windows():
         return {}
 
 
-_MIXED = re.compile(r'\(([^()]*)\)(?:Σ[\d.]+)?\)?O([34])')        # a mixed site before its oxygens: (Se0.8S0.2)Σ1.0O4
+_MIXED = re.compile(r'\(([^()]*)\)(?:Σ[\d.]+)?\)?O([34])(?!\d)')        # a mixed site before its oxygens: (Se0.8S0.2)Σ1.0O4
 _SITE_ATOM = re.compile(r'([A-Z][a-z]?)(\d+(?:\.\d+)?)?')
 
 
@@ -55,11 +55,30 @@ def clean(formula):
     """(formula with its valence superscripts, markup and spaces removed; the same with the valences kept).
     A mixed site written before its oxygens — '(Se0.8S0.2)O4' of an empirical formula — is read as its dominant
     atom's group ('SeO4')."""
-    raw = re.sub(r'<[^>]+>|&#?\w+;|[\s\x00-\x1f□◻]', '', (formula or '').translate(_SUBS))
+    # the dot of a hydrate is kept as '·' however it is written — the entity, or a period ('CaSO4.2H2O'): dropped or left
+    # a period, the water's count reads as the coefficient of the group before it ('SO4' + '.2')
+    t = re.sub(r'&(?:middot|sdot|centerdot|bull|#183|#xb7|#8901|#8226);', '·', (formula or '').translate(_SUBS), flags=re.I)
+    raw = re.sub(r'<[^>]+>|&#?\w+;|[\s\x00-\x1f□◻]', '', t)
+    def hydrate_dot(m):
+        # the digits and points that lead into 'H2O': with a '·' there already every point is a decimal one ('·14.5H2O');
+        # else the first point is the hydrate's ('SO4.2H2O', ').0.5H2O', 'SO4.2.5H2O') unless it is the decimal point of
+        # the coefficient before it ('(SO4)0.96.2H2O'; a lone '0.5H2O' is left as written)
+        parts = m.group(0).split('.')
+        if '·' in m.group(0) or len(parts) < 2 or (len(parts) == 2 and parts[0] == '0'):
+            return m.group(0)
+        k = 1 if len(parts) > 2 and (parts[0] == '0' or len(parts[1]) > 1) else 0
+        return '.'.join(parts[:k + 1]) + '·' + '.'.join(parts[k + 1:])
+    raw = re.sub(r'[\d.·–-]*\d(?=H2O)', hydrate_dot, raw)
     f = _VALENCE.sub('', raw)
     def dominant(m):
+        # a mixed SITE holds element symbols alone ('(Se0.8S0.2)', '(As,P)'): a parenthesis with oxygen in it is a group of
+        # its own written before further oxygens ('(CO3)O4', '(Si2O5)O3') and stays as written
+        if not re.fullmatch(r'(?:[A-Z][a-z]?(?:\d+(?:\.\d+)?)?,?)+', m.group(1)) or not re.search(r'[,.]', m.group(1)):
+            return m.group(0)                                    # '(FeTi)O4': both atoms, one each — no site shared
         atoms = [(float(n) if n else 1.0, el) for el, n in _SITE_ATOM.findall(m.group(1))]
-        return '(%sO%s)' % (max(atoms)[1], m.group(2)) if len(atoms) > 1 else m.group(0)
+        if len(atoms) < 2 or any(el in ('O', 'H') for _n, el in atoms):
+            return m.group(0)
+        return '(%sO%s)' % (max(atoms, key=lambda a: a[0])[1], m.group(2))   # equal shares: the atom written first
     return _MIXED.sub(dominant, f), raw
 
 
@@ -77,7 +96,7 @@ MINOR = 0.25                    # a group or an atom an empirical formula writes
 
 
 _OPEN, _CLOSE = '([{', ')]}'
-_COEFF = re.compile(r'(\d*\.\d+)')
+_COEFF = re.compile(r'(\d*\.\d+)(?!\d|H2O)')                # a number leading into 'H2O' counts the water, not the group before it
 
 
 def _minor(f, start, end):

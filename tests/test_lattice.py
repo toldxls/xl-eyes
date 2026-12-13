@@ -38,3 +38,20 @@ class SameLattice(unittest.TestCase):
 
     def test_centring_letter(self):
         self.assertEqual([L.centring_of(s) for s in ('C2/c', 'R-3m', 'P21/c', 'Fd-3m', 'I41/a', '')], ['C', 'R', 'P', 'F', 'I', 'P'])
+
+
+class NearEqualAxes(unittest.TestCase):
+    """Two reduced axes that are nearly equal exchange their order between two measurements of one
+    lattice, and their angles go with them: still one lattice."""
+    def test_a_second_measurement_in_another_setting(self):
+        c1 = (5, 7.012, 7.009, 95, 103, 91)
+        c2 = (5, 7.012 * 0.9995, 7.009 * 1.0003, 95, 103, 91)                    # b and c each moved by a few parts in 10⁴
+        other = L._cell_of(L._transform(L._metric(c2), [[1, 1, 0], [0, 1, 0], [0, 0, 1]]))   # and given with a' = a + b
+        self.assertNotEqual([round(v) for v in L.reduced(c1)[3:]], [round(v) for v in L.reduced(other)[3:]])   # the reduced angles change places
+        self.assertTrue(L.same_lattice(c1, other))
+        self.assertTrue(L.same_lattice(other, c1))
+        self.assertTrue(L.same_lattice(c1, c2))
+
+    def test_unlike_axes_with_exchanged_angles_are_another_lattice(self):
+        self.assertFalse(L.same_lattice((5, 6, 7, 95, 103, 91), (5, 6, 7, 95, 91, 103)))
+        self.assertFalse(L.same_lattice((5, 7.012, 7.009, 95, 103, 91), (5, 7.012, 7.009, 95, 103, 97)))   # near-equal axes, a different angle

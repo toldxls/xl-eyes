@@ -452,6 +452,11 @@ def _remedy():
     return ('install a newer release (its snapshot is fresher): %s\n'
             '           — or add a free Mindat API key and the tool refreshes itself' % a['text'])
 
+def stale_after_days():
+    """The age at which the data in use is called stale: the bundled snapshot is judged at SEED_STALE_DAYS (only a newer
+    release can freshen it), a key-backed local pull at STALE_DAYS. The one bar the console banner and the GUI share."""
+    return SEED_STALE_DAYS if _using_seed() else STALE_DAYS
+
 def cache_status(max_age_days=None):
     """(state, one_line) describing the offline Mindat caches.
 
@@ -477,7 +482,7 @@ def cache_status(max_age_days=None):
     age = max(ages) if ages else None
     seed = _using_seed()
     if max_age_days is None:
-        max_age_days = SEED_STALE_DAYS if seed else STALE_DAYS
+        max_age_days = stale_after_days()
     partial = '' if (have_g and have_s) else \
               ('  [%s cache missing]' % ('structural' if have_g else 'group'))
     if age is None:
@@ -492,9 +497,10 @@ def cache_status(max_age_days=None):
         return 'stale', line + ' — STALE; %s' % _remedy()
     return 'ok', line
 
-def print_cache_banner(max_age_days=STALE_DAYS, file=None):
+def print_cache_banner(max_age_days=None, file=None):
     """One-line cache header for the console tools. Never raises — a broken cache must not
-    take a review down, and the banner is exactly what tells the reviewer it IS broken."""
+    take a review down, and the banner is exactly what tells the reviewer it IS broken.
+    max_age_days=None leaves the bar to cache_status (stale_after_days), as the GUI does."""
     try:
         state, line = cache_status(max_age_days)
     except Exception as ex:

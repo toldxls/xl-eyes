@@ -6,7 +6,7 @@ paper could carry, which ones would the tool actually catch? This answers that b
 whose checks currently PASS, injecting one fault of a known size, and recording whether the check
 fires.
 
-    python3 tools/seed_faults.py "<pdf+cif folders, comma-separated>" [--out DIR] [--tag TAG]
+    python3 tools/seed_faults.py "<pdf+cif folders, comma-separated>" --out DIR [--tag TAG]      (--out, else $PXRD_CORPUS_OUT)
                                  [--papers LIST] [--limit N] [--only SUBSTR] [--jobs N]
 
 No paper is touched. The fault is injected into the values already read from it, in memory, so
@@ -19,13 +19,16 @@ separate number (tools/corpus_paper_extract.py). Four faults, each the kind a re
            that normalising to a fixed basis DILUTES this one: a 20 % error in a single oxide moves
            the coefficients by much less, so it is a weaker fault than it sounds
   d        one calculated d-spacing scaled — a mistyped line in the powder table
-  basis    the stated normalisation changed to a neighbouring one — 21 O written for 22 O
+  basis    the stated normalisation changed to a neighbouring one — 21 O written for 22 O. The number is
+           changed in the basis sentence too (the check reads the sentence), and the basis read back from it
 
 Each is seeded at a ladder of sizes, so the output is not one number but a detection curve: the
 size at which each check starts to fire. An outcome is
   CAUGHT  the finding would be written into the review (a flag),
   NOTED   it reaches the console as an unverified note only,
   MISSED  the check still passes.
+Only what the fault ADDS is scored: a powder table the check doubts as a whole on the paper as published is
+not seeded, and a line the check printed before the fault is not counted for it.
 """
 import os, re, sys, csv, copy, glob, argparse
 import multiprocessing as mp
@@ -33,7 +36,9 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pxrd_review import paper_extract as PE
+import corpus_paper_extract as CPE                              # the shared readings of --papers and of the output folder
 
 _CTX = mp.get_context('spawn')
 
@@ -101,23 +106,41 @@ def _seed_formula(fc, frac):
     return tuple(fc), '%s %g -> %g' % (el, was, counts[el])
 
 
-def _seed_basis(ex, kind):
+def _seed_basis(ex, kind, text):
     """Change the stated basis to a neighbouring one — the paper says 21 O and means 22.
-    -> (ex, what was changed)."""
-    ex = copy.deepcopy(ex)
+    -> (ex, what was changed, the text saying so).
+    The number is changed where the paper STATES it: in the basis sentence, and so in the text, and the
+    basis is then read back from that text by the reader itself. The check holds the stated basis
+    against the sentence (a sentence that also states the basis the coefficients follow from is the
+    reader's choice between two, never a slip), so a basis changed in the record alone leaves a
+    sentence that still prints the right number, and no check could call that a fault. A paper whose
+    sentence does not carry the number as a number of its own (a basis in words, a sentence the text
+    does not hold verbatim) is not seeded."""
     b = ex.get('basis')
     if not b or not isinstance(b, (tuple, list)) or len(b) != 2:
-        return None, None
+        return None, None, None
     what, n = b[0], b[1]
     try:
         n = float(n)
     except (TypeError, ValueError):
-        return None, None
+        return None, None, None
     new = {'+1': n + 1, '-1': n - 1, 'x2': n * 2}[kind]
     if new <= 0:
-        return None, None
-    ex['basis'] = (what, new)
-    return ex, '%s %g -> %g' % (what, n, new)
+        return None, None, None
+    sent = ex.get('basis_sentence') or ''
+    at = (text or '').find(sent) if sent else -1
+    if at < 0:
+        return None, None, None
+    for m in re.finditer(r'(?<![\w.])\d+(?:\.\d+)?(?![\d.]*\d)', sent):   # a number standing alone: never a subscript of the formula ('O12')
+        if float(m.group(0)) != n:
+            continue
+        text2 = text[:at + m.start()] + ('%g' % new) + text[at + m.end():]
+        b2, sent2 = PE.basis_statement(text2)
+        if b2 and len(b2) == 2 and b2[0] == what and abs(float(b2[1]) - new) < 1e-9:
+            ex = copy.deepcopy(ex)
+            ex['basis'], ex['basis_sentence'] = b2, sent2
+            return ex, '%s %g -> %g' % (what, n, new), text2
+    return None, None, None
 
 
 # ----------------------------------------------------------------------------- one paper
@@ -131,16 +154,28 @@ def _verdict_comp(comp):
     return 'caught' if comp.get('verified') else 'noted'
 
 
-def _verdict_powder(cc, hkl):
+_TABLE_WIDE = ('do not follow the cell', 'follows no cell')         # cell_check's doubts about the table as a whole
+
+
+def _table_doubted(cc):
+    """True when the powder check already doubts the whole table of the paper as published: no one
+    line of such a table can be told from the rest, so a fault seeded into it measures nothing."""
+    return any(w in ln for ln in (cc or {}).get('lines') or [] for w in _TABLE_WIDE)
+
+
+def _verdict_powder(cc, hkl, before=()):
     """Did the powder check name the line we broke? 'caught' when it is a red line, 'noted' when
-    it is only the sits-N%-off note or a doubt about the table as a whole."""
+    it is only the sits-N%-off note or a doubt about the table as a whole. `before`: the lines of
+    the check on the paper as published — a line that was there already is not the fault's."""
     if not cc or cc.get('status') != 'checked':
         return 'noted'
     if any(tuple(r[2]) == tuple(hkl) for r in (cc.get('bad') or [])):
         return 'caught'
     tag = '(%d %d %d)' % (hkl[0], hkl[1], hkl[2])
     for ln in cc.get('lines') or []:
-        if tag in ln or 'do not follow the cell' in ln or 'follows no cell' in ln:
+        if ln in before:
+            continue
+        if tag in ln or any(w in ln for w in _TABLE_WIDE):
             return 'noted'
     return 'missed'
 
@@ -204,11 +239,11 @@ def _run_one(job):
         if ex.get('basis'):
             seeded.add('basis')
             for kind in BASIS_FAULTS:
-                hurt, what = _seed_basis(ex, kind)
+                hurt, what, text2 = _seed_basis(ex, kind, text)
                 if hurt is None:
                     seeded.discard('basis'); break
                 try:
-                    c = PE.check_composition(hurt, text)
+                    c = PE.check_composition(hurt, text2)
                     v = 'caught' if (c and c.get('basis_flag')) else _verdict_comp(c)
                 except Exception as e:
                     v = 'error: %s' % e
@@ -217,14 +252,14 @@ def _run_one(job):
         pw0 = PE.cell_check(pdf, cif, text, table=ex['_table'])
     except Exception:
         pw0 = None
-    if pw0 and pw0.get('status') == 'checked' and not pw0.get('bad'):
+    if pw0 and pw0.get('status') == 'checked' and not pw0.get('bad') and not _table_doubted(pw0):
         seeded.add('d')
         for frac in D_SIZES:
             hurt, what, hkl = _seed_d(ex, frac)
             if hurt is None:
                 seeded.discard('d'); break
             try:
-                v = _verdict_powder(PE.cell_check(pdf, cif, text, table=hurt['_table']), hkl)
+                v = _verdict_powder(PE.cell_check(pdf, cif, text, table=hurt['_table']), hkl, set(pw0.get('lines') or []))
             except Exception as e:
                 v = 'error: %s' % e
             rows.append(('d', frac, v, what, has_apfu))
@@ -305,6 +340,7 @@ def _ladder(rows, kind, sizes, fmt):
 
 def main(pdf_dirs, out_dir, tag='', limit=None, only=None, subset=None, n_jobs=1):
     jobs = _jobs(pdf_dirs, only, subset, limit)
+    CPE.not_run(subset, jobs, limit)
     res = [r for r in _map_ordered(jobs, n_jobs) if r]
     rows = [(kind, size, verdict, what, apfu, r['base']) for r in res for kind, size, verdict, what, apfu in r['rows']]
     nseed = lambda k: sum(1 for r in res if k in (r.get('seeded') or []))
@@ -352,17 +388,18 @@ def main(pdf_dirs, out_dir, tag='', limit=None, only=None, subset=None, n_jobs=1
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('pdf_dirs', help='pdf + cif folders, comma-separated (searched recursively)')
-    ap.add_argument('--out', default='/Users/travis/Desktop/Minerals_task_group/review_out')
+    ap.add_argument('--out', help='where the report and the TSV go (default: $PXRD_CORPUS_OUT)')
     ap.add_argument('--tag', default='')
     ap.add_argument('--limit', type=int, help='stop after N papers')
     ap.add_argument('--only', help='only papers whose file name contains this')
     ap.add_argument('--papers', help='a file with one pdf basename per line (or a comma list)')
     ap.add_argument('--jobs', type=int, default=0, help='worker processes: 0 (default) = the cores, capped at 8')
     a = ap.parse_args()
+    a.out = CPE.out_dir_of(a.out, ap)
     from pxrd_review import paths
     cache = os.environ.get('PXRD_PAGE_CACHE') or os.path.join(paths.cache_dir(), 'pages')   # the corpus tool's page-text cache (paper_extract.set_page_cache)
     os.environ['PXRD_PAGE_CACHE'] = cache; PE.set_page_cache(cache)
     subset = None
     if a.papers:
-        subset = set(open(a.papers, encoding='utf-8').read().split()) if os.path.exists(a.papers) else set(x.strip() for x in a.papers.split(',') if x.strip())
+        subset = CPE.subset_of(a.papers)
     main(a.pdf_dirs.split(','), a.out, a.tag, a.limit, a.only, subset, max(1, a.jobs or min(8, os.cpu_count() or 1)))

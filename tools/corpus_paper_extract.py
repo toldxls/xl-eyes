@@ -4,8 +4,12 @@ basis and method vs its own formula) and against its .cif (bond-valence table). 
     python3 tools/corpus_paper_extract.py "<unused>" "<pdf folders, comma-separated>" [OUT_DIR] [TAG]
                                           [--baseline paper_checks_papers_<tag>.json] [--limit N] [--only SUBSTR] [--papers LIST]
 
---papers (a file of basenames, or a comma list) runs a subset: the papers a change could touch plus a sample,
-diffed against the baseline record — the owner's rule, a full run being half an hour.
+--papers (a file of basenames, one per LINE — a name may hold a space — or a comma list) runs a subset: the papers
+a change could touch plus a sample, diffed against the baseline record — the owner's rule, a full run being half an
+hour. A listed name that is not run is said on stderr. OUT_DIR may be left out when $PXRD_CORPUS_OUT names it.
+
+A paper on which the check itself raises stays in the record with every reader 'error' (and is counted on stdout,
+the ERRORS line): the diff shows it as a status change, and no rate rises because a paper dropped out.
 
 --jobs runs the papers in worker processes (default: every core; --jobs 1 is the serial path, in-process).
 The default is measured, not guessed: on an 11-core (5 performance + 6 efficiency) machine, 150 papers took
@@ -68,6 +72,15 @@ def paper_record(r, ex, cif, text, has=None):
             'has': has or {}}
 
 
+def error_record(msg, has=None):
+    """The record of a paper on which check_paper itself raised: every reader 'error'. The paper keeps
+    its place in the run — a diff against a baseline shows each reader it verified there as a status
+    change, and the rates count it in their denominators (`has` is the crude scan's word, which shares
+    no code with the readers) — where leaving it out read as 'no status changed' and a rate gone UP."""
+    return {'fields': {k: {'status': 'error', 'detail': msg[:120], 'value': None} for k in READERS},
+            'composition': 'error', 'doubts': [], 'error': msg[:200], 'has': has or {}}
+
+
 def gauntlet_lines(papers, base=None, limit=8):
     """The gauntlet: on S — the papers whose text prints an EPMA table, a bond-valence table, a
     coordinates table, a compatibility index and optics, by the crude scan — how many of them each
@@ -85,7 +98,7 @@ def gauntlet_lines(papers, base=None, limit=8):
         for n in S:
             s = stat(n, fld); c[s] = c.get(s, 0) + 1
         a = c.get('agrees', 0)
-        others = ', '.join('%s %d' % (k, c[k]) for k in ('disagrees', 'unverified', 'nooracle', 'none') if c.get(k))
+        others = ', '.join('%s %d' % (k, c[k]) for k in ('disagrees', 'unverified', 'nooracle', 'none', 'error') if c.get(k))
         names = [n for n in S if stat(n, fld) != 'agrees'][:limit]
         out.append('  %-12s %3d %3.0f %%  %-40s %s' % (fld, a, 100.0 * a / len(S), others[:40], ', '.join(x[:28] for x in names)))
     def all_agree(n, flds):
@@ -105,7 +118,7 @@ def gauntlet_lines(papers, base=None, limit=8):
         for n in T:
             s = stat(n, fld); c[s] = c.get(s, 0) + 1
         a = c.get('agrees', 0)
-        others = ', '.join('%s %d' % (k, c[k]) for k in ('disagrees', 'unverified', 'nooracle', 'none') if c.get(k))
+        others = ', '.join('%s %d' % (k, c[k]) for k in ('disagrees', 'unverified', 'nooracle', 'none', 'error') if c.get(k))
         out.append('  %-12s %3d of %4d %3.0f %%  %s' % (fld, a, len(T), 100.0 * a / len(T), others))
     if base is not None:
         bS = {n: base[n] for n in S if n in base}
@@ -137,6 +150,9 @@ def diff(base, papers, limit=8):
         lines.append('  %-14s %-11s -> %-11s %3d  %s%s' % ('composition', a, b, len(names), ', '.join(n[:28] for n in names[:limit]), ' …' if len(names) > limit else ''))
     if len(lines) == 1:
         lines.append('  no status changed')
+    gone = sorted(set(base) - set(papers))                                # a subset run leaves most of the baseline out; a whole run should leave none
+    if gone:
+        lines.append('  %d baseline papers are not in this run (not compared)%s' % (len(gone), ': ' + ', '.join(n[:28] for n in gone) if len(gone) <= limit else ''))
     return lines
 
 
@@ -171,10 +187,43 @@ def _jobs(pdf_dirs, only=None, subset=None, limit=None):
     return jobs
 
 
+def subset_of(arg):
+    """--papers -> the set of pdf basenames: a FILE holds one basename per line (a name may hold a
+    space, so the file is never split on blanks); a value on the command line is a comma list."""
+    if os.path.exists(arg):
+        with open(arg, encoding='utf-8') as f:
+            return set(ln.strip() for ln in f if ln.strip())
+    return set(x.strip() for x in arg.split(',') if x.strip())
+
+
+def not_run(subset, jobs, limit=None, err=None):
+    """The listed papers that are not among the jobs -> sorted names, each said on stderr: a name that
+    matches no pdf would otherwise drop out of the run, and out of every later diff, without a word."""
+    if subset is None or limit:
+        return []
+    missing = sorted(set(subset) - {j[2] for j in jobs})
+    if missing:
+        (err or sys.stderr).write('--papers: %d of %d listed names are NOT run (no such pdf under the folders, a supplement / tables file, or a second pdf of an entry already run):\n%s\n'
+                                  % (len(missing), len(subset), ''.join('  %s\n' % m for m in missing)))
+    return missing
+
+
+def out_dir_of(arg, ap=None):
+    """Where a corpus tool writes: the folder given, else $PXRD_CORPUS_OUT — never a built-in path
+    (the outputs quote the papers they were run on, so the folder is the caller's to name)."""
+    out = arg or os.environ.get('PXRD_CORPUS_OUT')
+    if not out:
+        msg = 'no output folder: pass it on the command line, or set $PXRD_CORPUS_OUT (the private review_out folder the reports are kept in)'
+        if ap is not None:
+            ap.error(msg)
+        raise SystemExit(msg)
+    return out
+
+
 def _run_one(job):
     """One paper's checks — what the serial loop body did, as a payload the parent folds in:
       {'base', 'record', 'readers': [(field, status)], 'stats': {key: n}, 'lines': [...], 'rows': [[...]]}
-      {'base', 'fail': <message>}   when check_paper itself raised
+      {'base', 'fail': <message>, 'record': error_record(...)}   when check_paper itself raised
     Only primitives cross the process boundary: check_paper's own return value stays here (it
     carries an epma.Reduction and the whole read of the paper), and nothing in this path writes
     to disk — extract() writes its data files only when it is given an out_dir, and it is not."""
@@ -182,7 +231,11 @@ def _run_one(job):
     try:
         r = PE.check_paper(pdf, cif, None)
     except Exception as e:
-        return {'base': base, 'fail': str(e)}
+        try:
+            has = PF.features(PF.raw_text(pdf))                          # the scan runs none of the readers: what the paper prints is still known
+        except Exception:
+            has = {}
+        return {'base': base, 'fail': str(e), 'record': error_record('%s: %s' % (type(e).__name__, e), has)}
     st = {}; readers = []; lines = []; rows = []
     def bump(k):
         st[k] = st.get(k, 0) + 1
@@ -299,9 +352,16 @@ def main(roots, pdf_dirs, out_dir, tag='', baseline=None, limit=None, only=None,
     stats = {'pdfs': 0, 'table': 0, 'formula': 0, 'comp_checked': 0, 'comp_ok': 0, 'comp_flag': 0, 'comp_unverified': 0, 'bv_checked': 0, 'bv_clean': 0, 'basis': 0, 'n': 0, 'D': 0, 'bvset': 0, 'pxrd': 0}
     lines = []; rows = []; papers = {}; failures = []
     readers = {}                                                          # field -> {status: count}: the per-reader verified rate, the standing metric
-    for pay in _map_ordered(_jobs(pdf_dirs, only, subset, limit), n_jobs):
+    jobs = _jobs(pdf_dirs, only, subset, limit)
+    not_run(subset, jobs, limit)
+    errors = []                                                           # the papers on which check_paper raised: in the record as 'error', and on stdout
+    for pay in _map_ordered(jobs, n_jobs):
         if 'fail' in pay:
-            lines.append('==== %-40s ERROR %s' % (pay['base'], pay['fail'])); rows.append([pay['base'], 'error', pay['fail'][:200], '']); continue
+            lines.append('==== %-40s ERROR %s' % (pay['base'], pay['fail'])); rows.append([pay['base'], 'error', pay['fail'][:200], ''])
+            papers[pay['base']] = pay.get('record') or error_record(pay['fail'])
+            for fld in READERS:
+                readers.setdefault(fld, {}); readers[fld]['error'] = readers[fld].get('error', 0) + 1
+            errors.append((pay['base'], pay['fail'])); continue
         for k, v in pay['stats'].items():
             stats[k] += v                                                 # += into the dict above: the report prints its repr, so the KEY ORDER is output — never insert one here
         for fld, status in pay['readers']:
@@ -310,6 +370,8 @@ def main(roots, pdf_dirs, out_dir, tag='', baseline=None, limit=None, only=None,
         failures.extend(pay.get('failures') or [])
         lines += pay['lines']; rows += pay['rows']
     lines.append(''); lines.append('STATS %s' % stats)
+    lines.append('ERRORS %d papers on which the check raised%s' % (len(errors), ' — each is in the record with every reader \'error\', counted as read and not verified below:' if errors else ''))
+    lines += ['  %-40s %s' % (b[:40], m[:160]) for b, m in errors]
     # the powder table against the cell, corpus-wide (what tools/corpus_cell_survey.py used to report):
     # the statuses, and the red list — a red line names a row of the paper, and the row decides whether
     # it is the paper's error or the reader's pairing, so it is read line by line
@@ -346,8 +408,8 @@ def main(roots, pdf_dirs, out_dir, tag='', baseline=None, limit=None, only=None,
     with open(os.path.join(out_dir, 'paper_checks_failures%s.jsonl' % tag), 'w', encoding='utf-8') as f:   # one line per reader that did not verify: tools/failure_classes.py groups them
         for rec in failures:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + '\n')
-    open(os.path.join(out_dir, 'paper_checks_report%s.txt' % tag), 'w', encoding='utf-8').write(
-        'Paper self-checks (pxrd-review 0.5.5+): the composition re-derived from the paper\'s own table, basis and method\n'
+    with open(os.path.join(out_dir, 'paper_checks_report%s.txt' % tag), 'w', encoding='utf-8') as f:
+        f.write('Paper self-checks (pxrd-review 0.5.5+): the composition re-derived from the paper\'s own table, basis and method\n'
         'against its own empirical formula; its bond-valence table (read from the pdf) against the .cif. Rerun:\n'
         '  python3 tools/corpus_paper_extract.py "<unused>" "<pdf+cif folders, comma-separated>" [OUT_DIR] [TAG] [--baseline JSON]\n\n' + '\n'.join(lines) + '\n')
     with open(os.path.join(out_dir, 'paper_checks_faults%s.tsv' % tag), 'w', encoding='utf-8', newline='') as f:
@@ -360,7 +422,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('roots', help='entries roots (unused; kept for the older call form)')
     ap.add_argument('pdf_dirs', help='pdf + cif folders, comma-separated (searched recursively)')
-    ap.add_argument('out_dir', nargs='?', default='/Users/travis/Desktop/Minerals_task_group/review_out')
+    ap.add_argument('out_dir', nargs='?', help='where the reports go (default: $PXRD_CORPUS_OUT)')
     ap.add_argument('tag', nargs='?', default='')
     ap.add_argument('--baseline', help='an earlier run\'s paper_checks_papers<tag>.json to diff against')
     ap.add_argument('--limit', type=int, help='stop after N papers (a smoke run)')
@@ -369,6 +431,7 @@ if __name__ == '__main__':
     ap.add_argument('--jobs', type=int, default=0, help='worker processes: 0 (default) = every core; 1 = serial, in-process')
     ap.add_argument('--no-cache', action='store_true', help='read every pdf with MuPDF instead of the page-text cache (the reference path)')
     a = ap.parse_args()
+    a.out_dir = out_dir_of(a.out_dir, ap)
     if a.no_cache:
         os.environ.pop('PXRD_PAGE_CACHE', None); PE.set_page_cache(None)
     else:
@@ -378,6 +441,6 @@ if __name__ == '__main__':
         sys.stderr.write('page-text cache: %s (%d files)\n' % (cache, len(os.listdir(cache)) if os.path.isdir(cache) else 0))
     subset = None
     if a.papers:
-        subset = set(open(a.papers, encoding='utf-8').read().split()) if os.path.exists(a.papers) else set(x.strip() for x in a.papers.split(',') if x.strip())
+        subset = subset_of(a.papers)
     jobs = a.jobs or (os.cpu_count() or 1)                             # every core: measured faster than a cap of 8 (docstring); each worker holds PyMuPDF and a paper's page model
     main(a.roots.split(','), a.pdf_dirs.split(','), a.out_dir, a.tag, a.baseline, a.limit, a.only, subset, max(1, jobs))

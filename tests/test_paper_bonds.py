@@ -461,3 +461,20 @@ class CellsTheCorpusPrints(unittest.TestCase):
     def test_the_dash_on_the_cations_own_token(self):
         cells = PB._cells(line(100, (35, 'Pd1–'), (61, 'Ge5'), (97, '2.57(2)')))
         self.assertEqual([(c[1], c[2], c[3]) for c in cells], [('Pd1', 'Ge5', 2.57)])
+
+
+class CountsOfTheNextColumn(unittest.TestCase):
+    """A count set between the label and the distance belongs to the cell it stands in: the cell in the
+    column to its left, which prints no count, is one bond."""
+
+    def test_the_count_past_the_next_cells_label_is_not_this_cells(self):
+        c = PB._cells(line(100, (40, 'Ca1–O2'), (100, '2.399(2)'), (200, 'Si1–O2'), (250, '×2'), (280, '1.624(2)')))
+        self.assertEqual([(x[1], x[2], x[3], x[5]) for x in c], [('Ca1', 'O2', 2.399, 1), ('Si1', 'O2', 1.624, 2)])
+        c = PB._cells(line(100, (40, 'Ca1'), (60, '–O2'), (100, '2.399(2)'), (200, '–O3'), (240, '×'), (250, '2'), (280, '1.624(2)')))
+        self.assertEqual([(x[2], x[5]) for x in c], [('O2', 1), ('O3', 2)])             # a continuation row of the next column
+        c = PB._cells(line(100, (40, 'Ca1–O2'), (100, '2.399(2)'), (200, 'Pd1–'), (230, 'O5'), (260, '×2'), (290, '2.57(2)')))
+        self.assertEqual([(x[2], x[5]) for x in c], [('O2', 1), ('O5', 2)])
+
+    def test_a_count_after_its_own_distance_is_still_read(self):
+        c = PB._cells(line(100, (40, 'Ca1–O2'), (100, '2.399(2)'), (150, '×2'), (200, 'Si1–O2'), (260, '1.624(2)'), (310, '×'), (320, '4')))
+        self.assertEqual([(x[2], x[3], x[5]) for x in c], [('O2', 2.399, 2), ('O2', 1.624, 4)])

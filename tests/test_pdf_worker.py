@@ -3,7 +3,7 @@ the page as it is rendered, at /Rotate 0, 90, 180 and 270.
 
     python3 -m unittest tests.test_pdf_worker -v
 """
-import os, shutil, tempfile, unittest
+import os, shutil, tempfile, threading, time, unittest
 
 import pymupdf
 
@@ -48,6 +48,46 @@ class RotatedPages(unittest.TestCase):
                 self.assertGreater(_ink(pix, box[:4]), 0.08, 'rotation %d: the word box misses its word' % doc[n].rotation)
                 (hit,) = [h['rect'] for h in hits['hits'] if h['page'] == n]
                 self.assertGreater(_ink(pix, hit), 0.08, 'rotation %d: the search hit misses its word' % doc[n].rotation)
+
+
+class PoolTeardown(unittest.TestCase):
+    """The worker processes behind the pool: a call that hangs is killed with its worker, closing kills the idle ones,
+    and a call that was running beside one that crashed still returns its own answer."""
+
+    def tearDown(self):
+        W.shutdown()
+
+    @staticmethod
+    def _workers():
+        return list((getattr(W._pool, '_processes', None) or {}).values())
+
+    def test_a_call_that_hangs_takes_its_worker_with_it(self):
+        self.assertEqual(W.run(pow, 2, 3, default='DEFAULT'), 8)
+        procs = self._workers()
+        self.assertTrue(procs)
+        self.assertEqual(W.run(time.sleep, 600, default='TIMEOUT', timeout=1), 'TIMEOUT')
+        procs += [p for p in self._workers() if p not in procs]
+        self.assertEqual([p.pid for p in procs if p.is_alive()], [])
+        self.assertEqual(W.run(pow, 2, 4, default='DEFAULT'), 16)         # and the next call runs in a fresh pool
+
+    def test_closing_kills_the_idle_workers(self):
+        ts = [threading.Thread(target=W.run, args=(time.sleep, 0.3)) for _ in range(2)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        procs = self._workers()
+        self.assertTrue(procs)
+        W.shutdown()
+        self.assertEqual([p.pid for p in procs if p.is_alive()], [])
+
+    def test_a_crash_in_one_worker_is_not_the_other_calls_failure(self):
+        ts = [threading.Thread(target=W.run, args=(time.sleep, 0.3)) for _ in range(2)]                 # both workers up, as in a session under way
+        [t.start() for t in ts]; [t.join() for t in ts]
+        got = {}
+        t = threading.Thread(target=lambda: got.update(a=W.run(time.sleep, 1.5, default='DEFAULT')))      # sleep returns None
+        t.start(); time.sleep(0.6)
+        self.assertEqual(W.run(os._exit, 1, default='CRASH'), 'CRASH')    # a worker dying under its call, as a native fault does
+        t.join()
+        self.assertIsNone(got['a'])                                      # the call beside it: its own result, not the default
+        self.assertEqual(W.run(pow, 2, 5, default='DEFAULT'), 32)
 
 
 if __name__ == '__main__':

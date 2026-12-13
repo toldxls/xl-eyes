@@ -263,20 +263,24 @@ def _solve_penta(d0, d1, d2, rhs):
     """x of a symmetric positive-definite pentadiagonal system (diagonal d0, first off-diagonal d1, second d2) by a
     banded LDLᵀ factorisation — linear in the number of points."""
     n = len(d0)
-    D = [0.0] * n; l1 = [0.0] * n; l2 = [0.0] * n            # l1[i] = L[i+1][i], l2[i] = L[i+2][i]
+    zero = d0[0] * 0 if n else 0.0                           # of the numbers given: floats, or the decimals of `baseline_als`
+    D = [zero] * n; l1 = [zero] * n; l2 = [zero] * n         # l1[i] = L[i+1][i], l2[i] = L[i+2][i]
     for i in range(n):
-        D[i] = d0[i] - (l1[i - 1] ** 2 * D[i - 1] if i >= 1 else 0.0) - (l2[i - 2] ** 2 * D[i - 2] if i >= 2 else 0.0)
+        D[i] = d0[i] - (l1[i - 1] ** 2 * D[i - 1] if i >= 1 else zero) - (l2[i - 2] ** 2 * D[i - 2] if i >= 2 else zero)
         if i + 1 < n:
-            l1[i] = (d1[i] - (l1[i - 1] * l2[i - 1] * D[i - 1] if i >= 1 else 0.0)) / D[i]
+            l1[i] = (d1[i] - (l1[i - 1] * l2[i - 1] * D[i - 1] if i >= 1 else zero)) / D[i]
         if i + 2 < n:
             l2[i] = d2[i] / D[i]
-    z = [0.0] * n
+    z = [zero] * n
     for i in range(n):
-        z[i] = rhs[i] - (l1[i - 1] * z[i - 1] if i >= 1 else 0.0) - (l2[i - 2] * z[i - 2] if i >= 2 else 0.0)
-    x = [0.0] * n
+        z[i] = rhs[i] - (l1[i - 1] * z[i - 1] if i >= 1 else zero) - (l2[i - 2] * z[i - 2] if i >= 2 else zero)
+    x = [zero] * n
     for i in range(n - 1, -1, -1):
-        x[i] = z[i] / D[i] - (l1[i] * x[i + 1] if i + 1 < n else 0.0) - (l2[i] * x[i + 2] if i + 2 < n else 0.0)
+        x[i] = z[i] / D[i] - (l1[i] * x[i + 1] if i + 1 < n else zero) - (l2[i] * x[i + 2] if i + 2 < n else zero)
     return x
+
+
+ALS_FLOAT = 1e9     # the stiffness (per point) up to which the asymmetric-least-squares system is solved in floats
 
 
 def baseline_als(y, lam=1e5, p=0.01, iterations=10):
@@ -287,13 +291,29 @@ def baseline_als(y, lam=1e5, p=0.01, iterations=10):
     n = len(y)
     if n < 5:
         return list(y)
+    if not lam <= ALS_FLOAT:
+        # W + λ DᵀD has a condition number near 1600 λ: past λ ~ 1e9 the float factorisation loses the digits the baseline
+        # is read to, and by 1e13 all of them (a baseline tens of counts off, then one of 1e13, with no error raised).
+        # The same factorisation in decimals carrying the digits the conditioning costs is exact to the last float digit
+        import decimal
+        if lam != lam or lam == float('inf'):
+            raise OverflowError('the stiffness is not a number')
+        with decimal.localcontext() as ctx:
+            ctx.prec = 30 + int(math.log10(lam))
+            return [float(v) for v in _als(y, lam, p, iterations, decimal.Decimal)]
+    return _als(y, lam, p, iterations, float)
+
+
+def _als(y, lam, p, iterations, num):
+    n = len(y)
+    y = [num(v) for v in y]; lam = num(lam); p = num(p); one = num(1)
     # DᵀD of the second-difference operator: its three distinct bands
-    dd0 = [6.0] * n; dd1 = [-4.0] * (n - 1); dd2 = [1.0] * (n - 2)
-    dd0[0] = dd0[-1] = 1.0; dd0[1] = dd0[-2] = 5.0; dd1[0] = dd1[-1] = -2.0
-    w = [1.0] * n; z = list(y)
+    dd0 = [num(6)] * n; dd1 = [num(-4)] * (n - 1); dd2 = [num(1)] * (n - 2)
+    dd0[0] = dd0[-1] = num(1); dd0[1] = dd0[-2] = num(5); dd1[0] = dd1[-1] = num(-2)
+    w = [one] * n; z = list(y)
     for _ in range(iterations):
         z = _solve_penta([w[i] + lam * dd0[i] for i in range(n)], [lam * v for v in dd1], [lam * v for v in dd2], [w[i] * y[i] for i in range(n)])
-        w2 = [p if y[i] > z[i] else 1.0 - p for i in range(n)]
+        w2 = [p if y[i] > z[i] else one - p for i in range(n)]
         if w2 == w:
             break
         w = w2
@@ -313,7 +333,7 @@ def baseline(x, y, kind='als', anchors=None, lam=1e7, p=0.01, width=150.0):
     if kind == 'als':
         try:
             return baseline_als(y, lam / dx ** 4 if dx > 0 else lam, p)
-        except (ZeroDivisionError, OverflowError):
+        except ArithmeticError:                                  # a division by zero or an overflow, in floats or in decimals
             raise ValueError('the baseline stiffness (%g) is beyond what the arithmetic holds for this spectrum: use a smaller one' % lam)
     if kind == 'snip':
         return baseline_snip(y, max(2, int(round(width / dx))) if dx > 0 else 40)
@@ -1039,14 +1059,15 @@ def distance_rulers(step=0.01):
 def compare_stated(comps, stated, tolerance=6.0):
     """The fitted bands against the positions a manuscript states -> {'matched': [(stated, fitted, difference)],
     'not_fitted': [stated positions with no fitted band within `tolerance`], 'not_stated': [fitted positions]}."""
-    fitted = sorted(c['pos'] for c in comps); used = set(); matched = []; lost = []
-    for s in sorted(set(stated)):
-        best = min((k for k in range(len(fitted)) if k not in used), key=lambda k: abs(fitted[k] - s), default=None)
-        if best is not None and abs(fitted[best] - s) <= tolerance:
-            used.add(best); matched.append((s, fitted[best], fitted[best] - s))
-        else:
-            lost.append(s)
-    return {'matched': matched, 'not_fitted': lost, 'not_stated': [p for k, p in enumerate(fitted) if k not in used]}
+    fitted = sorted(c['pos'] for c in comps); used = set(); took = {}
+    stated = sorted(set(stated))
+    # the closest pairs first: taken in the order of the stated positions, a band would take the fitted band that stands
+    # right beside the NEXT stated one, and that one would be reported as not fitted
+    for _d, s, k in sorted((abs(fitted[k] - s), s, k) for s in stated for k in range(len(fitted)) if abs(fitted[k] - s) <= tolerance):
+        if s not in took and k not in used:
+            took[s] = k; used.add(k)
+    matched = [(s, fitted[took[s]], fitted[took[s]] - s) for s in stated if s in took]
+    return {'matched': matched, 'not_fitted': [s for s in stated if s not in took], 'not_stated': [p for k, p in enumerate(fitted) if k not in used]}
 
 
 def inferred(comps, technique=None, formula=None, groups=None):
@@ -1118,7 +1139,10 @@ def prepare_series(every, series=0, lo=None, hi=None, kind=None, despike_on=Fals
     # cleaned and baselined WHOLE, then cut to the range: a baseline fitted to a cut-out has no ends to hold it
     x, raw = list(s.x), list(s.y)
     y = list(raw)
-    if kind == 'ir-transmittance':
+    if kind == 'ir-transmittance' and s.meta.get('format') == 'figure':
+        # the frame's bottom is not T = 0: a curve read off a figure has no transmittance to take the logarithm of
+        notes.append('a curve read off a figure is not converted to absorbance (the bottom of its frame is not zero transmittance): it is shown as it was traced')
+    elif kind == 'ir-transmittance':
         y = to_absorbance(y); notes.append('transmittance converted to absorbance')
     spikes = []
     if despike_on:
@@ -1313,7 +1337,7 @@ def export(prep, fits, out_dir, stem, opts=None, word=False, xlsx=False, ticks=N
                 cs.append([v, sig(ys[i], 6), sig(m[i], 6), sig(ys[i] - m[i], 4), sig(f.base[0] + f.base[1] * (v - f.x0), 4)] + [sig(col[i], 5) for col in per])
             cs.column_dimensions['A'].width = 18
         sp = wb.create_sheet('spectrum')
-        sp.append(['wavenumber (cm⁻¹)', 'as recorded', 'cleaned' + (' (absorbance)' if prep['kind'] == 'ir-transmittance' else ''), 'baseline', 'baseline taken off'])
+        sp.append(['wavenumber (cm⁻¹)', 'as recorded', 'cleaned' + (' (absorbance)' if prep['kind'] == 'ir-transmittance' and prep['series'].meta.get('format') != 'figure' else ''), 'baseline', 'baseline taken off'])
         for cell in sp[1]:
             cell.font = bold
         for i, v in enumerate(prep['x']):

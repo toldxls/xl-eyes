@@ -980,7 +980,26 @@ def build(pdf, text=None, bonds=None, rows=None):
     # assignment ('M1 = 0.37Mn + 0.27Mg + 0.35Fe', a site-population row, the sentence) names it.
     # Right 11 times in 17 against the corpus .cif files, so such a site is built — the composition
     # needs it — but kept out of the instability index, as `paper_bonds` keeps its inferred sites.
-    unnamed = [lab for lab, _x, _y, _z, tail in rows if not site_element(lab, tail)]
+    # A label headed by W or Y is an element only when the paper's formula has that element: 'W1', 'W2' are
+    # otherwise the refiner's water molecules — oxygen — and 'Y' a site letter like M or Z (`paper_bonds`
+    # settles them the same way). Read as tungsten, two waters became cations, the calcium beside them lost
+    # those bonds from its sum, and the printed bonds — matched by label alone — still verified the build.
+    # An occupancy column that names the element ('W0.95') keeps its say; with no formula read, a water
+    # label is tungsten only in a paper that speaks of tungsten at all, and a Y stays yttrium.
+    from pxrd_review import paper_bonds as _PB
+    site_letter = set()
+    tungsten = ('W' in counts) if counts else bool(re.search(r'[Tt]ungst|[Ww]olfram|WO[346]', text or ''))
+    def site_el(lab, tail):
+        el = site_element(lab, tail)
+        if el not in _PB.AMBIGUOUS or site_element('', tail) == el:
+            return el
+        if el == 'W' and _PB.WATER_LABEL.match(re.sub(r'[()\s]', '', lab)):
+            return el if tungsten else 'O'
+        if counts and el not in counts:
+            site_letter.add(lab)
+            return None
+        return el
+    unnamed = [lab for lab, _x, _y, _z, tail in rows if not site_el(lab, tail)]
     named = {}
     if unnamed:
         try:
@@ -989,7 +1008,7 @@ def build(pdf, text=None, bonds=None, rows=None):
         except Exception:
             named = {}
     sites = []; inferred = set(); occs = {}
-    placed = {site_element(lab, tail) for lab, _x, _y, _z, tail in rows if site_element(lab, tail)}
+    placed = {site_el(lab, tail) for lab, _x, _y, _z, tail in rows if site_el(lab, tail)}
     cations = sorted(((v, k) for k, v in counts.items() if k not in ('H', 'O', 'F', 'Cl', 'S', 'Se', 'Te', 'Br', 'I') and v > 0), reverse=True)
     fallback = next((k for _v, k in cations if k not in placed), None) or (cations[0][1] if cations else None)
     def by_letter(lab):
@@ -1004,12 +1023,12 @@ def build(pdf, text=None, bonds=None, rows=None):
                  'M': octa, 'Y': octa, 'Z': ('Al',) + octa}
         return next((e for e in pools.get(lab[:1], ()) if counts.get(e, 0) > 0), None)
     for lab, x, y, z, tail in rows:
-        el = site_element(lab, tail)
+        el = site_el(lab, tail)
         if not el and named:
             el = named.get(_pb_key(lab))
             if el:
                 inferred.add(lab)
-        if not el and re.match(r'^[AMTXYZQ]', lab) and lab[:1] not in EP.ATOMIC_WEIGHTS:
+        if not el and re.match(r'^[AMTXYZQ]', lab) and (lab[:1] not in EP.ATOMIC_WEIGHTS or lab in site_letter):
             el = by_letter(lab) or fallback                               # M1, A(1), T2: a cation site by convention — the letter's element in the formula, else its dominant cation not yet placed; for the composition only
             if el:
                 inferred.add(lab)

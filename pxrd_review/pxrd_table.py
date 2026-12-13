@@ -55,6 +55,17 @@ def _num(s):
     except (TypeError, ValueError):
         return None
 
+def _bare_is_two_theta(first):
+    """The first column of a header-less list, given with a wavelength: angles or d-spacings? A list runs one way — 2θ
+    rising, d falling — so its direction says which; a list in no order (sorted by intensity) or too short to have one is
+    taken as angles when a value passes 20 (beyond the d-spacings of an ordinary pattern)."""
+    up = sum(1 for a, b in zip(first, first[1:]) if b > a); down = sum(1 for a, b in zip(first, first[1:]) if b < a)
+    if up + down >= 3 and up > 2 * down:
+        return True
+    if up + down >= 3 and down > 2 * up:
+        return False
+    return max(first) > 20
+
 def load_lines(path, wavelength=None):
     """[Line] from a JADE list or any headed / bare list — or, for a .cif, the pattern computed from the
     structure (powder_calc; λ = `wavelength`, Cu Kα1 by default, lines of I ≥ 0.5 down to d = 1 Å), so a
@@ -64,7 +75,7 @@ def load_lines(path, wavelength=None):
         return [Line(x['d'], x['I'], tuple(x['hkl']), x['tth'], None) for x in PC.pattern(path, wavelength or 1.5406, 1.0) if x['I'] >= 0.5]
     with open(path, encoding='utf-8-sig', errors='replace') as f:
         rows = [ln.rstrip('\n') for ln in f]
-    header = None; cols = {}; out = []
+    header = None; cols = {}; out = []; bare = []
     for ln in rows:
         if not ln.strip():
             continue
@@ -107,9 +118,14 @@ def load_lines(path, wavelength=None):
             hkl = next((h for h in (_hkl_of(c) for c in cells) if h), None)
             if hkl is None and len(vals) >= 5 and all(float(v).is_integer() for v in vals[2:5]):
                 hkl = tuple(int(v) for v in vals[2:5])
-            a, I = vals[0], vals[1]
-            d = wavelength / (2 * math.sin(math.radians(a / 2))) if (wavelength and a > 20) else a
-            out.append(Line(d, I, hkl, a if d != a else None, cells))
+            bare.append(len(out)); out.append(Line(vals[0], vals[1], hkl, None, cells))
+    if bare and wavelength and _bare_is_two_theta([out[i].d for i in bare]):
+        # 2θ or d is one answer for the whole list: taken line by line (above 20 = an angle), the low-angle lines of a
+        # 2θ list stayed as d-spacings of 9, 12, 18 Å beside the converted rest
+        for i in bare:
+            a = out[i].d
+            if 0 < a < 180:
+                out[i] = out[i]._replace(d=wavelength / (2 * math.sin(math.radians(a / 2))), two_theta=a)
     if not out:
         raise ValueError('no peaks read from %s' % path)
     return out

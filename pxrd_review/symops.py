@@ -20,7 +20,7 @@ parenthesised setting note dropped, ':H'/':R' and a bare trailing H/R treated al
 import os, re, gzip, json, functools
 
 _SUB = str.maketrans('₀₁₂₃₄₅₆₇₈₉', '0123456789')
-_DASH = str.maketrans({'–': '-', '—': '-', '−': '-', '̄': '-', '̅': '-', '‾': '-'})
+_DASH = str.maketrans({'–': '-', '—': '-', '−': '-', '̄': '-', '̅': '-', '‾': '-', '¯': '-'})
 _CTRL = re.compile(r'(?<=[A-Za-z0-9])[\x00-\x08\x0b-\x1f](?=\d)')   # the overbar of P1̄ / R3̄ / Fm3̄m as the text layer delivers it: a control code before the digit
 
 
@@ -99,10 +99,18 @@ def available():
     return bool(_table()[0])
 
 
+# an overbar set AFTER its digit — the combining overline of a typed '3̄' (Unicode puts a combining mark after its
+# base), a spacing macron that trails the digit — is that digit's bar: no Hermann–Mauguin symbol has a barred digit
+# right after another digit, so a bar that follows a digit is never the next one's. Folded in place it read 'R3̄m'
+# as 'R3-M', which is no symbol, and the unbarred prefix R3 was matched in its stead
+_BAR_AFTER = re.compile(r'(\d)[\u0304\u0305\u00af\u203e]')
+
+
 def normalize(s):
     """'P 2₁/c' -> 'P21/C'; 'R-3m (hexagonal axes)' -> 'R-3M'; an overbar folded to '-'. A control
     code inside a symbol ('P\\x021', 'R\\x013') is the font's overbar glyph: the bar itself."""
     s = (s or '').strip().strip("'\"")
+    s = _BAR_AFTER.sub(r'-\1', s)
     s = _CTRL.sub('-', s)
     s = s.translate(_SUB).translate(_DASH)
     s = re.sub(r'\([^)]*\)', '', s)
@@ -113,6 +121,10 @@ def _variants(n):
     """The forms a symbol may be written in, most specific first."""
     out = [n]
     m = re.match(r'^(R[^:]*?)[:]?([HR])$', n)          # 'R-3mH', 'R-3m:H' -> 'R-3M'
+    if m and m.group(2) == 'R':
+        # rhombohedral axes are another operator list than the bare symbol's (hexagonal axes): 'R-3cR'
+        # and 'R-3c:R' are the ':R' key or nothing — never the bare key, whose 36 operators are not this cell's
+        return [x for x in (n, m.group(1) + ':R') if x]
     if m:
         out += [m.group(1), m.group(1) + ':' + m.group(2)]
     if ':' in n:
@@ -288,6 +300,7 @@ def _flat(seg):
     """The segment normalised as `normalize` does — spaces out, upper case, subscripts and dashes
     folded, parenthesised notes dropped — with, for each character kept, the index it came from."""
     flat = []; back = []; depth = 0
+    seg = _BAR_AFTER.sub(lambda m: '-' + m.group(1), seg)   # '3̄' -> '-3': two characters for two, so every index still points at its place
     seg = seg.translate(_LOOKALIKE)                    # a Cyrillic С in 'Сmcm', a macron '¯' for the overbar: the text layer's look-alikes
     for i, ch in enumerate(seg):
         if ch == '(':
@@ -339,18 +352,45 @@ def _r3(x):
     return round(x % 1.0, 3) % 1.0
 
 
-def setting_variants(symbol):
+def unique_axis(cell, tol=0.05):
+    """'a', 'b' or 'c' — the unique axis a monoclinic cell's own angles establish: the one angle
+    that is off 90° (α: a, β: b, γ: c), the others at 90° or not given (an entry prints the one
+    angle). None when no angle or more than one is off 90° — a pseudo-orthorhombic cell, a cell
+    whose angles were lost — and the axis is then not established. Angles as numbers or strings
+    under 'α' / 'β' / 'γ' (or 'alpha' / 'beta' / 'gamma')."""
+    off = []
+    for ax, keys in (('a', ('α', 'alpha')), ('b', ('β', 'beta')), ('c', ('γ', 'gamma'))):
+        v = next((cell[k] for k in keys if cell.get(k) not in (None, '')), None) if cell else None
+        if v is None:
+            continue
+        try:
+            v = float(re.sub(r'\(.*$', '', str(v)))
+        except ValueError:
+            return None
+        if abs(v - 90) > tol:
+            off.append(ax)
+    return off[0] if len(off) == 1 else None
+
+
+def setting_variants(symbol, unique=None):
     """The operator lists of `lookup(symbol)` that are the SETTING the symbol names — the table
     keys every setting of a group under one symbol (a .cif labelled P21/c whose operators are
     P21/n's; 'C2/c' holding the A- and I-centred settings too), which is right for reading a
     paper's symbol but wrong for a reflection condition: a condition intersected over every
     setting forbade nothing in P21/c and only h00/0k0/00l in C2/c (audit 2026-09-16). A variant
     is kept when its pure translations are the lattice letter's, and, for a short monoclinic
-    symbol (unique axis b, the standard), when a two-fold axis lies along b with the screw
-    component written ('21': ½), and a mirror perpendicular to b carries the glide translation
-    written ('c': (0, ½), 'n': (½, ½), 'm': none) — origin-free properties of the operators.
-    Every variant when none passes (a symbol shape this does not read), so the check is never
-    worse than the every-setting rule."""
+    symbol, when a two-fold axis lies along the unique axis with the screw component written
+    ('21': ½), and a mirror perpendicular to it carries the glide translation written ('c':
+    ½ along c, 'n': ½ along both in-plane axes, 'm': none) — origin-free properties of the operators.
+    A SHORT monoclinic symbol does not always say which axis is unique: 'P21/n' is P 1 21/n 1
+    with β oblique and P 1 1 21/n with γ, and their conditions differ (h0l against hk0). `unique`
+    ('a', 'b' or 'c' — `unique_axis(cell)`) names the axis; without it the variants of BOTH
+    settings in use (unique axis b, unique axis c) are kept wherever the symbol can be written
+    for both — 'P21/n', 'P21/a', 'P21/m', 'P21', 'I2/a' … — so a line is called absent only when
+    it is absent whichever was meant. A glide letter settles it: 'c' cannot lie across c
+    ('P21/c', 'C2/c': b), 'b' cannot lie across b ('P21/b': c, else a). Every variant when
+    none passes (a symbol shape this does not read, a unique axis the symbol cannot have), so
+    the check is never worse than the every-setting rule."""
     variants = lookup(symbol)
     if len(variants) <= 1:
         return variants
@@ -365,19 +405,21 @@ def setting_variants(symbol):
         if pure != want_t:
             continue
         m = _MONO.match(n)
-        if m and (m.group(2) or m.group(3)) and not _mono_setting_ok(ops, m.group(2), m.group(3)):
+        if m and (m.group(2) or m.group(3)) and not _mono_setting_ok(ops, m.group(2), m.group(3), unique):
             continue
         out.append(ops)
     return out or variants
 
 
-def _mono_setting_ok(ops, axis, glide):
+def _mono_setting_ok(ops, axis, glide, unique=None):
     """Whether a monoclinic operator list is the setting a short symbol names: a two-fold along
     the unique axis with the screw component written ('21': ½), a mirror perpendicular to it
     with the glide translation written — ½ along the axis the letter names ('a', 'b', 'c'), both
-    in-plane axes for 'n', none for 'm'. The unique axis is b unless the glide letter is 'b'
-    (then c, else a: 'P21/b' is P 1 1 21/b); each is an origin-free property of the operators."""
-    for u in ((1, 2, 0) if glide == 'B' else (1,)):
+    in-plane axes for 'n', none for 'm'. The unique axis is the one given ('a', 'b', 'c'); else
+    b or c, the two settings in use, as far as the glide letter allows (a glide along the unique
+    axis is none): b alone for 'c', c — else a — for 'b' ('P21/b' is P 1 1 21/b), either for
+    'a', 'n', 'm' and a bare axis. Each test is an origin-free property of the operators."""
+    for u in (('abc'.index(unique),) if unique in ('a', 'b', 'c') else (2, 0) if glide == 'B' else (1,) if glide == 'C' else (1, 2)):
         rot2 = [[(1 if i == j else 0) * (1 if i == u else -1) for j in range(3)] for i in range(3)]
         rotm = [[(1 if i == j else 0) * (-1 if i == u else 1) for j in range(3)] for i in range(3)]
         twofold = [t for rot, t in ops if [list(r) for r in rot] == rot2]
@@ -401,12 +443,14 @@ def _mono_setting_ok(ops, axis, glide):
     return False
 
 
-def absences(symbol, hkls):
+def absences(symbol, hkls, unique=None):
     """[hkl, …] of the given indices that the space group forbids — under every variant of the
     SETTING the symbol names (`setting_variants`: a nonstandard setting the writer meant, written
     as its own symbol, is not a mis-index), so an index is reported only when no operator list of
-    that setting allows it. [] when the symbol is unknown, or the indices are all allowed."""
-    variants = setting_variants(symbol)
+    that setting allows it. `unique`: the unique axis of a monoclinic cell, which a short symbol
+    such as 'P21/n' does not state — without it an index is reported only when the symbol's b-unique
+    and c-unique settings both forbid it. [] when the symbol is unknown, or the indices are all allowed."""
+    variants = setting_variants(symbol, unique)
     if not variants:
         return []
     out = []

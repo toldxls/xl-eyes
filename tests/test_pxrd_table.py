@@ -96,6 +96,40 @@ class Matching(unittest.TestCase):
         import openpyxl
         self.assertEqual(openpyxl.load_workbook(x).sheetnames, ['matched', 'obs', 'calc'])
 
+    def _bare(self, name, rows):
+        p = os.path.join(self.tmp, name)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write('\n'.join('%s %s' % r for r in rows) + '\n')
+        return p
+
+    def test_a_bare_list_is_angles_or_spacings_as_a_whole(self):
+        import math
+        lam = 1.5406; d_of = lambda tt: lam / (2 * math.sin(math.radians(tt / 2)))
+        # a 2θ list: its low-angle lines are angles too (taken line by line they stayed 8.86, 12.30, 17.76 Å)
+        tts = [8.86, 12.30, 17.76, 25.10, 31.5]
+        got = P.load_lines(self._bare('tt.txt', zip(tts, (100, 45, 30, 60, 20))), lam)
+        for ln, tt in zip(got, tts):
+            self.assertAlmostEqual(ln.d, d_of(tt), places=6); self.assertEqual(ln.two_theta, tt)
+        self.assertAlmostEqual(got[0].d, 9.973, places=3)
+        # a d list of a large cell beside it (the same wavelength is given for both files): falling, so spacings — its 24 Å line too
+        ds = [24.61, 12.30, 8.86, 6.15, 3.545, 2.838]
+        got = P.load_lines(self._bare('d.txt', zip(ds, (100, 45, 30, 60, 20, 10))), lam)
+        self.assertEqual([ln.d for ln in got], ds); self.assertTrue(all(ln.two_theta is None for ln in got))
+        # rising but all below 20°: a short-wavelength pattern is angles all the same
+        got = P.load_lines(self._bare('s.txt', zip([2.31, 3.27, 4.62, 6.54, 9.8], (100, 45, 30, 60, 20))), 0.4)
+        self.assertAlmostEqual(got[0].d, 0.4 / (2 * math.sin(math.radians(2.31 / 2))), places=6)
+        # in no order (strongest first): a value past 20 makes it angles, none does not
+        got = P.load_lines(self._bare('u.txt', zip([25.10, 8.86, 31.5, 12.30], (100, 80, 60, 40))), lam)
+        self.assertAlmostEqual(got[1].d, d_of(8.86), places=6)
+        got = P.load_lines(self._bare('v.txt', zip([3.34, 4.26, 1.82, 2.46], (100, 22, 14, 8))), lam)
+        self.assertEqual([ln.d for ln in got], [3.34, 4.26, 1.82, 2.46])
+        # and with no wavelength nothing is converted
+        self.assertEqual([ln.d for ln in P.load_lines(self._bare('n.txt', zip(tts, (100, 45, 30, 60, 20))))], tts)
+        # the table: the low-angle lines find their calculated ones
+        calc = self._bare('c.txt', [('%.3f' % d_of(t), i) for t, i in zip(tts, (100, 40, 35, 55, 25))])
+        obs, calc_, rows, t = P.prepare(os.path.join(self.tmp, 'tt.txt'), calc, wavelength=lam)
+        self.assertEqual(len(rows), 5); self.assertTrue(all(r.dobs is not None and r.dcalc is not None for r in rows))
+
 
 if __name__ == '__main__':
     unittest.main()

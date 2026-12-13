@@ -401,6 +401,9 @@ def _constituent_ok(tok):
     of the token, memoised: the table readers ask it of every word of every candidate line — half
     a million times over forty papers, a dozen regex passes each — and a paper's vocabulary is a
     few hundred distinct tokens."""
+    m_ru = re.fullmatch(r'(Сумма|Итого)[:.]?', tok, re.I)
+    if m_ru:
+        return m_ru.group(1).capitalize(), 'total'                    # a Russian table's Total row, asked BEFORE the lookalike letters are translated: 'Сумма' would become 'Cyммa', a word of neither alphabet
     t = tok.translate(_CYR)
     t = re.sub(r'^[*∗⁎†‡§]+(?=[A-Z(])', '', t)                         # '*Mn2O3', '***H2Ocalc': the footnote mark before the name
     t = re.sub(r'(?<=[O\d])þ$', '+', t)                               # 'H2Oþ': the font that prints '+' as 'þ' (its 'Mn2þ' is Mn2+)
@@ -433,7 +436,7 @@ def _constituent_ok(tok):
         return None, None
     c = m.group(1)
     m2 = re.fullmatch(r'([A-Z][a-z]?)2O', c)
-    if m2 and m2.group(1) not in ('Na', 'K', 'Li', 'Rb', 'Cs', 'Tl', 'Ag', 'Cu', 'H', 'N'):
+    if m2 and m2.group(1) not in ('Na', 'K', 'Li', 'Rb', 'Cs', 'Tl', 'Ag', 'Cu', 'Hg', 'H', 'N'):   # Hg2O: mercury(I) oxide, as a mercury(I) mineral's table prints it (there is no Hg2O3)
         usual = EP._USUAL_OXIDE.get(m2.group(1), '')        # the O count was a lost subscript: Fe2O -> Fe2O3, P2O -> P2O5
         c = usual if usual.startswith(m2.group(1) + '2O') else m2.group(1) + '2O3'
     m3 = re.fullmatch(r'(Na|K|Li|Rb|Cs|Tl|Ag)O', c)
@@ -447,8 +450,11 @@ def _constituent_ok(tok):
         return None, None
     return c, 'constituent'
 
-def _numbers(tokens):
-    """Fold 'a – b' triples into ranges; return [(kind, value)] with kind num | range | text."""
+def _numbers(tokens, ix=False):
+    """Fold 'a – b' triples into ranges; return [(kind, value)] with kind num | range | text.
+    ix=True: [(kind, value, index of the token it was read from)] — the entries do not pair with the
+    tokens ('38.23(58)' gives two, the value and its s.d.; a range set as three words gives one, filed
+    under its last word), so a caller that needs the word behind an entry asks for it."""
     out = []; i = 0
     while i < len(tokens):
         t = _dash(tokens[i])
@@ -456,32 +462,34 @@ def _numbers(tokens):
             t = t[:-1]                                          # '7.84%': the unit glued to the value
         m = _RANGE1.match(t)
         if m:
-            out.append(('range', (float(m.group(1)), float(m.group(2))))); i += 1; continue
+            out.append(('range', (float(m.group(1)), float(m.group(2))), i)); i += 1; continue
         if _NUM.match(t) and i + 2 < len(tokens) and _dash(tokens[i + 1]) == '-' and _NUM.match(_dash(tokens[i + 2])):
-            out.append(('range', (float(t), float(_dash(tokens[i + 2]))))); i += 3; continue
+            out.append(('range', (float(t), float(_dash(tokens[i + 2]))), i + 2)); i += 3; continue
         m = re.fullmatch(r'(\d+\.\d+)\[(\d+\.?\d*)\s*[–-]\s*(\d+\.?\d*)\]', t)
         if m:                                               # '3.70[2.4–4.4]': the mean with its range in one token
-            out.append(('num', float(m.group(1)))); out.append(('range', (float(m.group(2)), float(m.group(3))))); i += 1; continue
+            out.append(('num', float(m.group(1)), i)); out.append(('range', (float(m.group(2)), float(m.group(3))), i)); i += 1; continue
         if _NUM.match(t):
-            out.append(('num', float(t))); i += 1; continue
+            out.append(('num', float(t), i)); i += 1; continue
         if re.fullmatch(r'\(\d+\.\d+\)', t):
-            out.append(('num', float(t[1:-1]))); i += 1; continue      # '(13.16)': a derived value (total S as SO3) — still the cell's value
+            out.append(('num', float(t[1:-1]), i)); i += 1; continue      # '(13.16)': a derived value (total S as SO3) — still the cell's value
         m = _NUM_ESD.match(t)
         if m:                                               # '38.23(58)': the value, then its s.d. in the last digits
             v, e = m.group(1), m.group(2)
             sd = float(e) if '.' in e else (int(e) * 10 ** (-(len(v) - v.index('.') - 1)) if '.' in v else float(e))   # '29(3)': an esd on an integer
-            out.append(('num', float(v))); out.append(('esd', round(sd, 4))); i += 1; continue
+            out.append(('num', float(v), i)); out.append(('esd', round(sd, 4), i)); i += 1; continue
         if _NA.match(t):
-            out.append(('na', None)); i += 1; continue
-        out.append(('text', tokens[i])); i += 1
-    return out
+            out.append(('na', None, i)); i += 1; continue
+        out.append(('text', tokens[i], i)); i += 1
+    return out if ix else [(kk, v) for kk, v, _ in out]
 
 _STOP = {'with', 'the', 'and', 'of', 'in', 'is', 'are', 'to', 'a', 'an', 'for', 'by', 'on', 'from', 'that', 'this', 'as', 'at', 'was', 'were', 'which', 'it'}
 
-def _row_at(ws, x_col):
+def _row_at(ws, x_col, with_x=False):
     """One table row in a line of words: the first constituent token (at x_col when known) that
     numbers follow. Two-column pages merge body text into the line, so the cells stop at the last
-    number or at a short name within 130 pt of it. -> (constituent, kind, values, x0) or None."""
+    number or at a short name within 130 pt of it. -> (constituent, kind, values, x0) or None;
+    with_x: a fifth item, the x (centre of its word) of each entry of values — where a cell stands
+    is known here, once, and a caller that files the values by column takes it from here."""
     merged = []; k = 0                                   # 'S' 'b' printed as two words -> 'Sb'
     while k < len(ws):
         w = ws[k]
@@ -512,10 +520,11 @@ def _row_at(ws, x_col):
             elif re.fullmatch(r'[=≡¼”"]\s*(?:F|Cl|S|Br|I)\d?(?:,(?:F|Cl|S|Br|I)\d?)*', toks[k + 1]):
                 k_oe = k + 2
         if k_oe is not None:
-            vals_oe = _numbers([r[4] for r in ws[k_oe:]])
-            if any(kk == 'num' for kk, _ in vals_oe) and (x_col is None or abs(w[0] - x_col) <= 30):
-                return 'O=' + re.sub(r'^[−–-]?O\s*[=≡¼”"]?\s*', '', ' '.join(toks[k:k_oe])).replace(' ', '').lstrip('=≡¼”"'), 'total', \
-                    [(kk, v) for kk, v in vals_oe if kk in ('num', 'range', 'na')][:12], w[0]
+            vals_oe = _numbers([r[4] for r in ws[k_oe:]], ix=True)
+            if any(kk == 'num' for kk, _, _ in vals_oe) and (x_col is None or abs(w[0] - x_col) <= 30):
+                vals_oe = [t_ for t_ in vals_oe if t_[0] in ('num', 'range', 'na')][:12]
+                return ('O=' + re.sub(r'^[−–-]?O\s*[=≡¼”"]?\s*', '', ' '.join(toks[k:k_oe])).replace(' ', '').lstrip('=≡¼”"'), 'total',
+                        [(kk, v) for kk, v, _ in vals_oe], w[0]) + (([(ws[k_oe + q][0] + ws[k_oe + q][2]) / 2 for _, _, q in vals_oe],) if with_x else ())
         c, kind = _constituent_ok(toks[k])
         if c is None and toks[k].endswith(',') and k + 1 < len(toks) and (_numlike(toks[k + 1]) or re.fullmatch(r'\(?(?:calc|calcd|calculated|meas|diff)\.?\)?', toks[k + 1], re.I)):
             c, kind = _constituent_ok(toks[k][:-1])                   # 'H2O, calc. (12.49)': the comma after the name (a list of names in prose has no number next)
@@ -527,25 +536,26 @@ def _row_at(ws, x_col):
             continue
         if x_col is not None and abs(w[0] - x_col) > 30:
             continue
-        vals = _numbers([r[4] for r in rest])
-        if not any(kk in ('num', 'range') for kk, _ in vals):
+        vals = _numbers([r[4] for r in rest], ix=True)            # each entry with the word it was read from: a value with its s.d. is two entries
+        if not any(kk in ('num', 'range') for kk, _, _ in vals):  # of one word and a spaced range one entry of three, so entries and words do not pair
             continue
         # cells end at the last number plus a short name (the standard): body text from the other
         # page column — a comma, a stop word, more than three words — is not a cell
-        last_num_x = max(r[2] for r, (kk, _) in zip(rest, vals) if kk in ('num', 'range', 'na'))
-        keep = []; words = 0
-        for r, (kk, v) in zip(rest, vals):
+        last_num_x = max(rest[q][2] for kk, _, q in vals if kk in ('num', 'range', 'na'))
+        keep = []; keep_x = []; words = 0
+        for kk, v, q in vals:
+            r = rest[q]
             if kk in ('num', 'range', 'na'):
-                keep.append((kk, v)); words = 0; continue
+                keep.append((kk, v)); keep_x.append((r[0] + r[2]) / 2); words = 0; continue
             if kk != 'text':
-                keep.append((kk, v)); continue
+                keep.append((kk, v)); keep_x.append((r[0] + r[2]) / 2); continue
             if not keep and re.fullmatch(r'[a-d*†‡§¹²³]{1,2}', v):
                 continue                                    # a footnote mark printed as its own word: 'TiO2 a 15.36'
             if not keep and kind == 'constituent' and re.fullmatch(r'\(?(?:calc|calcd|calculated|meas|measured|diff|by\s?diff)\.?\)?[*∗a-d]?', v, re.I):
                 continue                                    # the qualifier as a word of its own: 'H2O calc. 1.78', 'BeO (calc.) 7.11' — never 'tot' (a total-iron row)
             if r[0] > last_num_x + 130 or words >= 3 or v.lower() in _STOP or v.endswith((',', '.', ';', ':')):
                 break
-            keep.append((kk, v)); words += 1
+            keep.append((kk, v)); keep_x.append((r[0] + r[2]) / 2); words += 1
         # a second table block on the same line (side-by-side tables) starts at the next constituent
         cut = len(keep)
         for idx, (kk, v) in enumerate(keep[1:], 1):
@@ -563,11 +573,13 @@ def _row_at(ws, x_col):
                     continue                                    # 'Na 1.72 Na2O 3.61 2.93 4.26': the apfu beside the oxide row — the oxide carries the wt%
             except Exception:
                 pass
-        return c, kind, keep[:cut], w[0]
+        return (c, kind, keep[:cut], w[0]) + ((keep_x[:cut],) if with_x else ())
     return None
 
 _MEANROW = re.compile(r'^(mean|average|aver\.?|avg\.?|среднее)[:.]?$', re.I)
-_STATROW = re.compile(r'^(range|s\.?d\.?|σ|min\.?|max\.?|esd|standard|stdev|st\.?dev|n|apfu|wt\.?%)', re.I)
+# a statistics row of a transposed table, by its label: the word whole — 'Natrolite', 'NT-1', 'Minium' and 'Maxwellite' are analyses
+# (a mineral, a sample), and 'n' is the count only alone or as 'n = 12'
+_STATROW = re.compile(r'^(?:(?:ranges?|s\.?d\.?|σ|min(?:imum)?\.?|max(?:imum)?\.?|esd|standard|stdev|st\.?dev|apfu|wt\.?%)(?![A-Za-zÀ-ÿ])|n(?:[.:]?$|\s*=))', re.I)
 
 def _numlike(t):
     """'12.3', '29(3)', '(13.16)', '−0.5': a value cell."""
@@ -575,6 +587,12 @@ def _numlike(t):
         t = t[:-1]
     t = _dash(t)
     return bool(_NUM.match(t) or _NUM_ESD.match(t) or re.fullmatch(r'\(\d+\.\d+\)', t) or re.fullmatch(r'\d+\.\d+\[[^\]]{3,}\]', t))
+
+def _cell_value(t):
+    """The number a value cell prints — '12.3', '29(3)' (29.0), '(13.16)', '–0.02' with whichever dash the
+    journal sets — or None for a cell that prints none."""
+    m = re.match(r'-?\d+\.?\d*', _dash(t).lstrip('('))
+    return float(m.group(0)) if m else None
 
 def _num_x(w):
     t = _dash(w[4])
@@ -649,7 +667,10 @@ def _transposed(lines, pno, name=''):
 
 def _drop_totals(rows):
     """A constituent listed twice with another oxide of the same element between or after
-    (FeO total, then FeO + Fe2O3 from Mössbauer or charge balance): the first is the total."""
+    (FeO total, then FeO + Fe2O3 from Mössbauer or charge balance): the first is the total — or,
+    wherever it is printed, the one row that carries the cations of all the others together (a
+    total-iron row set BELOW the split). Three different oxides of one element, none of them the
+    sum of the other two (MnO, Mn2O3 and MnO2 of a mixed-valence oxide), are three constituents."""
     els = {}
     for r in rows:
         if _parses(r['constituent']):
@@ -657,8 +678,15 @@ def _drop_totals(rows):
     out = list(rows)
     for el, cs in els.items():
         if len(cs) >= 3 and len(set(cs)) >= 2:
-            first = next(r for r in out if r['constituent'] == cs[0])
-            later = [r for r in out if r is not first and _parses(r['constituent']) and EP.parse_constituent(r['constituent']).element == el]
+            same = [r for r in out if _parses(r['constituent']) and EP.parse_constituent(r['constituent']).element == el]
+            ks = [EP.parse_constituent(r['constituent']) for r in same]
+            mol = [(r.get('mean') or 0.0) / k.mw * (k.n_cat or 1) for r, k in zip(same, ks)]
+            slack = sum(0.006 / k.mw * (k.n_cat or 1) for k in ks)        # each row is printed to 0.01 wt%
+            summed = [r for r, m in zip(same, mol) if m > 0 and abs(sum(mol) - 2 * m) <= 0.02 * m + slack]
+            if len(summed) != 1 and len(set(cs)) == len(cs):
+                continue                                           # nothing listed twice and no row the sum of the others: every row is a constituent
+            first = summed[0] if len(summed) == 1 else same[0]
+            later = [r for r in same if r is not first]
             x0 = (first.get('xs') or [None])[0]
             if x0 is None or any(any(abs(x - x0) <= 30 for x in (r.get('xs') or [])) for r in later):
                 out.remove(first)                                  # the split has a value in the total's own column: the total goes
@@ -735,11 +763,20 @@ def _drop_recalculated(e):
     excess = sum(vals) - tot
     if excess <= 0.3:
         return e
+    # the rows of a halogen- or sulfide-bearing table add to MORE than its Total by the oxygen equivalent the Total is net of — the
+    # deduction the table prints on its own line (e['o_eq']), else 0.42 × F + 0.23 × Cl as `rows_add_up` nets it. Where that is all
+    # of the excess the rows add up and nothing is left out: a row that merely equals the deduction is not a recalculated one. Past
+    # a printed deduction, what is left of the excess is asked of the rows as well
+    oeq = e.get('o_eq') or 0.0
+    hal = sum(f_ * (r.get('mean') or 0.0) for r in rows for c_, f_ in (('F', 0.4211), ('Cl', 0.2257)) if r.get('constituent') == c_)
+    if any(abs(excess - d_) <= 0.3 for d_ in (oeq, hal) if d_ > 0.05):
+        return e
+    excesses = [excess] + ([excess - oeq] if oeq > 0.05 and excess - oeq > 0.3 else [])
     by_el = {}
     for k, r in enumerate(rows):
         if _parses(r.get('constituent') or ''):
             by_el.setdefault(EP.parse_constituent(r['constituent']).element, []).append(k)
-    cands = [k for ks in by_el.values() if len(ks) >= 2 for k in ks if abs(excess - vals[k]) <= 0.15]
+    cands = sorted({k for ks in by_el.values() if len(ks) >= 2 for k in ks if any(abs(x_ - vals[k]) <= 0.15 for x_ in excesses)})
     if len(cands) != 1:
         return e
     k = cands[0]; r = rows[k]
@@ -825,6 +862,51 @@ def _caption(lines, i):
             return ' '.join(toks)
     return ''
 
+def _caption_words(lines, i, wraps=True, x_col=None):
+    """{line index: the positions of its words that are CAPTION} for the caption above the block that starts at line i: on the
+    'Table N' line everything from that word on, and on each line the caption wraps onto, its run of words and whatever else
+    stands under the caption's width. A wrapped line is told from a column header by the way it is set: a caption is prose —
+    the next line down at the caption's own pitch, starting at its left edge and running on a word space at a time, four words
+    or more (six where the line then breaks: a stretched space, the facing page column's words) — and a header is cells: a
+    word in the table's label column (x_col) left of the caption ('Constituent' under a centred caption), groups of a few
+    words a column apart, or a line set off below the caption. The caption's 'mean', 'wt%', 'holotype' or mineral name is a
+    word of a sentence: whatever column stands under it, it heads none.
+    A centred caption's second line is not recognised (it starts elsewhere) and is read as before.
+    wraps=False (a manuscript's table, whose caption is one paragraph): the 'Table N' line alone."""
+    for k0 in range(i - 1, max(-1, i - 9), -1):
+        ws = lines[k0]['w']
+        q0 = next((q for q, w in enumerate(ws[:-1]) if re.match(r'^(Table|TABLE|Tab\.|Таблица)$', w[4]) and re.match(r'^\d+[.:]?$', ws[q + 1][4])), None)
+        if q0 is not None:
+            break
+    else:
+        return {}
+    out = {k0: set(range(q0, len(ws)))}
+    gaps = sorted(b[0] - a[2] for a, b in zip(ws[q0:], ws[q0 + 1:]))
+    if not wraps or len(gaps) < 2:
+        return out
+    g1 = gaps[len(gaps) // 2]; word_gap = min(9.0, max(1.8 * g1, g1 + 2.0))      # a word space of this caption, with room for a justified line
+    hs = sorted(w[3] - w[1] for w in ws[q0:]); pitch = 1.7 * hs[len(hs) // 2]     # a caption's lines are single-spaced: measured 0.9–1.45 word heights apart
+    q = q0
+    while q + 1 < len(ws) and ws[q + 1][0] - ws[q][2] <= word_gap:
+        q += 1
+    x_lo, x_hi = ws[q0][0], ws[q][2]                                             # the caption's first line, from 'Table' to where its words stop
+    y_prev = lines[k0]['y']
+    for k in range(k0 + 1, i):
+        ws_k = lines[k]['w']
+        inside = [q for q, w in enumerate(ws_k) if w[0] >= x_lo - 15 and w[2] <= x_hi + 40]
+        if not inside:
+            continue                                                             # a line of the facing page column between two of the caption's
+        q1 = inside[0]; run = 1
+        while q1 + run < len(ws_k) and ws_k[q1 + run][0] - ws_k[q1 + run - 1][2] <= word_gap:
+            run += 1
+        mine = sorted(set(inside) | set(range(q1, q1 + run)))                    # a second line longer than the first runs on past its end
+        groups = 1 + sum(1 for a, b in zip(mine, mine[1:]) if ws_k[b][0] - ws_k[a][2] > word_gap)
+        label = x_col is not None and any(abs(w[0] - x_col) <= 15 for w in ws_k[:q1])
+        if abs(ws_k[q1][0] - x_lo) > 12 or run < (4 if groups == 1 else 6) or groups > 3 or label or lines[k]['y'] - y_prev > pitch:
+            break                                                                # the header begins: nothing below it is caption
+        out[k] = set(mine); y_prev = lines[k]['y']; x_hi = max(x_hi, ws_k[q1 + run - 1][2])
+    return out
+
 def _caption_score(cap, name=''):
     """A human finds the analytical table by its caption: +6 for 'chemical composition / EPMA /
     analytical results', −8 for coordinates, bonds, powder data, crystal data; +3 when it names the
@@ -897,7 +979,24 @@ def rows_add_up(rows, total, slack=0.6, o_eq=None):
     return read, abs(read - total) <= slack or abs(net - total) <= slack or (bool(o_eq) and abs(read - o_eq - total) <= slack)
 
 
-_SOURCE_KEY = re.compile(r'(?:^|(?<!\d)\.\s*|[;:)]\s*)(\d{1,2})\s*(?:=|:|[–-])?\s*[^;]{0,140}?(?:\(?[A-Z][\w-]+(?: et al\.?| and [A-Z]\w+| & [A-Z]\w+)?,? \(?(?:1[89]|20)\d\d[a-c]?\)?|this (?:work|study|paper)|present (?:work|study))')
+_SOURCE_KEY = re.compile(r'(?:^|(?<!\d)\.\s*|[;:)]\s*)(\d{1,2})\s*(=|:|[–-])?\s*[^;]{0,140}?(?:\(?[A-Z][\w-]+(?: et al\.?| and [A-Z]\w+| & [A-Z]\w+)?,? \(?(?:1[89]|20)\d\d[a-c]?\)?|this (?:work|study|paper)|present (?:work|study))')
+
+def _source_keys(tail, ints):
+    """{column number: its legend entry} from the text under a numbered-column table. A legend entry is the number and then its
+    source — after a sign ('2 = pale pink rossmanite … (Selway et al. 1998)') or directly ('4 Boiocchi et al. (2004)', '1 this
+    study'). The body text below a table cites numbers and authors too: a number a reference word introduces ('Fig. 2', 'Table 3',
+    'No. 4') is that figure's, and a bare number before a lower-case word ('3 crystals were tried …') is a count."""
+    keys = {}; pos = 0
+    while True:
+        m = _SOURCE_KEY.search(tail, pos)
+        if not m:
+            return keys
+        ref = re.search(r'\b(?:figs?|figures?|tables?|tab|eqs?|refs?|nos?)\.?\s*$', tail[max(0, m.start(1) - 12):m.start(1)], re.I)
+        if ref or not (m.group(2) or re.match(r'\s*(?:[A-Z(]|this\b|present\b)', tail[m.end(1):])):
+            pos = m.end(1); continue                                 # not a legend entry: what follows the number is read afresh
+        k = int(m.group(1)); pos = m.end()
+        if k in ints and k not in keys:
+            keys[k] = m.group(0)
 
 def _int_cells(ws_row, x_col, int_xs, col_gap):
     """{column index: value} for a row under integer-headed columns: each value / n.d. cell (right of the label column) read into
@@ -912,7 +1011,7 @@ def _int_cells(ws_row, x_col, int_xs, col_gap):
         cx = (w[0] + w[2]) / 2
         q = min(range(len(int_xs)), key=lambda q_: abs(int_xs[q_] - cx))
         if abs(int_xs[q] - cx) < 0.9 * col_gap and q not in cells:          # the integer may sit at the column's edge, the values left-aligned under it
-            cells[q] = None if _NA.match(t_) else float(re.match(r'-?\d+\.?\d*', t_.replace('−', '-').lstrip('(')).group(0))
+            cells[q] = None if _NA.match(t_) else _cell_value(t_)
     return cells
 
 def epma_table(pdf, name=''):
@@ -929,13 +1028,14 @@ def epma_table(pdf, name=''):
         i = 0
         while i < len(lines):
             block = []; j = i; x_col = None; gap = 0; last_row = i; merged_above = False; merged_x = {}; apfu_line = None   # merged_x: id(block row) -> x of the mean set above its label
+            val_x = {}                                               # id(block row) -> the x of each of its values, as _row_at read them (one per entry)
             while j < len(lines):
                 ws = lines[j]['w']; toks = [w[4] for w in ws]
                 if not toks:
                     break
-                row = _row_at(ws, x_col)
+                row = _row_at(ws, x_col, True)
                 if row:
-                    c, kind, vals, x0 = row
+                    c, kind, vals, x0, vxs = row
                     if x_col is None:
                         x_col = x0
                     ws_row = list(ws); x_above = None
@@ -944,7 +1044,9 @@ def epma_table(pdf, name=''):
                         first_x = next((w[0] for w in ws if _NUM.match(w[4].replace('−', '-')) or _NUM_ESD.match(w[4])), None)
                         if 1 <= len(ptoks) <= 2 and all(_NUM.match(t_.replace('−', '-')) for t_ in ptoks) and 0 < lines[j]['y'] - lines[j - 1]['y'] <= 8 \
                                 and first_x is not None and prev[0][0] < first_x - 15 and prev[0][0] > x0 + 20 and not _row_at(prev, x_col):
-                            vals = [(kk, v) for kk, v in _numbers(ptoks)] + vals; ws_row = list(prev) + ws_row; merged_above = True   # the mean above the label; the range and the other columns beside it
+                            up_ = _numbers(ptoks, ix=True)
+                            vals = [(kk, v) for kk, v, _ in up_] + vals; ws_row = list(prev) + ws_row; merged_above = True   # the mean above the label; the range and the other columns beside it
+                            vxs = [(prev[q][0] + prev[q][2]) / 2 for _, _, q in up_] + vxs
                             x_above = (prev[0][0] + prev[0][2]) / 2
                     if j + 1 < len(lines) and kind == 'constituent':
                         nxt = lines[j + 1]['w']; ntoks = [w[4] for w in nxt]
@@ -952,10 +1054,11 @@ def epma_table(pdf, name=''):
                         fx = next((w[0] for w in ws if _numlike(w[4])), None)
                         under_row = ntoks[0].startswith('(') or bool(_RANGE1.match(ntoks[0].replace('−', '-'))) or (fx is not None and nxt[0][0] >= fx - 10)
                         if n_numlike >= 3 and n_numlike >= 0.8 * len(ntoks) and under_row and _row_at(nxt, x_col) is None and not any(_constituent_ok(t_)[0] for t_ in ntoks):
-                            more = _numbers([t_.strip('()') for t_ in ntoks])           # a two-line cell: the mean above, '(range)' and the other columns below
-                            vals = vals + [(kk, v) for kk, v in more if kk in ('num', 'range', 'na')]
+                            more = [t_ for t_ in _numbers([t_.strip('()') for t_ in ntoks], ix=True) if t_[0] in ('num', 'range', 'na')]   # a two-line cell: the mean above, '(range)' and the other columns below
+                            vals = vals + [(kk, v) for kk, v, _ in more]; vxs = vxs + [(nxt[q][0] + nxt[q][2]) / 2 for _, _, q in more]
                             ws_row = ws_row + list(nxt); j += 1
                     block.append((c, kind, vals, ws_row)); j += 1; gap = 0; last_row = j
+                    val_x[id(block[-1])] = vxs
                     if x_above is not None:
                         merged_x[id(block[-1])] = x_above                      # keyed by the row itself: the block is filtered below ('Ba 201'), so a position would shift
                 elif block and gap < 3:
@@ -981,10 +1084,12 @@ def epma_table(pdf, name=''):
                 # the column-header words: not a caption's ('Tab. 2 … (in wt. % and apfu)', '… and the mean composition used for
                 # SC-XRD' name no column) and not a line of one word (a 'wt%' units line stands over nothing)
                 _capl = lambda ln_: bool(ln_['w']) and bool(re.match(r'^(Table|TABLE|Tab\.|Таблица)$', ln_['w'][0][4]))
+                cap_w = _caption_words(lines, i, wraps=not pdf.lower().endswith('.docx'), x_col=x_col)   # the caption's words, on its first line and the lines it wraps onto
+                _nocap = lambda k_: [w for q_, w in enumerate(lines[k_]['w']) if q_ not in cap_w.get(k_, ())]
                 head_nc = []
                 for k in (i - 1, i - 2):
-                    if k >= 0 and not _capl(lines[k]) and len(lines[k]['w']) >= 2:
-                        head_nc = list(lines[k]['w']) + head_nc
+                    if k >= 0 and not _capl(lines[k]) and len(_nocap(k)) >= 2:
+                        head_nc = _nocap(k) + head_nc
                 # the integer row (1 2 3 … n, the analyses as columns): in the header, else up to two lines further up when the lines
                 # between are header-shaped ('No. 1 2 … 9' over 'Locality …' over 'Mineral Pln (holotype) …')
                 int_ws = head_nc; int_k = i - 2
@@ -996,8 +1101,8 @@ def epma_table(pdf, name=''):
                                 and all(len(lines[k2]['w']) <= 16 and not _capl(lines[k2]) for k2 in range(k + 1, i)):
                             int_ws = lines[k]['w']; int_k = k
                             for k2 in range(k, i - 2):                                   # the header runs from the integer row down to the table
-                                if len(lines[k2]['w']) >= 2:
-                                    head_nc = list(lines[k2]['w']) + head_nc
+                                if len(_nocap(k2)) >= 2:
+                                    head_nc = _nocap(k2) + head_nc
                             break
                 head_cells = []
                 above = [i - 3, i - 2, i - 1]
@@ -1017,7 +1122,7 @@ def epma_table(pdf, name=''):
                     if lines[k]['y'] < 60:
                         continue                                                 # the running head of the page, not a column header
                     cut = next((q for q, w in enumerate(ws_k) if re.match(r'^(Table|TABLE|Tab\.|Таблица)$', w[4]) and q + 1 < len(ws_k) and re.match(r'^\d+\.?$', ws_k[q + 1][4])), None)
-                    head_cells += [(w[4], (w[0] + w[2]) / 2) for w in (ws_k[:cut] if cut is not None else ws_k)]
+                    head_cells += [(w[4], (w[0] + w[2]) / 2) for q, w in enumerate(ws_k[:cut] if cut is not None else ws_k) if q not in cap_w.get(k, ())]
                 # which of several candidate blocks is THE analytical table: the header reads like one
                 # (wt%, Mean, Range, S.D., Standard) and the means add to about 100
                 first_nums = [next((v for k, v in vals if k == 'num'), None) for c, kind, vals, _ in block if kind == 'constituent']
@@ -1101,11 +1206,7 @@ def epma_table(pdf, name=''):
                     # the integers keyed to SOURCES under the table ('2 = pale pink rossmanite … (Selway et al. 1998)', '4 Boiocchi et al.
                     # (2004)'): a comparison with the literature, not spot analyses — the paper's own column alone is its analysis
                     tail_ = ' '.join(' '.join(w[4] for w in ln_['w']) for ln_ in lines[j:j + 26])
-                    keys_ = {}
-                    for m_ in _SOURCE_KEY.finditer(tail_):
-                        k_ = int(m_.group(1))
-                        if k_ in ints and k_ not in keys_:
-                            keys_[k_] = m_.group(0)
+                    keys_ = _source_keys(tail_, ints)
                     if len(keys_) >= 2:
                         own_ = next((k_ for k_, v_ in keys_.items() if re.search(r'this (?:work|study|paper)|present (?:work|study)|holotype', v_, re.I)), None)
                         if own_ is None and 1 in ints and 1 not in keys_ or own_ is None and 1 in ints and re.search(r'this (?:work|study)', keys_.get(1, ''), re.I):
@@ -1118,8 +1219,9 @@ def epma_table(pdf, name=''):
                         # a header line naming the own column over its integer ('Pln (holotype) | Pln (cotype) | … | FAp', 'this study'):
                         # that column alone is the paper's analysis
                         own_x = None
-                        for ln_ in lines[max(0, min(int_k, i - 2)):i]:                   # the header lines only, never the prose above
-                            for w1_, w2_ in zip(ln_['w'], ln_['w'][1:] + [None]):
+                        for k_h in range(max(0, min(int_k, i - 2)), i):                  # the header lines only, never the prose above — nor the caption's words
+                            ws_h = _nocap(k_h)
+                            for w1_, w2_ in zip(ws_h, ws_h[1:] + [None]):
                                 t1 = w1_[4].strip('()').lower(); t2 = (w2_[4].strip('()').lower() if w2_ else '')
                                 if t1 == 'holotype' or (t1 in ('this', 'present') and t2 in ('study', 'work', 'paper')):
                                     own_x = (w1_[0] + (w2_[2] if w2_ and t1 != 'holotype' else w1_[2])) / 2; break
@@ -1203,7 +1305,7 @@ def epma_table(pdf, name=''):
                 # the facing column's (a reflectance table beside the analysis)
                 above_tot = []
                 for b_ in block:                                                  # the analysis's rows: above its first Total (a block may run on into the next table)
-                    if b_[1] == 'total' and b_[0].lower().startswith(('total', 'sum')):
+                    if b_[1] == 'total' and (b_[0].lower().startswith(('total', 'sum')) or b_[0] in ('Сумма', 'Итого')):
                         break
                     if b_[1] == 'constituent':
                         above_tot.append(b_)
@@ -1216,7 +1318,7 @@ def epma_table(pdf, name=''):
                 col1_x = col_gap = None
                 xs_rows = []
                 for c_, k_, v_, wr_ in block:                                     # the analysis's rows: those above the first Total (a block may run on into the next table)
-                    if k_ == 'total' and c_.lower().startswith(('total', 'sum')):
+                    if k_ == 'total' and (c_.lower().startswith(('total', 'sum')) or c_ in ('Сумма', 'Итого')):
                         break
                     if k_ == 'constituent':
                         xs_rows.append([(w[0] + w[2]) / 2 for w in wr_ if (_numlike(w[4]) or re.match(r'^[−–-]?\d', w[4]) or _NA.match(w[4])) and w[0] > x_col])
@@ -1271,9 +1373,9 @@ def epma_table(pdf, name=''):
                     if kind == 'constituent':
                         cells_ = []
                         for w in ws_row:
-                            mm = re.match(r'-?\d+\.?\d*', w[4].replace('−', '-').lstrip('(')) if _numlike(w[4]) else None
-                            if mm:
-                                cells_.append(((w[0] + w[2]) / 2, float(mm.group(0))))
+                            v_c = _cell_value(w[4]) if _numlike(w[4]) else None
+                            if v_c is not None:
+                                cells_.append(((w[0] + w[2]) / 2, v_c))
                         col_cells.append(('N2H8O' if c == '(NH4)2O' else c.rstrip('+-'), cells_))
                     nums_all = [v if k == 'num' else 0.0 for k, v in vals if k in ('num', 'na')]   # positional: 'n.d.' = 0 in its column, the columns stay aligned
                     nums = [v for k, v in vals if k == 'num']                   # the measured numbers: the mean, the points' average, the s.d.
@@ -1290,7 +1392,7 @@ def epma_table(pdf, name=''):
                             if mean_x is not None:
                                 cand = [(abs((w[0] + w[2]) / 2 - mean_x), w[4]) for w in ws_row if _numlike(w[4])]
                                 if cand and min(cand)[0] < 22:
-                                    v_oe = abs(float(re.match(r'-?\d+\.?\d*', min(cand)[1].replace('−', '-').replace('–', '-').lstrip('(')).group(0)))
+                                    v_oe = abs(_cell_value(min(cand)[1]))
                             if v_oe < 20:
                                 o_eq = (o_eq or 0.0) + v_oe
                             continue
@@ -1302,7 +1404,9 @@ def epma_table(pdf, name=''):
                             total = nums[0]; past_total = True
                             if src_cols and int_xs:
                                 cells_t = _int_cells(ws_row, x_col, int_xs, col_gap_i)
-                                if keep_cols[0] in cells_t and cells_t[keep_cols[0]] >= 40:
+                                if keep_cols[0] in cells_t and cells_t[keep_cols[0]] is None:
+                                    total = None                                    # a dash under the own column: its Total is not printed, and another column's is not it
+                                elif keep_cols[0] in cells_t and cells_t[keep_cols[0]] >= 40:
                                     total = cells_t[keep_cols[0]]                   # the own column's Total
                             elif point_cols and keep_cols and len(keep_cols) >= 2:
                                 if int_xs:
@@ -1315,9 +1419,11 @@ def epma_table(pdf, name=''):
                             if mean_x is not None:                      # the Total under the Mean column, as each constituent's mean is
                                 cand = [(abs((w[0] + w[2]) / 2 - mean_x), w[4]) for w in ws_row if _numlike(w[4])]
                                 if cand and min(cand)[0] < 22:
-                                    total = float(re.match(r'-?\d+\.?\d*', min(cand)[1].replace('−', '-').lstrip('(')).group(0))
+                                    total = _cell_value(min(cand)[1])
                                 elif cand and min(cand)[0] > 60 and mean_hits >= max(2, n_const // 2):
                                     total_other = total; total = None                      # every number of the Total under another column (a Normalised one): the Mean column prints none
+                            elif total is None:
+                                pass                                              # the own column prints no Total
                             elif total < 40 and any(40 <= v <= 120 for v in nums):
                                 total = next(v for v in nums if 40 <= v <= 120)   # 'Total 1.3 99.5': an s.d. or a range first, the total after it
                             elif own_x_med is not None and stagger_x is None and total >= 40:
@@ -1352,7 +1458,7 @@ def epma_table(pdf, name=''):
                             if _NA.match(min(cand)[1]):
                                 continue                                         # '–' under the Mean column: not detected — the row has no mean (kept in col_cells), and
                                                                                  # another column's number is not it (a comparison table's literature analyses)
-                            mean = float(re.match(r'-?\d+\.?\d*', min(cand)[1].replace('−', '-').lstrip('(')).group(0))
+                            mean = _cell_value(min(cand)[1])
                             nd_first = False                                     # a value under the Mean column is the row's, whatever the first column prints ('–' in a literature column)
                         elif cand and mean_hits >= max(2, n_const // 2):
                             continue                                             # every number of the row is under another column: no mean (kept in col_cells)
@@ -1374,12 +1480,13 @@ def epma_table(pdf, name=''):
                     # on the row's order: the number after the range, else the second number); else the esd in brackets after
                     # the mean; else the number after the range — but not when the header names an Ideal / Calc / Prob /
                     # Standard column and no S.D., whose number would be taken for it (an 'SiO2 32.48 ± 32.25' on the corpus)
-                    esd = next((v for k, v in vals if k == 'esd'), None)
+                    n_cells = next((q_ for q_, (k, _) in enumerate(vals) if k == 'text'), len(vals))
+                    esd = next((v for k, v in vals[:n_cells] if k == 'esd'), None)   # among the row's values: one past a word is the facing page column's ('… 0.04 V (Å3) 1052.2(2)')
                     after = [v for k, v in vals[[k for k, _ in vals].index('range') + 1:] if k == 'num'] if rng is not None else []
                     if sd_x is not None:
                         cand_sd = [(abs((w[0] + w[2]) / 2 - sd_x), w[4]) for w in ws_row if _numlike(w[4])]
                         if cand_sd and min(cand_sd)[0] < 22:
-                            sd = float(re.match(r'-?\d+\.?\d*', min(cand_sd)[1].replace('−', '-').lstrip('(')).group(0))
+                            sd = _cell_value(min(cand_sd)[1])
                         elif after:
                             sd = after[0]
                         elif len(nums) >= 2:
@@ -1388,7 +1495,9 @@ def epma_table(pdf, name=''):
                         sd = esd
                     elif after and not other_named:
                         sd = after[0]
-                    xs = [(w[0] + w[2]) / 2 for w in ws_row if _numlike(w[4]) or _NA.match(w[4])]
+                    # one x per entry of `all`, from the same cells: a number of the facing page column left of the label, or the three
+                    # words of a spaced range, is no cell of the row, and the columns of `all` are found by these
+                    xs = [x_ for (k, v), x_ in zip(vals, val_x.get(id(b_row)) or []) if k in ('num', 'na')]
                     if c == 'HS':                                               # hydrosulfide, wt% of HS: the sulfur (the H is informational)
                         k_hs = 32.06 / 33.068; c = 'S'; mean = round(mean * k_hs, 3); nums_all = [round(v * k_hs, 3) for v in nums_all]
                         rng = (round(rng[0] * k_hs, 3), round(rng[1] * k_hs, 3)) if rng else None
@@ -1409,7 +1518,8 @@ def epma_table(pdf, name=''):
                         if in_span and re.match(r'^(Table|TABLE|Tab\.|Таблица)$', in_span[0][4]) and len(in_span) > 1 and re.match(r'^\d+\.?$', in_span[1][4]):
                             break                                                # the caption: the header ends here
                         if len(in_span) <= 8:
-                            head_span += [(w[4], (w[0] + w[2]) / 2) for w in in_span]
+                            wrap_ = {id(lines[k]['w'][q_]) for q_ in cap_w.get(k, ())} if cap_w and k != min(cap_w) else ()   # a line the caption wraps onto heads nothing
+                            head_span += [(w[4], (w[0] + w[2]) / 2) for w in in_span if id(w) not in wrap_]
                 if second_block:
                     apfu = {}                                                    # what followed the Total was another analysis (its wt%), not atoms per formula unit
                 cand = {'rows': _drop_totals(rows), 'total': total, 'total_other': total_other, 'o_eq': o_eq, 'header': ' '.join(head)[:200], 'page': pno + 1, 'n': n_const, 'score': score, 'caption': cap[:160], 'head_cells': head_cells, 'rows_all': rows + rows_nd, 'label_x': x_col, 'apfu': apfu, 'col_cells': col_cells, 'head_span': head_span, 'n_points': n_points}
@@ -1458,8 +1568,8 @@ _BASIS = [
     (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) (\d+(?:\.\d+)?) (?:O|oxygen|oxygens)(?![a-z])(?: atoms)?(?: per formula unit| apfu| pfu)?', 'O'),   # 'O' whole: '4319 observed reflections' is no basis
     (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) (\d+(?:\.\d+)?) (?:anions?|\(O ?\+ ?(?:F|OH|Cl)[^)]*\)|O ?\+ ?(?:F|OH|Cl)|total anions?)', 'O'),
     (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) (\d+(?:\.\d+)?) (?:total )?cations', 'cations'),
-    (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) (\d+(?:\.\d+)?) ((?:[A-Z][a-z]? ?\+ ?)*[A-Z][a-z]?)(?: atoms| apfu| pfu| atom)?\b', 'element'),
-    (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) ((?:[A-Z][a-z]? ?\+ ?)*[A-Z][a-z]?) ?= ?(\d+(?:\.\d+)?)', 'element2'),
+    (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) (\d+(?:\.\d+)?) ((?-i:(?:[A-Z][a-z]? ?\+ ?)*[A-Z][a-z]?))(?: atoms| apfu| pfu| atom)?\b', 'element'),   # the symbols in their own case: under re.I 'normalized to 100 wt%' and 'based on 4 or 5 analyses' named the elements 'wt' and 'or'
+    (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) ((?-i:(?:[A-Z][a-z]? ?\+ ?)*[A-Z][a-z]?)) ?= ?(\d+(?:\.\d+)?)', 'element2'),
     (r'(?:basis of|based on|normali[sz]ed (?:to|on(?: the basis of)?)) \(?(?:O ?\+ ?(?:F|OH|Cl|S)(?: ?\+ ?(?:F|OH|Cl|S))*|anions?|total anions?)\)? ?= ?(\d+(?:\.\d+)?)', 'O'),   # 'basis of O + F = 2 apfu'
 ]
 _SKIP_EL = {'O', 'OXYGEN', 'ANIONS', 'CATIONS', 'H2O', 'H', 'OH', 'APFU', 'PFU'}
@@ -1476,11 +1586,13 @@ def basis_statement(text):
             sent = sent[:sent.find('. ', len(sent) - 80) + 1] if sent.find('. ', len(sent) - 80) > 0 else sent
             if kind == 'element':
                 spec, n = m.group(2).replace(' ', ''), float(m.group(1))
-                if spec.upper() in _SKIP_EL:
-                    continue
+                if spec.upper() in _SKIP_EL or any(el_ not in EP.ATOMIC_WEIGHTS and el_ != 'Me' for el_ in re.findall(r'[A-Z][a-z]?', spec)):
+                    continue                                                 # '2 M cations': a site letter is no element ('16 Me', a sulfosalt's metals, stays a stated basis the table has no row for)
                 b = ('element', spec, n)
             elif kind == 'element2':
                 spec = m.group(1).replace(' ', '')
+                if any(el_ not in EP.ATOMIC_WEIGHTS and el_ != 'Me' for el_ in re.findall(r'[A-Z][a-z]?', spec)):
+                    continue
                 anion_only = set(re.findall(r'[A-Z][a-z]?', spec)) <= {'O', 'F', 'Cl', 'S'} and 'O' in spec      # 'O + F = 2': the anion basis
                 b = ('O', float(m.group(2))) if (spec.upper() == 'O' or anion_only) else ('element', spec, float(m.group(2)))
             else:
@@ -1620,8 +1732,28 @@ def optics(text, name=None):
     that gives one density per mineral ('3.503 g cm−3 for zadovite and 3.509 g cm−3 for aradite')."""
     out = {'n': None, 'n_from': '', 'n_calc': False, 'D_meas': None, 'D_calc': None, 'sentences': []}
     t = _optics_font(text.replace('−', '-'))
-    m = re.search(r'\b(?:n\s*=|n\s*\(?\s*(?:mean|average|calc)\s*\)?\s*=|nmean\s*=|n\s*≈)\s*' + _F, t) or \
-        re.search(r'refractive index of n\s*=\s*([12]\.\d)(?!\d)', t)                     # 'a refractive index of n = 2.3'
+    # 'n = 1.732(2)': the first that IS an index. A labelled one ('ncalc =', 'n(mean) =', 'nmean =') says so itself; a bare
+    # 'n =' is also how a paper writes a water count ('·nH2O (n = 2.25)'), a bond-valence exponent, a mole fraction and
+    # the index of the immersion oil — so it must lie in the range of an index and stand in a sentence that speaks of
+    # optics, and of several the one nearest that word is taken
+    m = None; bare_n = None
+    for m_ in re.finditer(r'\b(?:n\s*=|n\s*\(?\s*(?:mean|average|calc)\s*\)?\s*=|nmean\s*=|n\s*≈)\s*' + _F, t):
+        if not 1.3 <= float(m_.group(1)) <= 3.0:
+            continue
+        if not re.match(r'n\s*[=≈]', m_.group(0)):
+            m = m_; break                                                    # a labelled index
+        pre = re.split(r'(?<=[.;])\s+(?=[A-Z])', t[max(0, m_.start() - 160): m_.start() + 1])[-1][:-1]      # its own sentence, before it
+        post = re.split(r'\.\s+(?=[A-Z])', t[m_.end(): m_.end() + 60])[0]
+        ctx = [len(pre) - c_.end() for c_ in re.finditer(r'(?<![a-z])isotropic|isometric|refracti(?:ve|on)|ind(?:ex|ices) of refraction|\boptic|uniaxial|biaxial|Gladstone|birefring|Fresnel', pre, re.I)]
+        ctx += [60 + c_.start() for c_ in re.finditer(r'Gladstone|refracti|white light|589\s*nm|sodium light', post, re.I)]
+        oil = [c_ for c_ in re.finditer(r'\boils?\b|\bliquids?\b|immersion', pre, re.I)]
+        if not ctx or (oil and not re.search(r'isotropic|isometric', pre[oil[-1].end():], re.I)):
+            continue                                                         # 'measured in air and in oil (n = 1.52)', 'a mixture of immersion liquids (n = 1.80)'
+        if bare_n is None or min(ctx) < bare_n[0]:
+            bare_n = (min(ctx), m_)
+    if bare_n and (m is None or bare_n[1].start() < m.start()):
+        m = bare_n[1]
+    m = m or re.search(r'refractive index of n\s*=\s*([12]\.\d)(?!\d)', t)                # 'a refractive index of n = 2.3'
 
     P = r"[′'`]?"                                                         # α′ = 1.62: a primed index, measured on a section
     def tidy(pat, n_):
@@ -1661,6 +1793,8 @@ def optics(text, name=None):
         out['n'] = float(m.group(1)); out['n_from'] = 'n = %s' % m.group(1)
         if re.search(r'Gladstone|calculated|predicted', t[max(0, m.start() - 150): m.end() + 100], re.I) and not re.search(r'measured', t[max(0, m.start() - 150): m.end() + 100], re.I):
             out['n_calc'] = True                                             # 'a refractive index of n = 2.3 calculated using the Gladstone–Dale relationship'
+        if re.match(r'n\s*\(?\s*calc', m.group(0)):
+            out['n_calc'] = True                                             # 'ncalc = 1.88': the label says it was not measured
     elif cluster:
         out['n'], out['n_from'] = cluster
     elif calc:
@@ -1699,9 +1833,13 @@ def optics(text, name=None):
         out[key] = v; out['sentences'].append(t[max(0, mm.start() - 40): mm.end() + 30].strip())
     # one sentence carrying both: 'The measured and calculated densities are 3.63(2) and 3.62 g/cm3,
     # respectively' (the commonest form in the recent corpus) — and 'for X and … for Y' when it gives a pair per mineral
-    both = re.search(r'\b(measured|calculated) and (measured|calculated) densit(?:y|ies)(?:\s+(?:are|were|of|:|is))?\s*' + D + ESD + U + r'\s+and\s+' + D, t, re.I)
-    if both and both.group(1).lower() != both.group(2).lower():
-        keys = ('D_' + both.group(1).lower()[:4], 'D_' + both.group(2).lower()[:4]); vals = [float(both.group(3)), float(both.group(4))]
+    # — the words between 'densities' and the first value are the sentence's own ('… densities of testite are', 'for the
+    # holotype', '(g/cm3) are', 'density values are'): anything short of a number, a full stop or another source's report
+    both = re.search(r'\b(measured|observed|calculated)(?:\s*\([^)]{0,40}\))? and (measured|observed|calculated) densit(?:y|ies)(?:\s+values)?' + U + r'((?:(?!\d\.\d)[^.;]){0,60}?)' + D + ESD + U + r'\s+and\s+' + D, t, re.I)
+    if both and re.search(r'reported|according to|literature|synthetic', both.group(3), re.I):
+        both = None
+    if both and both.group(1).lower()[:4] != both.group(2).lower()[:4] and 'calculated' in (both.group(1).lower(), both.group(2).lower()):
+        keys = tuple('D_calc' if g_.lower() == 'calculated' else 'D_meas' for g_ in both.group(1, 2)); vals = [float(both.group(4)), float(both.group(5))]
         if name:
             sent = t[both.start(): both.start() + 300]
             for m_ in _for_name(re.finditer(D + ESD + U + r'\s+and\s+' + D + ESD + U + r'(?:,?\s+respectively)?,?\s+for\s+(?:the\s+)?([\w-]+)', sent, re.I), 3, name):
@@ -1724,6 +1862,7 @@ def optics(text, name=None):
             if out[key] is None:
                 out[key] = float(v); out['sentences'].append(t[max(0, m_.start() - 40): m_.end() + 30].strip())
         break
+    d_at = {}                                                                # where each density was read
     for key, pat in (('D_meas', r'(?:(?-i:D)\s*meas\.?|(?-i:Dmeas)|\b(?-i:Dm)\b|\b(?-i:dm)\s*=|densit(?:y|ies)\s*\(\s*meas\.?\s*\)|measured densit(?:y|ies)' + W + r'{0,100}?|densit(?:y|ies)' + W + r'{0,80}?(?:measured|floatation|flotation|pycnomet|Clerici|Berman|hydrostatic|torsion)(?!\s+(?:ind|refract))' + W + r'{0,100}?)' + lead + D +
                                 r'|\bdensity\s*(?:=|is|of|:)\s*' + D + r'\(\d+\)'
                                 r'|\bdensit(?:y|ies)(?:\s+of)?,?\s*' + U + r'\s*' + D + ESD + U + r',?\s*(?:was|were|is|are)?\s*(?:measured\b|determined\b' + W + r'{0,60}?(?:flotation|floatation|float|pycnomet|Clerici|sink|heavy|Berman|hydrostatic|torsion|iodide|toluene|bromoform))'),      # 'A density of 3.21 g/cm3 was measured by flotation'; 'determined' only by a method — 'density 3.266 obtained from SC-XRD unit-cell parameters' is a calculated one
@@ -1735,6 +1874,14 @@ def optics(text, name=None):
             before = re.split(r'(?<=[.;])\s+(?=[A-Z])|,\s+(?:and|while|whereas)\s+|;\s+', t[max(0, mm.start() - 100): mm.start() + 1])[-1][:-1]     # its own clause only: 'estimated to be 5 according to the analogous minerals, and a density of 5.78 was calculated' (shiranuiite)
             own = before + mm.group(0)
             v_at = next(i_ for i_ in range(1, len(mm.groups()) + 1) if mm.group(i_))
+            if re.match(r'(?:measured|calculated) densit', mm.group(0), re.I) and re.search(r'\b(?:measured|observed|calculated)(?:\s*\([^)]{0,40}\))?\s+and\s+$', t[max(0, mm.start() - 60): mm.start()], re.I):
+                continue                                                     # '(measured and) calculated densities … are 3.21(2) and 3.25': the second word of a pair the pair reader could not take — its first number is the OTHER density
+            if key == 'D_meas' and (v_at == 2 and re.search(r'calculated|computed|\bcalc\b|X-?\s?ray|theoretical|\bideal\b', before, re.I)
+                                    or mm.group(0).lower().startswith('densit') and re.search(r'\b(?:calculated|computed|theoretical|X-?\s?ray)\s+$', before, re.I)
+                                    and not re.search(DN, mm.group(0)[:mm.start(v_at) - mm.start()])):   # … nor does 'The calculated density obtained from the … parameters measured … is 3.215' — with a number of its own ('calculated density of 3.25, in good agreement with the measured value of 3.21') the second is the measured one
+                continue                                                     # 'The calculated density is 3.215(3)': an esd does not make a calculated density a measured one
+            if key == 'D_meas' and re.search(r"\b(?:not|never|cannot|n't|unable to|impossible to)\s+(?:(?:be|been|directly|accurately|reliably|experimentally)\s+){0,2}(?:measur|determin)", own[:len(before) + mm.start(v_at) - mm.start()], re.I):
+                continue                                                     # 'The density could not be measured …, but was calculated as 3.215': the number after a measurement that was not made is not its result
             if re.search(r'(?<![A-Za-z])[abcV]\s*[=:]\s*$', t[max(0, mm.start(v_at) - 12): mm.start(v_at)]):
                 continue                                                     # 'Calculated densities a = 13.3551(6)': a cell edge under a crystal-data label (cupropavonite)
             if re.search(r'reported|according to|literature' + (r'|synthetic' if key == 'D_meas' else ''), own, re.I) and not re.search(r'\b(?:not|never) (?:been )?reported', own, re.I):
@@ -1745,7 +1892,12 @@ def optics(text, name=None):
                 v0 = float(next(g_ for g_ in mm.groups() if g_)); others = [float(x) for x in re.findall(r'\d+\.\d+', run.group(0)) if 1 <= float(x) < 26]
                 if any(abs(x - v0) / v0 > 0.03 for x in others):
                     continue                                                 # 'Dcalc. (g cm−3) 3.39 3.42 3.59 3.12': a crystal-data table with a column per phase — whose the first is, is not known; two refinements of ONE structure ('6.84 6.83') agree within the density check's tolerance, and the first is taken
-            pick(mm, key); break
+            pick(mm, key); d_at[key] = (mm.start(v_at), mm.group(0)); break
+    if d_at.get('D_meas') and d_at.get('D_calc') and d_at['D_meas'][0] == d_at['D_calc'][0]:
+        # one number read both ways would vouch for itself: it is the density of whichever word stands first before it —
+        # 'the density calculated from the measured cell is 3.21' / 'the density measured by … is close to the density calculated …: 3.21(2) and 3.25'
+        w_ = re.search(r'calculated|computed|measured|flotation|floatation|pycnomet|Clerici|Berman|hydrostatic|torsion', d_at['D_meas'][1], re.I)
+        out['D_meas' if w_ and w_.group(0).lower().startswith(('calc', 'comp')) else 'D_calc'] = None
     # no index read: what the paper prints instead, so the record carries the reason and not a blank
     if out['n'] is None and not out.get('n_unmeasured'):
         why = None
@@ -1908,6 +2060,10 @@ _PROSE = {'and', 'the', 'for', 'with', 'are', 'was', 'were', 'from', 'that', 'th
 _PH_WORDS = {'obs', 'calc', 'cal', 'meas', 'exp', 'rel', 'hkl', 'theta', 'int', 'intensity', 'irel', 'dhkl', 'imax', 'index', 'indices', 'bold', 'sample', 'synthetic', 'natural', 'ideal'}   # words a header line may carry beside its labels
 _PH_NATURE = {'obs': 'obs', 'meas': 'obs', 'meass': 'obs', 'exp': 'obs', 'est': 'obs', 'o': 'obs', 'calc': 'calc', 'cal': 'calc', 'clac': 'calc', 'cacl': 'calc', 'c': 'calc'}
 
+class _Hkil(str):
+    """The 'hkl' label of an index column whose header spells four letters, h k i l: every row under it has four
+    indices, whatever the text layer made of the overbars."""
+
 def _header_labels(ws):
     """The labelled columns of one line -> ([(x centre, ('d' | 'I', 'obs' | 'calc' | None) | 'hkl',
     (x first, x last))], the other words of three or more letters among them). h k l (or h k i l) as
@@ -1918,7 +2074,7 @@ def _header_labels(ws):
         letters = ''.join(l for _, _, l in run)
         if letters in ('hkl', 'hkil'):
             xs = [x for x, _, _ in run]
-            cols.append([sum(xs) / len(xs), 'hkl', (run[0][1][0], run[-1][1][2])])   # the span: the 'h' word's left edge to the 'l' word's right edge
+            cols.append([sum(xs) / len(xs), _Hkil('hkl') if letters == 'hkil' else 'hkl', (run[0][1][0], run[-1][1][2])])   # the span: the 'h' word's left edge to the 'l' word's right edge
         del run[:]
     for wi, w in enumerate(ws):
         if cols and used and wi - 1 in used and re.fullmatch(r'\([A-Za-z][A-Za-z\-–]+\)', w[4]) \
@@ -1929,6 +2085,9 @@ def _header_labels(ws):
         if t2 == '%' and cols and wi - 1 in used:
             used.add(wi); continue                                     # 'I (%)'
         t2 = re.sub(r'^(hkl|d|I)[1-9](?=$|[a-z])', r'\1', t2)            # 'hkl1', 'd2', 'I1meas': a footnote digit on the label (a comparison table's samples are qualified in words, not digits)
+        t3 = re.sub(r'^[°º◦]|[,/]?(?:[°º◦]|deg\.?)$', '', t2)
+        if t3 != t2 and re.match(r'(?:2θ|2theta|2th|2q|2h)', t3, re.I):
+            t2 = t3                                                    # '°2θ', '2θ(°)', '2θ,°', '2θ/°': the unit welded to the label — still the 2θ column, which owns its numbers
         xc = (w[0] + w[2]) / 2
         if t2 in ('h', 'k', 'l', 'i', 'H', 'K', 'L'):
             used.add(wi)
@@ -1987,10 +2146,11 @@ def _powder_columns(ws, caption='', below=None):
         return []
     return out
 
-def _powder_rows_by_columns(lines, start, cols):
+def _powder_rows_by_columns(lines, start, cols, span=None):
     """Rows under a header: tokens go to the nearest column; several blocks per line are handled
     by walking the columns in order — a block ends at each hkl column, or, when the header puts the
-    indices first ('h k l dcalc Icalc | h k l dcalc Icalc'), begins at each."""
+    indices first ('h k l dcalc Icalc | h k l dcalc Icalc'), begins at each. `span`: a list that is
+    given the indices of the first and the last line read as a row."""
     obs, calc = [], []
     order = [c for c in cols]
     n_hkl = sum(1 for c in order if c[1] == 'hkl')
@@ -2018,11 +2178,12 @@ def _powder_rows_by_columns(lines, start, cols):
     n = 0
     first = True
     gap = 0
-    for ln in lines[start:]:
+    for li, ln in enumerate(lines[start:], start):
         wordy = lambda t: bool(re.search(r'[A-Za-z]', t)) and len(t) >= 2 and not _PH_SUFFIX.match(t)   # 'frames', 'M4', 'Nakamoto,', '0.53Fe2+': the page's prose or another table
         prose_right = any(wordy(w[4]) and (w[0] + w[2]) / 2 > x_hi for w in ln['w'])   # words beyond the table: the page's other column
         ws = []; carry = False                                   # a token that ends with a comma continues its cell in the next token, wherever that sits
-        line_ws = sorted(ln['w'], key=lambda w: w[0])
+        line_ws = sorted((w[:4] + (re.sub(r'[–—‒‐](?=\d)', '-', w[4]),) + tuple(w[5:]) if re.fullmatch(r'(?:[-−–—‒‐]?\d{1,2})+[,;]?', w[4]) else w for w in ln['w']),
+                         key=lambda w: w[0])                    # '–1 0 1': a journal's dash for the minus of an index (integers only: '3.21–3.25' stays a range)
         for j, w in enumerate(line_ws):
             xc = (w[0] + w[2]) / 2
             beside_prose = not (x_lo <= xc <= x_hi) and ((j + 1 < len(line_ws) and wordy(line_ws[j + 1][4]) and line_ws[j + 1][0] - w[2] < 15)
@@ -2047,6 +2208,8 @@ def _powder_rows_by_columns(lines, start, cols):
             words = [t.rstrip('.,;:').lower() for t in toks if re.fullmatch(r'[A-Za-z]{3,}[.,;:]?', t)]
             if len(words) >= 2 or any(t in _PROSE for t in words):
                 return obs, calc
+        if span is not None:
+            span[:] = [span[0] if span else li, li]
         cells = {}; prev = None                                  # prev: the column of the last token, when it ended with a comma
         for w in ws:
             xc = (w[0] + w[2]) / 2
@@ -2077,6 +2240,8 @@ def _powder_rows_by_columns(lines, start, cols):
             seen.setdefault(lab, k)
             if k in cells and seen[lab] == k:
                 block[lab] = cells[k]
+                if isinstance(lab, _Hkil):
+                    block['hkil'] = True
             if n_hkl > 1 and trailing and lab == 'hkl':
                 if block:
                     _powder_emit(block, obs, calc); n += 1
@@ -2091,12 +2256,13 @@ def _num1(v):
     except ValueError:
         return None
 
-def _hkl_of(raw):
+def _hkl_of(raw, four=False):
     """One index group's tokens -> (h, k, l) | None: 'h k l' as three tokens, 'h k i l', '001' as one word,
-    '2.1.10' with dots, '01 1' broken by the font."""
+    '2.1.10' with dots, '01 1' broken by the font. `four`: the header spells h k i l, so four tokens ARE h k i l —
+    with the overbars lost, '2 1̄ 1̄ 3' arrives as '2 1 1 3' and fails the i = −(h + k) test by magnitude."""
     raw = [_barred(t) for t in raw]                                    # '̅1': a bar for the minus
     hk = [t for t in raw if _HKL.match(t)]
-    if len(hk) == 4 and abs(int(hk[0].replace('−', '-')) + int(hk[1].replace('−', '-'))) != abs(int(hk[2].replace('−', '-'))):
+    if len(hk) == 4 and not four and abs(int(hk[0].replace('−', '-')) + int(hk[1].replace('−', '-'))) != abs(int(hk[2].replace('−', '-'))):
         hk = hk[:3]                                                    # not h k i l: a fourth token is the next column's (78279: a bond table's '1' beside '4 2 2')
     hkl = tuple(int(t) for t in ((hk[0], hk[1], hk[3]) if len(hk) == 4 else hk[-3:])) if len(hk) >= 3 else None   # h k i l: i is redundant
     if hkl is None and len(raw) == 1 and re.fullmatch(r'-?\d{3}', raw[0]):
@@ -2119,7 +2285,8 @@ def _powder_emit(block, obs, calc):
         if t.endswith((',', ';')):
             groups.append([])
     groups = [g for g in groups if g]
-    hkls = [h for h in (_hkl_of(g) for g in groups) if h is not None]
+    four = bool(block.pop('hkil', False))
+    hkls = [h for h in (_hkl_of(g, four) for g in groups) if h is not None]
     def nums(key):
         vals = []
         for t in block.get(key) or []:
@@ -2497,7 +2664,16 @@ def pxrd_table(pdf, with_pages=False):
         cap = _caption(lines, i)
         m = re.match(r'^(?:Table|TABLE|Tab\.|Таблица)\s*(\d+)\.?\s*\(?[Cc]ont', cap)
         return caps.get(m.group(1), cap) if m else cap
-    last_cols = [None]                                                 # the header of the page before: a table continued on the next page prints no second header
+    last_cols = [None, None, None, None]                               # the header of the page before, its table's number, its largest and its smallest d: a table continued on the next page prints no second header
+    CAP = re.compile(r'^(?:Table|TABLE|Tab\.|Таблица)\s*(\d+|[IVXL]+)(?![A-Za-z\d])([.:]?)\s*(\S*)')
+    def table_no(lines, i):                                            # the number of the table whose header is line i (the caption may share the header's line)
+        m = CAP.match(' '.join(w[4] for w in sorted(lines[i]['w'], key=lambda w: w[0]))) or CAP.match(_caption(lines, i))
+        return m.group(1) if m else None
+    def other_caption(ln, no):                                         # a line that opens another table: 'Table 3. …', 'Tab. 7 Chemical …' — not 'Table 2 (continued)', the same table's caption printed again, or a sentence ('Table 4 lists the …')
+        text = ' '.join(w[4] for w in sorted(ln['w'], key=lambda w: w[0]))
+        m = CAP.match(text)
+        return bool(m) and m.group(1) != no and bool(m.group(2) or not m.group(3) or not m.group(3)[0].islower()) \
+            and not re.search(r'\bcont(?:inued|inuation|d\b|\.|\b)|продолж|оконч', text, re.I)
     def read_page(lines):
         o_all, c_all = [], []
         i = 0
@@ -2508,16 +2684,24 @@ def pxrd_table(pdf, with_pages=False):
                 if more and (max(c[2][1] for c in more) < min(c[2][0] for c in cols) or min(c[2][0] for c in more) > max(c[2][1] for c in cols)):
                     cols = sorted(cols + more, key=lambda c: c[0]); i += 1
             if cols:
-                o, c = _powder_rows_by_columns(lines, i + 1, cols)
+                span = []
+                o, c = _powder_rows_by_columns(lines, i + 1, cols, span)
                 if o or c:
-                    o_all += o; c_all += c; last_cols[0] = cols
-                    i += 1 + max(len(o), len(c)); continue
+                    o_all += o; c_all += c; last_cols[:] = [cols, table_no(lines, i), max([x[0] for x in o + c]), min([x[0] for x in o + c])]
+                    i = min(i + 1 + max(len(o), len(c)), (span[1] if span else i) + 1); continue   # past the rows read, counted in LINES: a table of two blocks gives two rows a line, and a count of rows ran on over the header of the table below it
             i += 1
         if not (o_all or c_all) and last_cols[0]:                      # a continuation page: the rows under the page before's header, when they fit its columns
-            o, c = _powder_rows_by_columns(lines, 0, last_cols[0])
-            if len(o) + len(c) >= 4:
+            # … and are that table's: the lines down to the caption of ANOTHER table (a table of analyses on the
+            # next page has numbers under the old columns too), with d values that go on downwards
+            end = next((k for k, ln in enumerate(lines) if other_caption(ln, last_cols[1])), len(lines))
+            span = []
+            o, c = _powder_rows_by_columns(lines[:end], 0, last_cols[0], span)
+            ds = sorted(x[0] for x in o + c)
+            if len(o) + len(c) >= 4 and ds[len(ds) // 2] < last_cols[2]:
                 return o, c
-            last_cols[0] = None                                        # the table ended on the page before
+            if c and len(c) >= len(o) and end < len(lines) and span[0] <= 5 and ds[-1] < last_cols[3]:
+                return o, c                                            # the table's last row or two, above the next table's caption: every row indexed, at the head of the page, below every d of the page before
+            last_cols[:] = [None, None, None, None]                    # the table ended on the page before
         if not (o_all or c_all):                                       # else by what the columns hold (a two-line header, an unlabelled table)
             o_all, c_all = _pt_read(lines, lambda i, lines=lines: full_caption(lines, i))
         return o_all, c_all
@@ -2774,6 +2958,17 @@ def cell_check(path, cif=None, text=None, table=None):
                 'head': 'powder table%s: %d indexed lines but no cell to check them against' % (where, len(calc))}
     good = [x for x in scored if x[3] >= 0.8 * x[2]]
     ref = next((x for x in good if x[0] == '.cif'), None) or (good[0] if good else max(scored, key=lambda x: x[3] / x[2]))
+    # the first stated cell that reproduces four lines in five may be an isostructural relative's, quoted in the
+    # introduction: a later one that EVERY line follows within 0.5 % is the cell the table was computed from, and
+    # against it there is no shifted table, no second phase and no outlier to report
+    _all_tight = lambda x: all(abs(r[4]) <= _CELL_TOL for r in x[4])
+    first_tol = 0.0                                                    # the observed lines keep the tolerance they had against the first cell (they are measured: the calculated column fitting a cell to the digit says nothing of their scatter)
+    if good and ref is good[0] and not _all_tight(ref):
+        exact = next((x for x in good if _all_tight(x)), None)
+        if exact is not None:
+            devs0 = sorted(abs(r[4]) for r in ref[4] if abs(r[4]) <= _CELL_LOOSE)
+            first_tol = _CELL_LOOSE if ref[2] - sum(1 for r in ref[4] if abs(r[4]) <= _CELL_TOL) > max(5, 0.1 * ref[2]) else max(_CELL_TOL, 5 * devs0[len(devs0) // 2]) if devs0 else _CELL_TOL
+            ref = exact
     lab, cell, n, loose, rows = ref
     src = _CELL_SRC.get(lab, 'the cell the paper states')
     tight = [r for r in rows if abs(r[4]) <= _CELL_TOL]
@@ -2825,7 +3020,7 @@ def cell_check(path, cif=None, text=None, table=None):
     unmatched = []; off_cell = []
     if obs and loose >= 0.8 * n:
         cds = [dc for _, _, _, dc, _, _ in rows] + [d for d, _, _ in calc]
-        tol_obs = _CELL_LOOSE if systematic else tol                     # an observed line pairs within the table's own scatter
+        tol_obs = max(_CELL_LOOSE if systematic else tol, first_tol)     # an observed line pairs within the table's own scatter
         unmatched = [d for d, I in obs if not any(abs(d - dc) / d <= tol_obs for dc in cds)]
         if unmatched:
             # a table lists observed lines it never indexes (weak ones, or all of them in a separate
@@ -2859,21 +3054,29 @@ def _attributed_to(ctx):
     """The mineral a formula sentence attributes its formula to ('the empirical formula of hancockite
     is …'), lowercased, or ''."""
     low = (ctx or '').lower()
-    ms = list(re.finditer(r'formulae?\s*(?:\([^)]*\)\s*)?(?:of|for)\s+(?:the\s+)?(?:holotype\s+|type\s+)?([a-zà-ÿč]{4,}ite(?:-\([a-z]+\))?)', low)) or \
-         list(re.finditer(r'([a-zà-ÿč]{4,}ite(?:-\([a-z]+\))?)[^.]{0,40}(?:has|have|gave|gives|yield\w*|with|is)\b[^.]{0,30}formula', low))
+    name = r'((?:[a-zà-ÿč]+-)?[a-zà-ÿč]{4,}ite(?:-\([a-z]+\))?)'           # 'ferro-papikeite', 'hancockite-(ce)': the prefix is part of the name
+    # '… hancockite has the formula': the mineral the verb is said OF. One that is the object of a preposition on the way
+    # ('associated with calcite and has …', 'grains in the dolomite matrix gave …') is not the subject of that verb: it
+    # owns the formula only through a clause of its own ('with otherite, which has …', 'in otherite with the formula …').
+    # The verb is a word ('analysis' holds no 'is'), and the name starts at its first letter ('olomite' is no way past 'in the').
+    start = r'(?<![a-zà-ÿč\-])'; tail = r'\b[^.]{0,30}formula'
+    not_obj = ''.join(r'(?<!\b%s )(?<!\b%s the )' % (p_, p_) for p_ in ('with', 'in', 'within', 'from', 'on', 'and', 'or', 'by', 'to', 'than'))
+    ms = list(re.finditer(r'formulae?\s*(?:\([^)]*\)\s*)?(?:of|for)\s+(?:the\s+)?(?:holotype\s+|type\s+)?' + name, low)) or \
+         sorted(list(re.finditer(start + not_obj + name + r'[^.]{0,40}\b(?:has|have|gave|gives|yield\w*|with|is)' + tail, low)) +
+                list(re.finditer(start + name + r'[^.]{0,40}\b(?:with|(?:which|that)\s+(?:has|have|gave|gives|yield\w*|is))' + tail, low)), key=lambda m_: m_.start(1))
     m = ms[-1] if ms else None                                         # the attribution nearest the formula
-    return m.group(1) if m and m.group(1).split('-')[0] not in _NOT_MINERALS else ''
+    return m.group(1) if m and not any(p_ in _NOT_MINERALS for p_ in m.group(1).split('-')) else ''
 
 def _formulas(text, name=''):
     """Every formula sentence of the paper that parses, in text order, distinct by its counts:
     [(formula text, counts, issues, charges, kind, context), …]. A paper's abstract and body may
     print different formulas — the check uses the one the table reproduces and reports the other.
     A formula the sentence attributes to another mineral (a supporting phase) is left out."""
-    stem = re.sub(r'-\(.*\)$', '', name or '').lower()[:8]
+    full = re.sub(r'-\(.*\)$', '', name or '').lower(); stem = full[:8]; tail = full.rsplit('-', 1)[-1][:8]   # 'ferro-' + 'papikeite': a line break may leave the root alone
     out = []; cited = []
     for cand in _formula_iter(text):
         who = _attributed_to(cand[5])
-        if stem and who and stem not in who:
+        if stem and who and stem not in who and tail not in who:
             continue                                                  # 'the empirical formula of hancockite is …'
         if any(_same_counts(cand[1], o[1]) for o in out + cited):
             continue
@@ -3107,6 +3310,21 @@ def _journal_to_icdd(f):
 
 # ----------------------------------------------------------------------------- the checks (manuscript tool)
 
+# What a check line IS, the line says itself. Its two readers — the proposal report (a Word comment per finding) and the
+# Manuscript window (a red line) — know a finding by its words (' vs ', 'does not', 'disagree' …), and a note is prose: it
+# may hold any of them. So a line that is NOT a finding carries a mark of its own, and both readers ask here before they
+# look at the words: '[unverified]' (a doubt), '(information)' / '(information: why)' / '(informational)' (a note), the
+# 'not verifiable:' prefix, 'not a difference', and a bond-valence column set aside as '(N cells, not counted)'.
+_NOTE_MARK = re.compile(r'\[unverified\]|\(information(?:al)?\b|not a difference|not counted\)|^\s*not verifiable\b')
+
+def note_grade(s):
+    """Whether a check line marks itself a doubt, a note or information — never a finding, whatever else it says."""
+    return bool(_NOTE_MARK.search(s or ''))
+
+def _note(s):
+    """A note-grade line with its mark: '(information)' unless it carries one already."""
+    return s if note_grade(s) else s + ' (information)'
+
 def check_composition(ex, text):
     """Re-do the paper's reduction from its own table, basis and method, against its own empirical
     formula. When the paper prints several formulas (abstract and body), the one the table
@@ -3122,14 +3340,14 @@ def check_composition(ex, text):
     corrected = re.compile(r'impurit|admixture|admixed|subtract|removed|corrected for|contribution', re.I)
     emp = next((f_ for f_ in fs if f_[4] == 'empirical'), None)
     if fc[4] == 'total' and emp is not None and corrected.search(emp[5]):
-        res['lines'].append('  the uncorrected composition the paper gives (%s) reproduces from the table; the paper then subtracts admixed phases before writing its formula %s — that corrected formula cannot be re-derived from the table alone' % (fc[0][:60], emp[0][:50]))
+        res['lines'].append(_note('  the uncorrected composition the paper gives (%s) reproduces from the table; the paper then subtracts admixed phases before writing its formula %s — that corrected formula cannot be re-derived from the table alone' % (fc[0][:60], emp[0][:50])))
         res['ok'] = False; res['verified'] = False
         return res
     if fc[4] == 'empirical' and not res['ok'] and corrected.search(fc[5]):
         res['lines'].append('  not verifiable: the paper corrects the analysis for impurities or admixed phases before writing its formula — the residuals above are not evidence')
         res['verified'] = False
         return res
-    stem = re.sub(r'-\(.*\)$', '', ex.get('name') or '').lower()[:8]
+    full = re.sub(r'-\(.*\)$', '', ex.get('name') or '').lower(); stem = full[:8]; tail = full.rsplit('-', 1)[-1][:8]
     if any('chosen by fit' in l or 'not the first (mean) column' in l or 'reproduces the formula; the one first read' in l or 'analyses under it averaged' in l for l in res['lines']):
         return res                                                    # the reference column or table was found by fit or fallback: no formula comparison
     for other, r_o in results:
@@ -3149,9 +3367,11 @@ def check_composition(ex, text):
             continue                                                  # another phase (a major element the other lacks), or the refinement's formula
         ctx_o = other[5].lower()
         who = _attributed_to(ctx_o)
-        if who and stem and stem not in who:
+        if who and stem and stem not in who and tail not in who:
             continue                                                  # the sentence attributes this formula to another mineral
-        tags_a = set(sample_hints(fc[5][-200:])['codes']); tags_b = set(sample_hints(other[5][-200:])['codes'])
+        # sample TAGS only (a code, a number, a domain letter): the capitalised words around a formula are those of any two
+        # sentences ('Crystals', 'Water') — held as tags, they made nearly every pair of formulas 'two samples'
+        tags_a = set(sample_hints(fc[5][-200:])['tags']); tags_b = set(sample_hints(other[5][-200:])['tags'])
         orig = re.compile(r'original (?:\w+ )?(?:sample|material|specimen|description)', re.I)
         if (tags_a and tags_b and not tags_a & tags_b) or (bool(orig.search(fc[5][-200:])) != bool(orig.search(other[5][-200:]))):
             continue                                                  # 'beraunite (FR)' against 'beraunite (NM)', or the original sample's formula: two samples, not one paper disagreeing with itself
@@ -3162,13 +3382,14 @@ def check_composition(ex, text):
             if p_o < 0:
                 continue                                                    # cannot place the other formula: no abstract / body call
             in_abstract = p_o < min(4000, p_f if p_f >= 0 else 4000)
-            if in_abstract:                                             # the abstract's formula against the body's: a fault
+            if in_abstract and res['ok'] and res['verified']:           # the abstract's formula against the body's, which the table reproduces: a fault
                 res['lines'].append('  the formula in the abstract does not agree with the one the table reproduces: %s%s' % (
                     '; '.join(diffs[:6]), ('; only one of them carries ' + ', '.join(missing[:4])) if missing else ''))
                 res['ok'] = False
-            else:                                                       # a second formula in the body: often an alternative normalisation — a note
-                res['lines'].append('  another formula sentence in the body differs from the one the table reproduces (an alternative normalisation?): %s%s' % (
-                    '; '.join(d.replace(' vs ', ' / ') for d in diffs[:6]), ('; only one of them carries ' + ', '.join(missing[:4])) if missing else ''))
+            else:                                                       # a second formula in the body: often an alternative normalisation — a note; so is an abstract's against a formula the table does not vouch for
+                res['lines'].append(_note('  another formula sentence in the %s differs from the one %s: %s%s' % (
+                    'abstract' if in_abstract else 'body', 'checked against the table' if in_abstract else 'the table reproduces (an alternative normalisation?)',
+                    '; '.join(d.replace(' vs ', ' / ') for d in diffs[:6]), ('; only one of them carries ' + ', '.join(missing[:4])) if missing else '')))
     return res
 
 def _single_outlier(counts, apfu, ox_paper=None, tol=0.025, gap=0.04):
@@ -3235,20 +3456,24 @@ def _check_formula(ex, text, fcand):
             el_ = EP.parse_constituent(c2).element
             if el_ in EP.CALCULATED_ELEMENTS and el_ != 'H' and el_ in counts:
                 calc_els.add(el_)
-    # out of the COMPARISON only: the row stays in the reduction (a paper that prints the calculated
-    # value and reduces on 28 anions counts the ammonium's oxygen among them), and `counts` stays
-    # whole for everything downstream (the species check, the density from the formula)
-    counts_cmp = {k: v for k, v in counts.items() if k not in calc_els} if calc_els else counts
     if not counts:
         return _derived_composition(ex, wt, species)
     if 'S' in counts and not any(_parses(c) and EP.parse_constituent(c).element == 'S' for c in wt) and re.search(r'\sS\d\.\d\d', ftxt):
         counts = {k: v for k, v in counts.items() if k != 'S'}      # 'Fe2+ 0.14Ti0.18 S3.00': a Σ printed as S, the brackets lost; the table has no sulfur
+    # out of the COMPARISON only: the row stays in the reduction (a paper that prints the calculated
+    # value and reduces on 28 anions counts the ammonium's oxygen among them), and `counts` stays
+    # whole for everything downstream (the species check, the density from the formula). Bound AFTER
+    # the Σ-as-S rule above, which rebinds `counts`: bound before it, the comparison still held the S
+    counts_cmp = {k: v for k, v in counts.items() if k not in calc_els} if calc_els else counts
     grouped_ln = bool(re.search(r'(?<![A-Za-z])(REE|Ln|TR)\*?(?:Σ|S)?\s?\d*\.\d', ftxt)) and not any(el in counts for el in _LN if el != 'Ce')   # 'REEΣ1.99' too (998)
-    def _fold_ln(wt_):
+    # 'REE' is the lanthanides with or without Y (and Sc); the formula does not say which. A Y2O3 / Sc2O3 row the formula
+    # does not write on its own is kept out of the group first and tried inside it where the formula does not follow (_resolve)
+    ree_extra = tuple(el for el in ('Y', 'Sc') if el not in counts) if grouped_ln else ()
+    def _fold_ln(wt_, family=_LN):
         """A formula that writes the lanthanides as one REE: the table's Ln2O3 rows as one Ce2O3-equivalent."""
         if not grouped_ln:
             return wt_
-        ln_rows = [c for c in wt_ if _parses(c) and EP.parse_constituent(c).element in _LN]
+        ln_rows = [c for c in wt_ if _parses(c) and EP.parse_constituent(c).element in family]
         if not ln_rows:
             return wt_
         wt_ = dict(wt_); ce = EP.parse_constituent('Ce2O3')
@@ -3390,11 +3615,22 @@ def _check_formula(ex, text, fcand):
                 return True
         return False
 
+    def _ree_with_y(r_, wt_, notes):
+        """The grouped REE with the table's Y (Sc) in it — taken only when the formula then follows and did not before."""
+        y_rows = [c for c in wt_ if _parses(c) and EP.parse_constituent(c).element in ree_extra]
+        if y_rows and (r_ is None or r_['diffs']):
+            wt2 = _fold_ln(wt_, tuple(_LN) + ree_extra); r2 = _best(wt2)
+            if r2 is not None and not r2['diffs'] and (r_ is None or r2['score'] < r_['score'] - 0.01):
+                notes.append("%s of the table counted in the formula's grouped REE: with it the group's coefficient follows, with the lanthanides alone it is short" % ', '.join(y_rows))
+                return r2, wt2
+        return r_, wt_
+
     def _resolve(wt0, e0):
         """One starting column through the whole chain: the best basis, another table of the paper
         that carries every element of the formula, the other columns, the oxide forms."""
         notes = []; cn = None; wt_ = _fold_ln(dict(wt0)); e_ = e0
         r_ = _best(wt_)
+        r_, wt_ = _ree_with_y(r_, wt_, notes)                    # before another table or column is reached for: the Y2O3 of THIS one
         have = set(EP.parse_constituent(c).element for c in wt_ if _parses(c))
         if (r_ is None or r_['score'] > 0.03 or not need <= have) and e_.get('candidates'):
             for cand in e_['candidates']:
@@ -3406,7 +3642,9 @@ def _check_formula(ex, text, fcand):
                     continue
                 r_c = _best(wt_c)
                 if r_c is not None and (r_ is None or r_c['score'] < r_['score'] - 0.01):
-                    r_ = r_c; wt_ = wt_c; e_ = dict(e_, rows=cand['rows'], total=cand['total'], header=cand['header'], page=cand['page'])
+                    # the WHOLE candidate: its apfu block, its printed O≡F deduction, its other columns and its caption are that
+                    # table's own — the first table's (another phase, another sample) say nothing about the one now used
+                    r_ = r_c; wt_ = wt_c; e_ = dict(cand, candidates=e_.get('candidates'))
                     notes.append('the %s reproduces the formula; the one first read did not carry every element of it' % (
                         'composition given in the text' if (cand.get('header') or '').startswith('composition given in the text')
                         else ('table on page %d' % cand['page']) if cand.get('page') else 'other table of the manuscript'))
@@ -3430,6 +3668,7 @@ def _check_formula(ex, text, fcand):
                 wt2 = {k: v for k, v in wt_.items() if k != c_drop}; r2 = _best(wt2)
                 if r2 is not None and not r2['diffs'] and (r_ is None or r2['score'] < r_['score'] - 0.01):
                     r_ = r2; wt_ = wt2; notes.append(why_); break
+        r_, wt_ = _ree_with_y(r_, wt_, notes)                    # … and of the table or column the chain ended on
         return r_, wt_, e_, notes, cn
 
     def _clean(r_):
@@ -3571,6 +3810,12 @@ def _check_formula(ex, text, fcand):
     extra = [el for el in extra if not (el == 'N' and float(wt.get('N', 0)).is_integer() and wt.get('N', 0) <= 50 and 'N' not in counts)]   # an 'N' row that is the NUMBER of analyses ('N 5'), not nitrogen (1071)
     if extra:
         doubt('the table has %s at 1 wt%% or more that the formula read does not carry — a simplified or another formula sentence was read' % ', '.join(extra))
+    # a grouped REE that comes out short while the table holds Y (Sc) enough to matter: whether the group counts it is not
+    # said, so the group's coefficient is no evidence either way (a hard doubt — it is about the formula, not the table read)
+    ree_out = [c for c in wt if _parses(c) and EP.parse_constituent(c).element in ree_extra]
+    ree_short = next((d[1] - d[2] for d in r['diffs'] if d[0] == 'Ce' and d[2] is not None and d[1] > d[2]), 0.0)
+    if ree_out and ree_short and sum((r.get('apfu') or {}).get(el, 0.0) for el in ree_extra) >= 0.3 * ree_short:
+        doubt("the formula writes its rare earths as one group and the table has %s beside the lanthanides summed for it — whether the group counts it is not stated, so the group's coefficient is not evidence" % ', '.join(ree_out))
     # A basis the paper does not state is one the tool chose, and a cation or element sum that is
     # not a round number was not chosen — it was read off the formula's own printed Σ (Ni+Co+Fe =
     # 18.03, Pd+Cu = 2.02). Normalising a formula to the sum of its own cations reproduces those
@@ -3588,6 +3833,7 @@ def _check_formula(ex, text, fcand):
     apfu_col = {k: v for k, v in (e.get('apfu') or {}).items() if k in EP.ATOMIC_WEIGHTS}
     apfu_shared = [el for el in apfu_col if el in counts and el not in ('H', 'O') and counts[el] >= 0.02] if f_kind != 'structural' else []
     apfu_note = None; apfu_vouches = False; apfu_off = []
+    apfu_finding = apfu_backs = apfu_vouched = False                        # the note is a finding (flag-worded) / it backs the coefficient finding beside it / the column, not the reduction, cleared the deviations
     if len(apfu_shared) >= 3:
         apfu_off = [el for el in apfu_shared if abs(apfu_col[el] - counts[el]) > max(0.03, 0.04 * counts[el])]
         apfu_vouches = not apfu_off
@@ -3598,21 +3844,41 @@ def _check_formula(ex, text, fcand):
     # prints an apfu column against 17 % where it does not.
     vouched_hard = []
     hard_doubts = [d for d in doubts if d not in reading_doubts or d in strict_doubts]   # a strict reading doubt says the wt% read is suspect: the apfu column may still vouch
-    if apfu_vouches and r['diffs'] and hard_doubts:
+    # ... and it speaks only for the elements it HOLDS: a block of Si, Al, Fe says nothing about a Ca the wt% miss
+    apfu_in = [d[0] for d in r['diffs'] if d[0] in apfu_shared]; apfu_out = [d[0] for d in r['diffs'] if d[0] not in apfu_shared]
+    if apfu_vouches and apfu_out and (hard_doubts or not apfu_in):
+        apfu_note = "the paper's own apfu column agrees with its formula in %s; it holds no %s, so it neither vouches for nor speaks against %s" % (
+            ', '.join(apfu_shared[:8]), ', '.join(apfu_out[:4]), 'that coefficient' if len(apfu_out) == 1 else 'those coefficients')
+    elif apfu_vouches and r['diffs'] and hard_doubts:
+        apfu_vouched = True
         apfu_note = ("the wt%% read miss the formula (rms %.1f %%), but the paper's own apfu column reproduces it (%s) — the reading of the wt%% table is "
                      "the tool's shortfall, the formula is the paper's" % (100 * r['score'], ', '.join(apfu_shared[:8])))   # worded to stay a note in the GUI, not a red line
         vouched_hard = list(hard_doubts)                                     # the column vouches for the formula, not for the table's cells
         doubts = []; r['diffs'] = []; r['unanalysed'] = []
     elif apfu_vouches and r['diffs']:
-        apfu_note = "the paper's own apfu column agrees with its formula (%s): the wt%% and the apfu column disagree with each other on %s" % (', '.join(apfu_shared[:8]), ', '.join(d[0] for d in r['diffs'][:4]))
+        apfu_finding = True
+        apfu_note = "the paper's own apfu column agrees with its formula (%s): the wt%% and the apfu column disagree with each other on %s%s" % (
+            ', '.join(apfu_shared[:8]), ', '.join(apfu_in[:4]), ('; the column holds no ' + ', '.join(apfu_out[:4])) if apfu_out else '')
     elif apfu_off and r['diffs']:
         same_side = [el for el in apfu_off if any(d[0] == el and d[2] is not None and abs(apfu_col[el] - d[2]) <= max(0.03, 0.04 * d[2]) for d in r['diffs'])]
         if same_side and not doubts and not f_issues:
+            apfu_backs = True
             apfu_note = "the paper's own apfu column gives %s, as the wt%% do — the formula's coefficient is the slip" % ', '.join('%s %.3g' % (el, apfu_col[el]) for el in same_side[:4])
         elif same_side:                                                     # the wt% reading is itself in doubt: the column sides with it, no more
             apfu_note = "the paper's own apfu column (%s) sides with the wt%% read rather than with the formula — worth a look at the table [unverified]" % ', '.join('%s %.3g' % (el, apfu_col[el]) for el in same_side[:4])
-    elif apfu_off and not r['diffs']:
-        apfu_note = "the paper's own apfu column differs from its formula in %s — the formula follows from the wt%%; the column may be rounded or another sample's" % '; '.join('%s %.3g vs %.3g' % (el, apfu_col[el], counts[el]) for el in apfu_off[:4])
+    elif apfu_off and not r['diffs'] and not column_note and not any('the wt% column used is the one headed by' in c_ for c_ in converted):
+        # The formula follows from the wt%; the block read does not agree with it. A note, never a finding: nothing stands
+        # behind the reading of the block. Its rows are taken one number each, the first — so a block on another basis (per
+        # 25 O beside a formula per 12.5), another analysis's block, and an element the block prints on two rows (Al on two
+        # sites: 0.53 and 1.00 under a formula's Al1.53) all read as 'the column differs', and none of them is the paper
+        # against itself. After a column found by its header or by fit nothing is said at all: the block is the first column's.
+        rat = sorted(apfu_col[el] / counts[el] for el in apfu_shared); fac = rat[len(rat) // 2]
+        scaled = abs(fac - 1) > 0.04 and all(abs(apfu_col[el] - fac * counts[el]) <= max(0.03, 0.04 * fac * counts[el]) for el in apfu_shared)
+        apfu_note = "the paper's own apfu column reads otherwise than its formula (%s) — the formula follows from the wt%%; %s" % (
+            '; '.join('%s %.3g / %.3g' % (el, apfu_col[el], counts[el]) for el in apfu_off[:4]),
+            ('the column is the formula × %.2f throughout: written on another basis' % fac) if scaled else
+            'one coefficient only: a slip in the column, or an element the block prints on two rows (two sites, two valences) of which the first was read' if len(apfu_off) == 1 else
+            "the column may be rounded or another sample's")
     # Every doubt marked `reading` says the same thing: the tool may not have read the paper's
     # analysis table properly. The reduction answers that question itself. When it reproduces every
     # coefficient of the published formula but one, over enough elements for that to mean anything,
@@ -3719,35 +3985,36 @@ def _check_formula(ex, text, fcand):
     lines.append('composition: %d constituents re-reduced on %s%s → rms deviation of the cations %.1f%%' % (
         len(wt), EP._basis_label(b), '' if ex.get('basis') == b or basis_equiv else (' (the paper states %s; that does not reproduce its formula)' % EP._basis_label(ex['basis']) if ex.get('basis') else ' (basis inferred: the paper does not state one)'), 100 * r['score']))
     if r.get('factor'):
-        lines.append('the published coefficients are the replicated ones ÷ %.3f — a different basis than the one read' % r['factor'])
+        lines.append('  ' + _note('the published coefficients are the replicated ones ÷ %.3f — a different basis than the one read' % r['factor']))   # under the head, as every line of the section: set flush left it was read as a head of its own
     if excluded:
         notes.append('%s left out of the reduction, as the paper states its formula was calculated without it' % ', '.join(excluded))
     for c_ in converted + notes:
-        lines.append('  ' + c_)
+        lines.append('  ' + _note(c_))                     # what the reduction did and why: never a finding, whatever the words
     if column_note:
-        lines.append('  ' + column_note)
+        lines.append('  ' + _note(column_note))
     lines += species_lines(species, set(EP.parse_constituent(c).element for c in wt if _parses(c)), set(counts), ox_paper)
     if slip:
         lines.append('  %s %.2f wt%% in the table vs %.2f that both the printed total (%.2f) and the formula call for — the rows add to %.2f; with '
                      '%s = %.2f every coefficient of the formula follows (rms %.1f %% → %.1f %%): that one cell is the slip%s'
                      % (slip[0], slip[1], slip[2], slip[4], slip[3], slip[0], slip[2], 100 * slip[5], 100 * slip[6], '' if slip_verified else ' [unverified]'))
     for el, v, t, note in r['diffs']:
-        lines.append('  %s: paper %.3f, from the paper\'s own wt%% %s (%s)%s%s' % (el, v, ('%.3f' % t) if t is not None else '—', note, _other_form(e, wt, el, v, t), '' if verified else ' [unverified]'))
+        lines.append('  %s: paper %.3f, from the paper\'s own wt%% %s (%s)%s%s%s' % (el, v, ('%.3f' % t) if t is not None else '—', note, _other_form(e, wt, el, v, t),
+                                                                                     " — Ce stands for the formula's grouped REE, the table's rare earths summed" if el == 'Ce' and grouped_ln else '', '' if verified else ' [unverified]'))
     if calc_els:
         r['unanalysed'] = sorted(set(r.get('unanalysed') or []) | calc_els)   # what the paper said it calculated
     if r['unanalysed']:
-        lines.append('  calculated by the authors, not analysed: %s' % ', '.join(r['unanalysed']))
+        lines.append(_note('  calculated by the authors, not analysed: %s' % ', '.join(r['unanalysed'])))
     for el, v, t, note in h_only:
         lines.append('  H (informational): paper %.3f, from the paper\'s own wt%% %s — hydrate/hydroxyl notation is read approximately' % (v, ('%.3f' % t) if t is not None else '—'))
     for d in doubts:
         lines.append('  not verifiable: ' + d)
-    if apfu_note:
-        lines.append('  ' + apfu_note)
+    if apfu_note:                                          # a finding only on a comparison nothing doubts; the column's other remarks are notes
+        lines.append('  ' + ((apfu_note + ('' if verified else ' [unverified]')) if apfu_finding else apfu_note if apfu_backs else _note(apfu_note)))
     ok = not r['diffs'] and (not f_issues or apfu_vouches) and not slip     # a slip the total proves is a finding, whatever the tolerance let pass
     if ok and not (apfu_vouches and apfu_note and 'shortfall' in apfu_note):
         lines.append('  every coefficient of the published formula follows from the published wt%')
     basis_flag = False
-    if ok and verified and ex.get('basis') and b and not _same_basis(b, ex['basis']) and not basis_equiv and not r.get('factor') \
+    if ok and verified and not apfu_vouched and ex.get('basis') and b and not _same_basis(b, ex['basis']) and not basis_equiv and not r.get('factor') \
             and _basis_flaggable(ex['basis'], b) and _basis_is_the_formulas(ex.get('basis_sentence') or '', f_ctx) \
             and _basis_comparable(ex['basis'], b, wt, counts, _rep(wt, [ex['basis']]), ex.get('basis_sentence') or ''):
         # the paper says 'on the basis of 12 O' and its coefficients follow from 13 anions, or from 8 cations:
@@ -3757,7 +4024,7 @@ def _check_formula(ex, text, fcand):
         lines.append('  the paper states its formula is calculated on %s, but every coefficient follows from %s — the stated basis does not reproduce the formula; one of the two is a slip'
                      % (EP._basis_label(ex['basis']), EP._basis_label(b)))
     return {'ok': ok, 'verified': verified, 'lines': lines, 'formula': ftxt, 'basis': b, 'result': r, 'doubts': doubts, 'wt': wt, 'counts': counts, 'basis_flag': basis_flag, 'basis_equiv': basis_equiv,
-            'apfu': apfu_note, 'apfu_vouches': apfu_vouches, 'ox_paper': ox_paper, 'slip': slip, 'slip_verified': slip_verified if slip else None}
+            'apfu': apfu_note, 'apfu_vouches': apfu_vouches, 'apfu_vouched': apfu_vouched, 'ox_paper': ox_paper, 'slip': slip, 'slip_verified': slip_verified if slip else None}
 
 def _basis_comparable(stated, found, wt, counts, r_stated, basis_sentence=''):
     """Whether a stated basis that fails can be held against the paper — the cases the corpus
@@ -3954,15 +4221,17 @@ def sample_hints(ctx, text=''):
     'holotype', 'mean of 12 analyses' -> {'codes': [...], 'n': 12 or None, 'holotype': bool}."""
     codes = re.findall(r'(?:sample|specimen|crystal|grain|fragment|analysis|analyses)\s*(?:no\.?|number|#)?\s*([A-Za-z]{0,6}[-–]?\d[\w\-–/.]*)', ctx, re.I)
     codes += re.findall(r'\(([A-Z]{1,6}[-–]?\d[\w\-–/]*)\)', ctx)
-    codes += re.findall(r'(?<=[a-z]) \(([A-Z]{2,4})\)', re.split(r'\.\s+(?=[A-Z])', ctx)[-1])   # 'beraunite (NM)': a sample tag, from the formula's own sentence only
+    sents = re.split(r'\.\s+(?=[A-Z])', ctx)                                                    # the context runs 40 characters into the formula: a short one ends inside it, and the last piece is then the NEXT sentence's first words
+    codes += re.findall(r'(?<=[a-z]) \(([A-Z]{2,4})\)', next((s_ for s_ in reversed(sents) if re.search(r'formula', s_, re.I)), sents[-1]))   # 'beraunite (NM)': a sample tag, from the formula's own sentence only
     codes += re.findall(r'(?:domain|crystal|grain|sample|zone|area|spot|type)\s+([A-Z]|[IVX]{1,4}|\d{1,2})\b', ctx, re.I)   # 'domain A', 'crystal II'
     codes += re.findall(r'(?<![\w-])([A-Z]{1,4}[-–][A-Z]*\d\w*|[A-Z]{2,6}\d{3,}[\w-]*)(?![\w-])', ctx)                  # 'A-WP1', 'NRM19331765'
+    tags = [c_.strip('.,;') for c_ in codes if len(c_) >= 1]                                                              # what names a sample outright; the words below may head a column but name nothing
     codes += [w for w in re.findall(r'\b([A-Z][a-zà-ÿ]{4,})\b', ctx) if w.lower() not in ('the', 'this', 'table', 'based', 'chemical', 'empirical', 'formula', 'analyses', 'electron', 'microprobe')]   # a locality or sample name
     n = None
     m = re.search(r'(?:mean|average)\s+of\s+(\d+)|(\d+)\s+(?:spot\s+)?analys[ei]s|n\s*=\s*(\d+)', ctx, re.I)
     if m:
         n = int(next(g for g in m.groups() if g))
-    return {'codes': [c_.strip('.,;') for c_ in codes if len(c_) >= 1], 'n': n, 'holotype': bool(re.search(r'holotype|type (?:specimen|material)', ctx, re.I)),
+    return {'codes': [c_.strip('.,;') for c_ in codes if len(c_) >= 1], 'tags': tags, 'n': n, 'holotype': bool(re.search(r'holotype|type (?:specimen|material)', ctx, re.I)),
             'holotype_words': holotype_words(text), 'domains': []}
 
 def headline_column(e, name, hints):
@@ -4071,10 +4340,10 @@ def species_lines(species, table_els, formula_els, ox_paper):
     essential = species['elements'] - {'H', 'O'} - set(EP.CALCULATED_ELEMENTS)
     gone = sorted(essential - table_els - formula_els)
     if gone:
-        L.append("  the ideal formula (Mindat: %s) carries %s, absent from both the wt%% table and the formula" % (_plain_html(species['formula']), ', '.join(gone)))
+        L.append(_note("  the ideal formula (Mindat: %s) carries %s, absent from both the wt%% table and the formula" % (_plain_html(species['formula']), ', '.join(gone))))
     for el, vs in ox_paper.items():
         if el in species['ox'] and vs and not (vs & species['ox'][el]):
-            L.append("  the formula writes %s; Mindat's ideal formula has %s" % ('/'.join('%s%d+' % (el, x) for x in sorted(vs)), '/'.join('%s%d+' % (el, x) for x in sorted(species['ox'][el]))))
+            L.append(_note("  the formula writes %s; Mindat's ideal formula has %s" % ('/'.join('%s%d+' % (el, x) for x in sorted(vs)), '/'.join('%s%d+' % (el, x) for x in sorted(species['ox'][el])))))
     return L
 
 def _plain_html(h):
@@ -4120,7 +4389,7 @@ def _derived_composition(ex, wt, species):
         return None
     lines = ['composition: no empirical formula sentence could be read from the paper; from its wt%% table on %s the tool derives %s [unverified]' % (EP._basis_label(ex['basis']), red.formula())]
     if conv:
-        lines.append('  ' + '; '.join(conv))
+        lines.append('  ' + _note('; '.join(conv)))
     lines += species_lines(species, set(k.element for k in cons), set(), {})
     lines.append('  not verifiable: compare the derived formula with the paper\'s by eye — the formula sentence takes a form the tool does not read')
     return {'ok': False, 'verified': False, 'lines': lines, 'formula': '', 'basis': ex['basis'], 'result': None, 'doubts': ['no formula read'], 'derived': red.formula(), 'wt': wt, 'counts': {}}
@@ -4254,6 +4523,24 @@ def _same_basis(a, b):
 # --- Gladstone–Dale: the optics against the composition and the density
 _GD_CATS = ('superior', 'excellent', 'good', 'fair', 'poor')
 
+def _gd_clause(seg):
+    """The text after a compatibility statement, cut down to the statement's own sentence and to the numbers that can be
+    its index: a figure caption or the page's running foot typeset into it taken out, the sentence ended, and the
+    constants the index was formed with removed."""
+    seg = re.sub(r'\bFig(?:ure|\.)?\s*\d+\.\s[^.]{0,160}\.\s', ' ', seg)              # the caption typeset into the sentence
+    # the page's running foot typeset into it as well — a DOI ('mgm.2021.99') or URL carries
+    # decimals that read as an index (0.2021 was taken from one); a page number cannot
+    seg = re.sub(r'(?:https?://|doi:?\s*|www\.)\S+|\b10\.\d{4,}/\S+', ' ', seg, flags=re.I)
+    # the sentence ends at '. Word', never at a decimal point — and the next sentence may open with the article, an
+    # abbreviation or a heading in capitals ('A crystal 0.12 × 0.08 mm', 'X-ray', 'TGA', 'CHEMICAL COMPOSITION'), whose
+    # first decimal is not the index; a lone capital is a symbol of this sentence ('calc. D is …')
+    end = re.search(r'\.\s+(?=[A-Z][a-z]|A\s|[A-Z]{2,}|[A-Z]-[a-z]|[α-ω(])', seg)
+    seg = seg[:end.start()] if end else seg
+    seg = re.sub(r'(?:\bk\s*\([^)]{1,12}\)|\bK\s?[pPcC]?\s+values?|\bconstants?(?:\s+(?:of|for)\s+\w+)?)\s*(?:of|=|is|was|¼)?\s*-?0?\.\d{2,4}', ' ', seg)   # 'k(UO3) = 0.118', 'a corrected Kp value of 0.253 for vanadyl': a constant the index was formed with, never the index
+    # 'where KP = 0.198 and KC = 0.200': the two constants printed on their own — but 'KP/KC = 0.010' is the index itself
+    seg = re.sub(r'(?<![/\w])(?<!/ )K\s?_?[pPcC]\s*(?:=|¼)\s*-?0?\.\d{2,4}', ' ', seg)
+    return seg
+
 def gd_statement(text):
     """The paper's own compatibility statement: {'ci': 1 − K_P/K_C as stated or None, 'category':
     Mandarino's word or None, 'sentence'}. The category word is taken only in the sentence that
@@ -4273,14 +4560,7 @@ def gd_statement(text):
             if derived is None and re.search(r'(?:refractive\s+ind\w+|\bn\b|n\s*ave|n\s*calc|n\s*mean|mean\s+index)', t[max(0, m.start() - 160):m.start()], re.I):
                 derived = t[max(0, m.start() - 120):m.end() + 60].strip()
             continue                                                    # 'n was calculated from the compatibility index': the index is an input here, not a result
-        seg = t[m.end():m.end() + 240]
-        seg = re.sub(r'\bFig(?:ure|\.)?\s*\d+\.\s[^.]{0,160}\.\s', ' ', seg)          # the caption typeset into the sentence
-        # the page's running foot typeset into it as well — a DOI ('mgm.2021.99') or URL carries
-        # decimals that read as an index (0.2021 was taken from one); a page number cannot
-        seg = re.sub(r'(?:https?://|doi:?\s*|www\.)\S+|\b10\.\d{4,}/\S+', ' ', seg, flags=re.I)
-        end = re.search(r'\.\s+(?=[A-Z][a-z]|[α-ω(])', seg)                            # the sentence ends at '. Word', never at a decimal point
-        seg = seg[:end.start()] if end else seg
-        seg = re.sub(r'(?:\bk\s*\([^)]{1,12}\)|\bK\s?[pPcC]?\s+values?|\bconstants?(?:\s+(?:of|for)\s+\w+)?)\s*(?:of|=|is|was|¼)?\s*-?0?\.\d{2,4}', ' ', seg)   # 'k(UO3) = 0.118', 'a corrected Kp value of 0.253 for vanadyl': a constant the index was formed with, never the index
+        seg = _gd_clause(t[m.end():m.end() + 240])
         num = re.search(r'(?<![\d.])(-?\s?0?\.\d{2,4})(?![\d]|\.\d)', seg)             # a CI, never the .907 of an index of 1.907, nor the '.2021' of 'mgm.2021.99'
         if num and out['ci'] is None:
             out['ci'] = float(num.group(1).replace(' ', '')); out['sentence'] = t[max(0, m.start() - 20):m.end() + min(len(seg), 120)].strip()
@@ -4299,7 +4579,7 @@ def gd_statement(text):
         seg = t[t.find(out['sentence'][:40]):][:400] if out['sentence'][:40] in t else out['sentence']
         k_ = re.search(r'compatib|K\s*_?[Pp]\s*/', seg, re.I)
         seg = seg[k_.start():] if k_ else seg                             # from the statement itself, not the 20 characters kept before it
-        seg = seg[:re.search(r'\.\s+(?=[A-Z][a-z])', seg).start()] if re.search(r'\.\s+(?=[A-Z][a-z])', seg) else seg
+        seg = _gd_clause(seg)                                             # the same clause the index was read from: a constant or the next sentence's decimal is no stated index
         for m_ in re.finditer(r'(?<![\d.])(-?\s?0?\.\d{2,4})(?![\d]|\.\d)\s*(?:\(\s*(superior|excellent|good|fair|poor)\s*\))?', seg):
             tail = seg[m_.end():m_.end() + 90]
             tail = tail[:re.search(r'(?<![\d.])-?\s?0?\.\d{2,4}', tail).start()] if re.search(r'(?<![\d.])-?\s?0?\.\d{2,4}', tail) else tail
@@ -4626,7 +4906,7 @@ def cell_consistency(text, counts=None, cif=None, D_calc=None, verified_formula=
         zs = [int(z_cif)] if z_cif and str(z_cif).isdigit() else []
     Z_paper = zs[0] if len(zs) == 1 and 1 <= zs[0] <= 64 else None
     hydrous = bool((counts or {}).get('H'))
-    best = None
+    best = None; dform = None
     for cc in sorted(cands, key=lambda c: 0 if c.context == 'powder' else 1):
         if _integer_axes(cc):
             continue
@@ -4634,7 +4914,17 @@ def cell_consistency(text, counts=None, cif=None, D_calc=None, verified_formula=
         variants = [{'a': cc.a, 'b': cc.b, 'c': cc.c, 'α': cc.al, 'β': cc.be, 'γ': cc.ga}]
         if cc.b is None and cc.c is not None and cc.ga is None:
             variants = [dict(variants[0], b=cc.a, γ='90'), dict(variants[0], b=cc.a, γ='120')]
+        elif cc.b is None and cc.c is not None and CL.num_val(cc.ga) in (90.0, 120.0) and all(not x or CL.num_val(x) == 90.0 for x in (cc.al, cc.be)):
+            variants = [dict(variants[0], b=cc.a)]                    # 'a = …, c = …, γ = 120°': the hexagonal cell with its angle stated and b left to the reader
         V_stated = CL.num_val(cc.V) if cc.V else None; Z = (CL.num_val(cc.Z) if cc.Z else None) or Z_paper
+        if len(variants) == 2 and cif_cell:
+            # γ was not printed: the .cif whose axes these are says which of the two it is (the sorted axes alone
+            # pass both, and the volumes are 13 % apart) — the other is kept only if the printed volume is its own
+            fl = [_cell_floats(v) for v in variants]; Vc = _volume(cif_cell)
+            if Vc and all(fl) and all(abs(x - y) / y <= 0.03 for x, y in zip(sorted([fl[0]['a'], fl[0]['b'], fl[0]['c']]), sorted([cif_cell['a'], cif_cell['b'], cif_cell['c']]))):
+                vv = [_volume(f_) or 0.0 for f_ in fl]
+                pick = min((0, 1), key=lambda q: abs(vv[q] - Vc))
+                variants = [v for q, v in enumerate(variants) if q == pick or (V_stated and abs(vv[q] - V_stated) / V_stated <= 0.003)]
         z_borrowed = not cc.Z                                          # a borrowed Z supports a verdict of agreement or a doubt, never a red line
         for v in variants:
             cell = _cell_floats(v)
@@ -4689,19 +4979,22 @@ def cell_consistency(text, counts=None, cif=None, D_calc=None, verified_formula=
             # from it vouches for it too; a density that does not is the formula's or Z's doubt, not the cell's
             d_ok = next((c[1] for c in checks if c[0] == 'D'), None)
             cell_status = 'unverified' if v_ok is False or cif_ok is False else 'agrees' if (v_ok or cif_ok or d_ok) else 'nooracle'
-            if D and not D_calc and anchored and 'D_formula' not in out:
-                # the paper prints no density: the one its own cell, Z and formula give (which is how a
-                # paper computes D_calc) stands in for the compatibility check — from an anchored cell only
-                out['D_formula'] = {'computed': D, 'Z': Z, 'label': Dlab}
             # the cell statement that stands: one that agrees, else an anchored one with doubts, else a red one
             # (anchored by construction), else a variant whose printed volume the axes do not give (the wrong γ)
             score = (0 if cif_ok else 1 if cif_ok is None else 2,        # a three-mineral paper (I002957): the cell the .cif's axes vouch for is this entry's, whatever the others reproduce
                      0 if status == 'agrees' else 1 if status == 'unverified' and anchored else 2 if status == 'disagrees' else 3,
                      0 if cc.context == 'powder' else 1)
+            if D and not D_calc and anchored and (dform is None or score < dform[0]):
+                # the paper prints no density: the one its own cell, Z and formula give (which is how a
+                # paper computes D_calc) stands in for the compatibility check — from an anchored cell only,
+                # and from the statement that stands best (a γ variant whose printed volume fails is not it)
+                dform = (score, {'computed': D, 'Z': Z, 'label': Dlab})
             if best is None or score < best[0]:
                 best = (score, cc, cell, V, V_stated, Z, D, checks, cif_ok, status, '; '.join(detail), cell_status, anchored, z_note)
     if best is None:
         return dict(out, status='none')
+    if dform:
+        out['D_formula'] = dform[1]
     _, cc, cell, V, V_stated, Z, D, checks, cif_ok, status, detail, cell_status, anchored, z_note = best
     z_borrowed_best = not cc.Z
     src = {'powder': 'powder', 'single': 'single-crystal'}.get(cc.context, 'stated')
@@ -4976,7 +5269,7 @@ def verify(ex, text, cif=None, comp=None, bv=None, powder=None, coords=None):
             _set(f, 'gd', 'nooracle', None, 'no n read to form K_P' if not n_ else (gd.get('detail') or 'no density, or no wt% table, to form K_C'))
     lines += _section(gd['lines'])
     try:
-        lines += _section(gd_grid(ex, comp, gd_statement(text), cif))
+        lines += _section(gd_grid(ex, comp, gd_statement(text), cif, gd=gd))
     except Exception:
         pass
     # the cell against itself and the density
@@ -5514,8 +5807,12 @@ def ideal_wt_check(text, ex):
             places.update({(norm(c), float(v)): len(v.split('.')[1]) for c, v in vals})
             if m.group(2):
                 tot = sum(float(v) for _c, v in vals)
-                if abs(tot - float(m.group(2))) > 0.011 * len(vals):
-                    stated.append(('total', float(m.group(2)), 'the text (the values listed add to %.2f)' % tot))
+                # every value is rounded to its last printed digit, and so is the total: n values to one decimal may add
+                # to 0.05·n (+ 0.05) off the total with nothing wrong in the list
+                slack = sum(0.5 * 10 ** -len(v.split('.')[1]) for _c, v in vals) + 0.5 * 10 ** -len(m.group(2).split('.')[1])
+                if abs(tot - float(m.group(2))) > max(0.011 * len(vals), slack + 0.001):
+                    stated.append(('total', float(m.group(2)), 'the text (the values listed add to %.*f)' % (max(len(v.split('.')[1]) for _c, v in vals), tot)))
+                    places[('total', float(m.group(2)))] = len(m.group(2).split('.')[1])
             break
     e = ex.get('epma') or {}
     hx = next((x for h, x in (e.get('head_cells') or []) if h.lower().startswith('ideal')), None)
@@ -5563,13 +5860,17 @@ def ideal_wt_check(text, ex):
         if c == 'total':
             m_ = re.search(r'add to ([\d.]+)', where)
             if m_:
-                L.append('the ideal wt%% listed in the text add to %s vs the total printed, %.2f' % (m_.group(1), v))
+                L.append('the ideal wt%% listed in the text add to %s vs the total printed, %.*f' % (m_.group(1), places.get(('total', v), 2), v))
             continue
         key = next((k for k in shown if norm(k) == c), None)
         if key is None or (c, v, where) in seen:
             continue
         seen.add((c, v, where))
-        d = places.get((c, v), 2)
+        d = places.get((c, v))
+        if d is None:
+            # a table cell reaches here as a number, its printed form gone: the decimals it still shows are the fewest it
+            # can have been printed with (70.4 may be '70.4' or '70.40'), and a column printed to one decimal is held to that
+            d = min(3, max(1, len(repr(float(v)).split('.')[-1].rstrip('0'))))
         if abs(shown[key] - v) > 0.5 * 10 ** -d + 0.015:            # the rounding of the value as printed: 30.3 is not 30.03, but 30.0 is
             L.append('%s %s in %s vs %.2f from the ideal formula' % (c, ('%.' + str(d) + 'f') % v, where, shown[key]))
     L = [x for x in L if x]
@@ -5630,6 +5931,10 @@ def _valences(counts, ox, ex, species, ftxt):
             states = set(ox[el]) if isinstance(ox[el], (set, frozenset, list, tuple)) else {ox[el]}
             if len(states) > 1:
                 return None, '%s is printed in two valence states, and their counts are summed as one' % el
+            # one state by its superscript and another by its group — U5+ beside (UO2), As3+ beside (AsO4): two states again
+            other = sorted({re.search(pat, ftxt).group(0).strip('()') for pat, e_, q in _POLY if e_ == el and q != int(next(iter(states))) and re.search(pat, ftxt)})
+            if other:
+                return None, '%s is printed in one valence state by its superscript (%+d) and in another by its group (%s), and their counts are summed as one' % (el, int(next(iter(states))), ', '.join(other))
             val[el] = int(next(iter(states))); src[el] = 'the formula'; continue
         poly = [(re.search(pat, ftxt).group(0).strip('()'), q) for pat, e_, q in _POLY if e_ == el and re.search(pat, ftxt)]
         if poly:
@@ -5671,6 +5976,9 @@ def charge_balance_check(text, ex, comp=None):
     if _issues or re.search(r'\d\s+\d', ftxt) or ftxt.count('(') != ftxt.count(')') or ftxt.count('[') != ftxt.count(']') \
             or max(counts.values()) > 100 or re.search(r'[\)\]]\s?[1-9]\d\.\d', ftxt):          # ')61.02': a Σ the text layer printed as 6                          # a text layer that lost its brackets and sums; '1.708H2O' read as 1.7 thousand H2O
         return []                                                    # not read whole: no sum
+    mol = re.search(r'[·⋅•∙]\s?\(?\d*\.?\d*\s?\(?(C\d*H\d+|NH3|N2|H2S)(?![a-z0-9])', ftxt)
+    if mol:                                                          # a clathrate's guest ('·0.50CH4'): its atoms are not ions of the framework
+        return ['charge balance: not summed — the formula carries a neutral molecule after the dot (%s), whose atoms take no formal charge' % mol.group(1)]
     counts = dict(counts)
     # an amphibole's site letters — 'A(K0.61…)0.88 BCa2.00 C(Fe2+…) T(Si…) W[(OH)…]' — are not carbon, boron, tungsten: a bare
     # letter before a bracket or an element, in a formula that has two or more such markers
@@ -5714,23 +6022,32 @@ def charge_balance_check(text, ex, comp=None):
     return []
 
 
-def gd_grid(ex, comp, stmt, cif=None):
+def gd_grid(ex, comp, stmt, cif=None, gd=None):
     """Every compatibility index the paper states, against every way of forming it: K_C from the analysis and from the
     ideal formula, K_P from each density the paper prints and from Z·M/V of the .cif with either formula's mass. The
     nearest is named and whether it reproduces the statement (±0.005) — information beside gd_check's verdict, so a
-    statement no combination reproduces is visible as such. -> lines."""
+    statement no combination reproduces is visible as such. K_C of the analysis is the one gd_check (`gd`, its result)
+    reproduced the paper on — that set and class constant have proved themselves — else that of a COMPLETE set; an
+    analysis read short of its total gives no K_C here, and a statement is then never called unreproducible. -> lines."""
     from pxrd_review import gd as GD
     o = ex.get('optics') or {}; n = o.get('n')
     all_ = [x for x in (stmt or {}).get('all') or [] if x.get('ci') is not None]
     if not n or not all_:
         return []
-    kcs = []
+    kcs = []; used = ''; why = None
     try:
-        sets, _why = _gd_wt_sets(ex, comp)
-        if sets:
+        gd = gd if gd is not None else gd_check(ex, comp, stmt)
+        sets, why_ = _gd_wt_sets(ex, comp)
+        if (gd.get('status') or {}).get('optics.n') == 'agrees' and gd.get('KC'):
+            kcs.append(('the analysis', gd['KC']))
+            with_ = re.search(r'; with (.+)$', gd.get('detail') or '')
+            used = ' (%s)' % with_.group(1) if with_ else ''                # the class constant the paper's own index was reproduced on
+        elif sets and sets[0][1]:                                          # complete: every constant known, the whole totals 100
             kc, _rows = GD.kc({c: v for c, v in sets[0][0].items() if v})
             if kc:
                 kcs.append(('the analysis', kc))
+        else:
+            why = why_                                                     # short of its total, or a constituent without a constant: the reader's limit
     except Exception:
         pass
     text = ex.get('_text') or ''
@@ -5761,12 +6078,15 @@ def gd_grid(ex, comp, stmt, cif=None):
             pass
     if not dens:
         return []
-    L = ['Gladstone–Dale, the statements one by one (K_C %s; n %.4f):' % ('; '.join('%.4f from %s' % (kc, lab) for lab, kc in kcs), n)]
+    L = ['Gladstone–Dale, the statements one by one (K_C %s%s; n %.4f):' % ('; '.join('%.4f from %s%s' % (kc, lab, used if lab == 'the analysis' else '') for lab, kc in kcs),
+                                                                            '; none from the analysis — %s' % why if why else '', n)]
     for x in all_:
         grid = [(1 - ((n - 1) / D) / kc, klab, dlab) for klab, kc in kcs for dlab, D in dens]
         ci, klab, dlab = min(grid, key=lambda g: abs(g[0] - x['ci']))
         gap = abs(ci - x['ci'])
         verdict = 'reproduced' if gap <= 0.005 else ('within 0.03, the constants\' slack' if gap <= 0.03 else 'reproduced by no combination [unverified]')
+        if gap > 0.03 and why:
+            verdict = 'no K_C of the analysis to try it on (information)'   # the analysis could not be read whole: not a doubt about the statement
         for_ = x.get('for')
         if gap <= 0.03 and for_ in ('empirical', 'ideal', 'endmember', 'simplified') and ((for_ == 'empirical') != (klab == 'the analysis')):
             verdict += ' — but with K_C of %s, not of the %s formula it is stated for' % (klab, for_)
@@ -5845,7 +6165,20 @@ def epma_table_lint(ex, text):
 
 
 DOM_CLEAR = 0.30          # a leader ahead of the runner-up by more than this share of the two together is not in doubt
-_SITE_GROUP = re.compile(r'\(((?:[A-Z][a-z]?(?:\d\+|\+)?\s?\d*\.\d+\s*){2,})\)')
+_SITE_GROUP = re.compile(r'\(((?:[A-Z][a-z]?(?:\d\+|\+)?\s?\d*\.\d+(?:\+\d)?\s*){2,})\)')   # the ICDD form carries a valence AFTER its count: 'Fe0.52+3Al0.48'
+
+
+_ONE_VALENCE = {'Li': 1, 'Na': 1, 'K': 1, 'Rb': 1, 'Cs': 1, 'Mg': 2, 'Ca': 2, 'Sr': 2, 'Ba': 2, 'Zn': 2, 'Cd': 2, 'Ni': 2, 'Al': 3, 'Ga': 3, 'Sc': 3, 'Y': 3,
+                'La': 3, 'Nd': 3, 'Si': 4, 'Ti': 4, 'Zr': 4, 'Hf': 4, 'Th': 4, 'Nb': 5, 'Ta': 5, 'W': 6}
+
+def _mixed_valence_site(els):
+    """Does a site written with a valence superscript hold more than one charge? [(element, count, valence or 0)]. Its
+    un-superscripted members count at the one valence they take in minerals; one that takes several leaves it open, and
+    an open question beside a stated valence is a mixed site."""
+    if not any(q for _el, _n, q in els):
+        return False
+    vs = [q or _ONE_VALENCE.get(el) for el, _n, q in els]
+    return None in vs or len(set(vs)) > 1
 
 
 def dominance_check(text, ex, cif=None):
@@ -5859,32 +6192,50 @@ def dominance_check(text, ex, cif=None):
     if not fs:
         return []
     ftxt = fs[0][0]
-    rows = {}
+    rows = {}; rows_q = {}; n_rows = {}
     for r in (ex.get('epma') or {}).get('rows') or []:
         try:
             k = EP.parse_constituent('N2H8O' if r['constituent'] == '(NH4)2O' else r['constituent'])
         except Exception:
             continue
+        if r.get('mean'):
+            n_rows[k.element] = n_rows.get(k.element, 0) + 1
+            if k.kind == 'oxide' and abs(k.charge - round(k.charge)) < 0.01:
+                rows_q.setdefault((k.element, int(round(k.charge))), r)
         if k.element not in rows and r.get('mean'):
             rows[k.element] = r
+    def row_of(el, q):
+        # an element the table analyses in two states (FeO and Fe2O3): the row of the state the site prints, or none
+        return rows.get(el) if n_rows.get(el, 0) <= 1 or not q else rows_q.get((el, q))
     L = []
-    for m in _SITE_GROUP.finditer(_journal_to_icdd(ftxt).replace(' ', '')):
-        parts = re.findall(r'([A-Z][a-z]?)(?:\d\+|\+)?(\d*\.\d+)', m.group(1))
-        els = [(el, float(n)) for el, n in parts if el in EP.ATOMIC_WEIGHTS and el not in ('O', 'H', 'F', 'Cl')]
+    icdd = _journal_to_icdd(ftxt).replace(' ', '')
+    for m in _SITE_GROUP.finditer(icdd):
+        parts = re.findall(r'([A-Z][a-z]?)(?:\d\+|\+)?(\d*\.\d+)(?:\+(\d))?', m.group(1))
+        els = [(el, float(n), int(q or 0)) for el, n, q in parts if el in EP.ATOMIC_WEIGHTS and el not in ('O', 'H', 'F', 'Cl')]
         if len(els) < 2:
             continue
         els.sort(key=lambda t: -t[1])
-        (A, a), (Bel, b) = els[0], els[1]
+        (A, a, qa), (Bel, b, qb) = els[0], els[1]
         if a + b <= 0 or (a - b) / (a + b) > DOM_CLEAR or A == Bel or a < 0.2:
             continue                                                  # a site of traces (leader under 0.2 apfu) defines nothing
-        site = '(' + ''.join('%s%g' % t for t in els[:4]) + ('…' if len(els) > 4 else '') + ')'
-        ra, rb = rows.get(A), rows.get(Bel)
+        site = '(' + ''.join('%s%s%g' % (el_, '%d+' % q_ if q_ else '', n_) for el_, n_, q_ in els[:4]) + ('…' if len(els) > 4 else '') + ')'
+        ra, rb = row_of(A, qa), row_of(Bel, qb)
+        # an element the formula prints in two states off ONE row of the table: the split is a calculation, and the row's
+        # scatter is not that of either state — its site is reported, never as a finding
+        split = [el_ for el_, q_ in ((A, qa), (Bel, qb)) if q_ and n_rows.get(el_, 0) <= 1 and len(set(re.findall(r'(?<![A-Za-z])' + el_ + r'\d*\.\d+\+(\d)', icdd))) > 1]
+        A, Bel = A + ('%d+' % qa if qa else ''), Bel + ('%d+' % qb if qb else '')
         # an s.d. above 30 % of its mean is a misread column (or an analysis no margin survives): no judgement on it
         if ra and rb and ra.get('sd') and rb.get('sd') and ra['sd'] <= 0.3 * ra['mean'] and rb['sd'] <= 0.3 * rb['mean']:
             sa, sb = a * ra['sd'] / ra['mean'], b * rb['sd'] / rb['mean']
             sig = math.sqrt(sa * sa + sb * sb)
             z = (a - b) / sig if sig else 99
-            if z < 1.0:
+            if z < 1.0 and split:
+                L.append('%s: %s leads %s by %.3f apfu, %.1fσ of the analytical scatter (±%.3f) — %s is divided between two valence states by calculation, which the scatter of its one row does not cover (information)' % (site, A, Bel, a - b, z, sig, split[0]))
+            elif z < 1.0 and _mixed_valence_site(els):
+                # a site written with valence states: its dominant constituent is taken valency group by valency group, which a
+                # comparison of the two leading species is not — reported, never as a finding
+                L.append('%s: %s leads %s by %.3f apfu, %.1fσ of the analytical scatter (±%.3f) — the site holds more than one valence state, so the leading species alone does not name its dominant constituent (information)' % (site, A, Bel, a - b, z, sig))
+            elif z < 1.0:
                 L.append('%s: %s leads %s by %.3f apfu vs the analytical scatter ±%.3f (%.1fσ) — the dominant constituent is not established by the analysis' % (site, A, Bel, a - b, sig, z))
             elif z < 2.0:
                 L.append('%s: %s leads %s by %.3f apfu, %.1fσ of the analytical scatter (±%.3f) (information)' % (site, A, Bel, a - b, z, sig))
@@ -6174,16 +6525,21 @@ def site_scattering_check(path, ex, cif=None):
                     reads.append((g, e, atoms))
             if not reads:
                 continue
-            # the calculated column: the values under a 'Calculated' header word, else any value a population reproduces
+            # the calculated column: the values under a 'Calculated' header word, else any value a population reproduces.
+            # A value under a 'Refined' header, or one carrying an esd, is a measurement — never the calculated column;
+            # and a value that merely comes NEAR the population's electrons is called a wrong calculated one only under
+            # a 'Calculated' header (a table of refined scattering alone has such a value in every row)
+            d_calc = lambda v: min([abs(v[0] - x) for x in tb['hx_calc']] or [1e9])
+            d_ref = lambda v: min([abs(v[0] - x) for x in tb['hx_ref']] or [1e9])
+            headed = [v for v in r['values'] if d_calc(v) < 60 and d_calc(v) <= d_ref(v)]
+            pool = headed or [v for v in r['values'] if '(' not in v[2] and not (d_ref(v) < 45 and d_ref(v) < d_calc(v))]
             match = None; near = None
-            pool = [v for v in r['values'] if min(abs(v[0] - x) for x in tb['hx_calc']) < 60] if tb['hx_calc'] else r['values']
-            pool = pool or r['values']
             for v in pool:
                 for g, e, atoms in reads:
                     ok, conv = _ss_match(v[1], e, atoms)
                     if ok:
                         match = (v, g, e, atoms, conv); break
-                    if abs(v[1] - conv) <= SS_NEAR * conv and (near is None or abs(v[1] - conv) < abs(near[0][1] - near[4])):
+                    if headed and '(' not in v[2] and abs(v[1] - conv) <= SS_NEAR * conv and (near is None or abs(v[1] - conv) < abs(near[0][1] - near[4])):
                         near = (v, g, e, atoms, conv)
                 if match:
                     break
@@ -6218,8 +6574,12 @@ def site_scattering_check(path, ex, cif=None):
                     got = _cif_site_electrons(st, r['label'])
                     if got and atoms > 0:
                         per_fu = abs(conv - e) < 1e-9                    # the paper's number is per formula unit: per atom = over the site's atoms
-                        e_print = ref[1] / atoms if per_fu else ref[1]
                         e_cif = got[0]
+                        # … or over the sites the row stands for (a partly occupied site whose vacancy is not written has fewer
+                        # atoms than sites), or the refined value is per site already beside a per-formula calculated one (the
+                        # layout the refined-vs-calculated test above allows): the reading nearest the .cif is the one compared
+                        n_sites = max(1, math.ceil(atoms - 0.06))
+                        e_print = min(({ref[1], ref[1] / atoms, ref[1] / n_sites} if per_fu else {ref[1]}), key=lambda x: abs(e_cif - x) / x if x > 0 else 1e9)
                         if e_print > 0:
                             dd = (e_cif - e_print) / e_print
                             if abs(dd) > SS_CIF_FLAG:
@@ -6237,7 +6597,30 @@ def site_scattering_check(path, ex, cif=None):
 
 
 _EPFU_SENT = re.compile(r'(?:[^.]|\.(?=\d))*?(?:electrons per formula unit|\bepfu\b|electrons per site|\beps\b)(?:[^.]|\.(?=\d))*\.', re.I)
+_EPFU_KEY = re.compile(r'electrons per formula unit|\bepfu\b|electrons per site|\beps\b', re.I)
+_EPFU_STOP = re.compile(r'\.(?!\d)')                                  # a period that ends a sentence: not a decimal point
 EPFU_TOL = 0.005          # a stated electron count against the formula's: half a per cent (the coefficients' rounding)
+
+
+def _epfu_sentences(t):
+    """The sentences of `t` that carry an electron count's unit — what `_EPFU_SENT.finditer` matches, found from the
+    KEYWORD outwards. The pattern itself rescans from every start position up to the next sentence-ending period, and
+    a decimal point is not one: over pages of table numbers (a manuscript's tables come cell after cell with no
+    period between them) that is quadratic. One pass here."""
+    pos = 0
+    while True:
+        m = _EPFU_KEY.search(t, pos)
+        if not m:
+            return
+        start = pos
+        for s_ in _EPFU_STOP.finditer(t, pos, m.start()):
+            start = s_.end()
+        stop = _EPFU_STOP.search(t, m.end())
+        end = stop.end() if stop else t.rfind('.', m.end()) + 1       # no sentence end left: up to the last period there is
+        if end <= 0:
+            return
+        yield t[start:end]
+        pos = end
 
 
 def _formula_electrons(counts):
@@ -6256,6 +6639,8 @@ def epfu_lines(text, ex):
     one that no formula read gives is left alone (the paper's convention may be another, the formula another still).
     -> lines (the head first) or []."""
     t = (text or '').replace('\xa0', ' ')
+    if not _EPFU_KEY.search(t):
+        return []
     forms = []
     try:
         forms = _formulas(t, (ex or {}).get('name') or '')
@@ -6264,8 +6649,7 @@ def epfu_lines(text, ex):
     if not forms:
         return []
     L = []; seen = set()
-    for m in _EPFU_SENT.finditer(t):
-        sent = m.group(0)
+    for sent in _epfu_sentences(t):
         if re.search(r'per site|\beps\b', sent, re.I) and not re.search(r'per formula', sent, re.I):
             continue                                                      # a per-site count: the table check's business
         nums = [float(x) for x in re.findall(r'(?<![\d.])(\d{2,4}(?:\.\d{1,2})?)(?![\d.%])', sent) if 20 <= float(x) <= 5000]
@@ -6358,50 +6742,128 @@ def comparison_2v(path, name, with_others=False):
     return (out, others) if with_others else out
 
 
-def optics_2v_lines(text, table=(), others=()):
+def _2v_of(a, b, g):
+    """2Vz in degrees from the three indices (cos²Vz = (1/β² − 1/γ²)/(1/α² − 1/γ²)), or None unless α < β < γ."""
+    if not a < b < g:
+        return None
+    c2 = (1 / b ** 2 - 1 / g ** 2) / (1 / a ** 2 - 1 / g ** 2)
+    return 2 * math.degrees(math.acos(math.sqrt(c2))) if 0 <= c2 <= 1 else None
+
+
+def _2v_span(sa, sb, sg):
+    """(lowest, highest) acute 2V the indices AS PRINTED allow, each standing for anything within half a unit of its
+    last printed decimal. 2Vz rises with β and falls with α and γ, so the corners of that box bound it. At a
+    birefringence of 0.025 the third decimal alone moves 2V by ±5°, at 0.008 by ±17°; where the rounding can close β
+    onto α or γ any angle follows."""
+    half = lambda s_: 0.5 * 10 ** -len(s_.split('.')[1])
+    vs = [_2v_of(float(sa) + i * half(sa), float(sb) + j * half(sb), float(sg) + k * half(sg)) for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)]
+    if any(v is None for v in vs):
+        return 0.0, 90.0
+    lo, hi = min(vs), max(vs)
+    if lo <= 90 <= hi:
+        return min(lo, 180 - hi), 90.0
+    return tuple(sorted((min(lo, 180 - lo), min(hi, 180 - hi))))
+
+
+_2V_RANGE = re.compile(r'^\s*(?:[–−-]|to)\s*(\d{1,3}(?:\.\d)?)(?![\d.])')                    # '2V = 20–35°': the value read is one end of a range
+_2V_SPECIES = re.compile(r'\b([A-Za-z][a-z]{3,}ite)\b')
+_2V_CONTRAST = re.compile(r'\b(?:which ha(?:s|ve)|whereas|while|unlike|compared|comparison|contrast|than|differs? from|distinguished from|distinct from)\b', re.I)
+
+
+def _2v_of_another(t, m, name):
+    """Is the 2V matched at `m` another mineral's — 'distinguished from otherite, which has 2V = 40°', 'Otherite has
+    2V = 40°', '2V = 40° for otherite'? The sentence up to the value names a species that is not the paper's own, with
+    a word of contrast or (the own name known) with the own name nowhere in it; or the value is followed by 'for / in /
+    of' and such a species. The name must stand right before the value — a sentence that opens with a species and
+    reaches its 2V after the indices is a description, the paper's own as a rule — and a species the text names as
+    often as the 'own' one is taken for the paper's subject (the name reader can pick a relative off the title)."""
+    own = re.sub(r'-\(.*\)$', '', name or '').lower().strip()
+    low = None
+    def is_own(w):
+        nonlocal low
+        if not own:
+            return False
+        if w.lower() in own:
+            return True
+        low = low if low is not None else t.lower()
+        return low.count(w.lower()) >= low.count(own)
+    before = t[max(0, m.start() - 240):m.start()]
+    cuts = [x.end() for x in re.finditer(r'[.;]\s+(?=[A-Z])', before)]
+    before = before[cuts[-1]:] if cuts else before
+    found = [x for x in _2V_SPECIES.finditer(before) if x.group(1).lower() not in _NOT_MINERALS]
+    names = [x.group(1) for x in found]
+    contrast = bool(_2V_CONTRAST.search(before))
+    if names and len(before) - found[-1].end() <= 40 and not is_own(names[-1]) and (contrast or (own and not any(is_own(w) for w in names))):
+        return True
+    a_ = re.match(r'^[\s°)\]]{0,4}(?:for|in|of)\s+(?:the\s+)?(?:synthetic\s+)?([A-Za-z][a-z]{3,}ite)\b', t[m.end():m.end() + 50])
+    return bool(a_ and (own or contrast) and a_.group(1).lower() not in _NOT_MINERALS and not is_own(a_.group(1)))
+
+
+def optics_2v_lines(text, table=(), others=(), name=None):
     """2V as the text states it, in every place, against itself and against the value the three indices give
     (cos²Vz = (1/β² − 1/γ²)/(1/α² − 1/γ²)): two stated values more than 5° apart are a finding; a stated value more than
     15° from the computed one is information (the indices' rounding moves 2V a lot). `table`: the values a comparison
     table gives this mineral (`comparison_2v`), counted as stated; `others`: the other columns' values of that row, which
-    the linear text presents as this paper's and are dropped. -> lines (the head first)."""
+    the linear text presents as this paper's and are dropped. Like is compared with like: an estimate, a range and a 2V
+    the sentence gives ANOTHER mineral (`name` = the paper's own) are listed and not compared, a table value labelled
+    measured is a measured one, and a calculated 2V is held to what the printed precision of the indices allows
+    (`_2v_span`). -> lines (the head first)."""
     t = (text or '').replace('\xa0', ' ')
     for glyph, ch in (('\uf061', 'α'), ('\uf062', 'β'), ('\uf067', 'γ'), ('\uf0b0', '°'), ('\uf077', 'ω'), ('\uf065', 'ε')):   # a Symbol font's private-use glyphs in the text layer
         t = t.replace(glyph, ch)
-    stated = []
+    stated = []; waves = set()
     for m in _2V.finditer(t):
         v = float(m.group(3))
         if 5 <= v <= 90:                                                # '2V' read off a stray '2 °' is not an angle
             q = (m.group(1) or m.group(2) or '').lower().rstrip('.')
             if any(abs(v - o) < 0.05 for o in others or ()) and not any(abs(v - o) < 0.05 for o, _q, _s in table or ()):
                 continue                                                # another mineral's column of the comparison table
-            stated.append((v, 'calc' if q.startswith('calc') else 'meas' if q.startswith(('meas', 'obs')) else q or ''))
+            q = 'calc' if q.startswith('calc') else 'meas' if q.startswith(('meas', 'obs')) else q or ''
+            rng = _2V_RANGE.match(t[m.end():m.end() + 12])
+            if _2v_of_another(t, m, name):
+                q = 'another mineral'
+            elif rng and float(rng.group(1)) > v and not q.startswith('calc'):
+                q = 'range to %s°' % rng.group(1)
+            w_ = re.search(r'(\d{3})\s*nm\b', t[m.end():m.end() + 30])
+            if w_ and q in ('', 'meas'):
+                waves.add(w_.group(1))                                  # a 2V per wavelength: the dispersion, not two statements of one value
+            stated.append((v, q))
     for v, q, src in table or ():
         if not any(abs(v - v0) < 0.05 for v0, _q in stated):
             stated.append((v, ('%s, %s' % (q, src)) if q else src))
-    calc = None
-    m = _ABG.search(t)
-    if m:
-        a, b, g = (float(x) for x in m.groups())
-        if a < b < g:
-            c2 = (1 / b ** 2 - 1 / g ** 2) / (1 / a ** 2 - 1 / g ** 2)
-            if 0 <= c2 <= 1:
-                vz = 2 * math.degrees(math.acos(math.sqrt(c2)))
-                calc = (min(vz, 180 - vz), '+' if vz < 90 else '−', a, b, g)
+    calc = None; spans = []
+    for k_, m in enumerate(_ABG.finditer(t)):                           # every set of indices printed (two wavelengths, two crystals): the first is the one reported on
+        vz = _2v_of(*(float(x) for x in m.groups()))
+        if vz is not None:
+            spans.append(_2v_span(*m.groups()))
+            if k_ == 0:
+                calc = (min(vz, 180 - vz), '+' if vz < 90 else '−') + tuple(float(x) for x in m.groups())
     if not stated and calc is None:
         return []
     L = []
-    meas = sorted({v for v, q in stated if not q.startswith('calc')})
-    if not any(q in ('', 'meas') for v, q in stated) and any('Table' in q for v, q in stated):
-        meas = sorted({v for v, q in stated})                           # the text gives only a calculated 2V: the table's bare value must be it
+    mine = lambda q: q != 'another mineral' and not q.startswith('range')   # this mineral's 2V, as one value
+    own = lambda q: mine(q) and q != 'est'                              # … and no estimate: what a second statement of the same 2V has to repeat
+    meas = sorted({v for v, q in stated if own(q) and not q.startswith('calc')})
+    if not any(q == '' or q.startswith('meas') for v, q in stated) and any(q.startswith('Table') for v, q in stated):
+        meas = sorted({v for v, q in stated if own(q)})                 # the text gives only a calculated 2V: the table's bare value must be it
     several = len(set(re.findall(r'IMA\s*(20\d\d[-–]\d{2,3}[a-z]?)', t))) >= 2      # a paper describing two minerals states two 2V: information, not a difference
     if len(meas) >= 2 and meas[-1] - meas[0] > TWO_V_APART:
-        L.append('2V is given as %s in different places%s' % (' vs '.join('%g°' % v for v in meas), ' (information: the paper describes more than one mineral)' if several else ''))
+        # the downgrades end in the mark a reader of these lines takes an information line by — ' vs ' alone makes a finding
+        L.append('2V is given as %s in different places%s' % (' vs '.join('%g°' % v for v in meas), ' — the paper describes more than one mineral (information)' if several
+                                                               else ' — the text gives 2V at more than one wavelength (information)' if len(waves) >= 2 else ''))
     if calc is not None:
-        # a 2V the paper says it CALCULATED from these indices must follow from them: 3° is the rounding of the indices
-        wrong_calc = [v for v, q in stated if q.startswith('calc') and abs(v - calc[0]) > 3.0]
+        # a 2V the paper says it CALCULATED from these indices must follow from them — from the indices as printed, each good
+        # to half a unit of its last decimal (which at low birefringence is tens of degrees of 2V), and 3° beyond that
+        wrong_calc = [v for v, q in stated if q.startswith('calc') and abs(v - calc[0]) > 3.0 and not any(lo - 3.0 <= v <= hi + 3.0 for lo, hi in spans)]
         if wrong_calc:
             L.append('2V(calc) %s stated vs %.1f° from the indices α %.3f, β %.3f, γ %.3f — the calculated value does not follow from the indices printed' % (', '.join('%g°' % v for v in wrong_calc), calc[0], calc[2], calc[3], calc[4]))
-        far = [v for v, q in stated if not q.startswith('calc') and abs(v - calc[0]) > TWO_V_CALC]
+        # … and one that differs from the printed indices' own value yet lies inside what their rounding allows is still
+        # reported, as what it is: the two numbers side by side, and the span that covers them
+        round_calc = [v for v, q in stated if q.startswith('calc') and abs(v - calc[0]) > 3.0 and v not in wrong_calc]
+        if round_calc and spans:
+            L.append('2V(calc) %s stated vs %.1f° from the indices α %.3f, β %.3f, γ %.3f — inside what the last printed decimal of the indices allows (%.0f–%.0f°) (information)'
+                     % (', '.join('%g°' % v for v in round_calc), calc[0], calc[2], calc[3], calc[4], spans[0][0], spans[0][1]))
+        far = [v for v, q in stated if mine(q) and not q.startswith('calc') and abs(v - calc[0]) > TWO_V_CALC]
         if far:
             L.append('2V from the indices α %.3f, β %.3f, γ %.3f is %.1f° (%s); the text gives %s (information: the indices\' rounding moves it)' % (calc[2], calc[3], calc[4], calc[0], calc[1], ', '.join('%g°' % v for v in far)))
     if not L:
@@ -6477,24 +6939,36 @@ def check_paper(pdf, cif=None, out_dir=None):
         out['lines'] += out['composition']['lines']
     elif ex.get('epma'):
         out['lines'].append('composition: an analytical table was read but no empirical formula sentence was found to check it against')
-    try:
-        ex['_text'] = text
-        out['lines'] += _section(ideal_wt_check(text, ex))
-        out['lines'] += _section(charge_balance_check(text, ex, out['composition']))
-        out['lines'] += _section(epma_table_lint(ex, text))
-        out['lines'] += _section(dominance_check(text, ex, cif))
-        out['lines'] += _section(site_scattering_check(pdf, ex, cif))
-        out['lines'] += _section(epfu_lines(text, ex))
+    ex['_text'] = text
+    def _each(what, fn):
+        # a check that fails never takes the paper check down with it — nor the checks after it, and it says so where
+        # the report is read (the lines), not only in the notes
+        try:
+            out['lines'] += fn() or []
+        except Exception as e_:
+            ex['notes'].append('%s: the check was not run (%s)' % (what, str(e_)[:80]))
+            out['lines'].append('%s: the check was not run (%s: %s) (information)' % (what, type(e_).__name__, str(e_)[:80]))
+    def _2v_section():
         own_2v, other_2v = comparison_2v(pdf, ex.get('name'), with_others=True)
-        out['lines'] += _section(optics_2v_lines(text, own_2v, other_2v))
+        return _section(optics_2v_lines(text, own_2v, other_2v, ex.get('name')))
+    def _ci_line():
         o_ = ex.get('optics') or {}
         if o_.get('n') and not (gd_statement(text) or {}).get('ci') and not re.search(r'compatib', text, re.I):
-            out['lines'].append('compatibility index: none is stated although the refractive indices (n = %.3f) allow one (information)' % o_['n'])
+            return ['compatibility index: none is stated although the refractive indices (n = %.3f) allow one (information)' % o_['n']]
+    def _ratio_section():
         idf_ = ideal_formula(text)
         if idf_ and ex.get('epma'):
-            out['lines'] += _section(basis_free_ratios(ex, idf_[1], (ex.get('epma') or {}).get('n_points')))
-    except Exception as e_:                                          # a reader that fails never takes the check down with it
-        ex['notes'].append('the ideal-formula checks were not run (%s)' % str(e_)[:80])
+            return _section(basis_free_ratios(ex, idf_[1], (ex.get('epma') or {}).get('n_points')))
+    for what_, fn_ in (('ideal formula', lambda: _section(ideal_wt_check(text, ex))),
+                       ('charge balance', lambda: _section(charge_balance_check(text, ex, out['composition']))),
+                       ('analytical table', lambda: _section(epma_table_lint(ex, text))),
+                       ('dominance', lambda: _section(dominance_check(text, ex, cif))),
+                       ('site scattering', lambda: _section(site_scattering_check(pdf, ex, cif))),
+                       ('electrons per formula unit', lambda: _section(epfu_lines(text, ex))),
+                       ('optics: 2V', _2v_section),
+                       ('compatibility index', _ci_line),
+                       ('composition ratios', _ratio_section)):
+        _each(what_, fn_)
     try:                                                             # a block of its own: the spectroscopy neither stands nor falls with the checks above
         from pxrd_review import spectro as _SP
         out['lines'] += _section(_SP.check_lines(text, ex, cif, pdf))
@@ -6554,7 +7028,7 @@ def check_paper(pdf, cif=None, out_dir=None):
             return ({'checked': 0, 'unmatched': 1}.get(st_, 2), (bad_ / n_) if n_ else 1.0, -n_)
         bc = min((bc_bonds, bc_coords), key=_rank) if (bc_bonds is not None or bc_coords is not None) else None
         if bc is not None and bc is bc_coords and bc_bonds is not None and bc_bonds.get('status') == 'checked':
-            bc['lines'] = list(bc.get('lines') or []) + ['the bond distances the paper prints gave %d of %d cells differing; the structure the paper prints, %d of %d — the latter stands'
+            bc['lines'] = list(bc.get('lines') or []) + ['the bond distances the paper prints gave %d of %d cells differing; the structure the paper prints, %d of %d — the latter stands (information)'
                                                        % (bc_bonds.get('disagree') or 0, bc_bonds.get('compared') or 0, bc.get('disagree') or 0, bc.get('compared') or 0)]
         if bc is None or bc.get('status') == 'none':
             bv_cif = _paper_cif(pdf, text, out)
@@ -7217,6 +7691,10 @@ def bv_check_paper(path, cif, ex, text=None, structure=None, inferred=None, anio
         if structure is None:
             compute = lambda st_, P: B.compute(st_, P, None, 'oo')
             tabs, left_out = _own_mineral_tables(tabs, cif, st)
+        # a route may hand back the grid AND a table of sums (two captions, 'Bond-valence analysis' and 'Bond-valence
+        # sums'): a checker takes one kind — cells, or (site, sum) pairs — so the grids stand when there is one
+        if any(t.get('kind') != 'sites' for t in tabs):
+            tabs = [t for t in tabs if t.get('kind') != 'sites']
         sites = tabs[0].get('kind') == 'sites'
         where = ('the paper\'s %s (p%d)' % ('BVS column' if sites else 'table', tabs[0]['page'])) if tabs[0].get('page') else ('the manuscript\'s %s' % ('BVS column' if sites else 'table'))
         tab_info = {'page': tabs[0].get('page'), 'kind': tabs[0].get('kind'), 'tables': len(tabs),   # the table itself, for the bv.table record
@@ -7842,12 +8320,14 @@ def printed_bond_valences(pdf, st):
     return out
 
 
-def set_fit_lines(pairs, st, cited=None):
+def set_fit_lines(pairs, st, cited=None, u6=None):
     """Which parameter set the printed valences follow, cation–anion pair by pair: each set the tool carries is asked
     for the valence at every printed distance, and the set whose valences match the printed ones (rms ≤ 0.012 — the
     rounding to 0.01) is the one that was used. A pair whose valences follow a set other than the one the text cites,
     while the cited set is clearly off (rms > 0.03), is a finding; a pair no set reproduces is information. `cited`:
-    'gh' | 'bo' | 'ba' | None. -> lines (the head first)."""
+    'gh' | 'bo' | 'ba' | None. `u6`: what the text says of U6+ — 'burns' (Burns et al. 1997, the uranyl convention,
+    whatever the set), 'params' (from the cited set like every other cation), None (nothing: either is what a paper
+    citing the set may have used, as `bv_check_paper` reads it). -> lines (the head first)."""
     from pxrd_review import bv_check as B
     if not pairs:
         return []
@@ -7866,6 +8346,7 @@ def set_fit_lines(pairs, st, cited=None):
     if not groups:
         return []
     verdicts = []                                                   # (pair label, {rid: rms}, n)
+    own_rows = {}                                                   # pair label -> the rows a cation takes under EVERY set (U6+: Burns et al.)
     for (cat, cox, an, aox), pts in groups.items():
         if len(pts) < 2 or max(R for R, _ in pts) - min(R for R, _ in pts) < 0.04:
             continue
@@ -7882,6 +8363,7 @@ def set_fit_lines(pairs, st, cited=None):
             rms.setdefault(rid, math.sqrt(sum(x * x for x in e) / len(e)))
         if rms:
             verdicts.append(('%s%s–%s' % (cat, ('%d+' % cox if cox > 1 else '+') if cox != 9 else '', an), rms, len(pts)))
+            own_rows[verdicts[-1][0]] = [r for r in B.PREFER_CATION.get((cat, cox), []) if r in rms]
     if not verdicts:
         return []
     def name(rid):
@@ -7891,6 +8373,11 @@ def set_fit_lines(pairs, st, cited=None):
         best = min(rms, key=rms.get)
         fits = sorted([rid for rid, v in rms.items() if v <= SET_FIT_OK], key=rms.get)
         cited_rid = next((r for r in B.PREFER.get(cited, []) if r in rms), None)   # the row the cited set would give this pair (Brese & O'Keeffe falls back on Brown & Altermatt's)
+        if cited_rid and own_rows.get(pair) and u6 != 'params':
+            # the cation's own row stands under every set: it is the cited one when the text says so, and as good as
+            # cited when the text names a set and says nothing of the cation — only a row that fits neither is not
+            ok_ = own_rows[pair] + ([cited_rid] if u6 is None else [])
+            cited_rid = next((r for r in ok_ if r in fits), min(ok_, key=rms.get))
         if fits:
             used = ' = '.join(dict.fromkeys(name(r) for r in fits))
             if cited_rid and cited_rid not in fits and rms.get(cited_rid, 0) > SET_FIT_NOT:
@@ -7909,7 +8396,8 @@ def bv_set_fit(pdf, cif, ex):
         st = B.Structure(cif)
     except Exception:
         return []
-    return set_fit_lines(printed_bond_valences(pdf, st), st, ((ex or {}).get('bv') or {}).get('params'))
+    bv_ = (ex or {}).get('bv') or {}
+    return set_fit_lines(printed_bond_valences(pdf, st), st, bv_.get('params'), bv_.get('u6'))
 
 
 def bv_grids_by_rows(pdf, st):

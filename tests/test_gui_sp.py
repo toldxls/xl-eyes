@@ -525,6 +525,37 @@ class SpectrumWindow(unittest.TestCase):
         self.assertEqual(bad.status_code, 400); self.assertIn('words.txt', json.loads(bad.data)['error'])
         self.assertEqual(self.c.post('/api/sp/upload', data={}, content_type='multipart/form-data').status_code, 400)
 
+    def test_two_spectra_never_export_under_one_name(self):
+        # an OPUS file is numbered, not named, and 'run.txt' / 'run.csv' share a stem: each spectrum keeps its own table and session
+        import glob
+        x, y, _ = synth(21, TRUTH, lo=300, hi=1300, base=lambda v: 400 + 0.3 * v)
+        names = ('sample.0', 'sample.1', 'run B.txt', 'run B.csv')
+        try:
+            for i, name in enumerate(names):
+                with open(os.path.join(self.tmp, name), 'w', encoding='utf-8') as fh:
+                    fh.write(''.join('%.2f%s%.3f\n' % (a, ',' if name.endswith('.csv') else '\t', b * (1 + i)) for a, b in zip(x, y)))
+            self.G.ms_set_folder(self.tmp)
+            got = {}
+            for name in names + ('run B.txt',):                  # the last: a second export of one spectrum goes over its own files
+                body = {'name': name, 'kind': 'raman', 'baseline': 'als'}
+                f = self._post('/api/sp/fit', dict(body, lo=780, hi=960))['fit']
+                got[name] = self._post('/api/sp/export', dict(body, fmt='txt', regions=[{'lo': 780, 'hi': 960, 'comps': f['comps'], 'base': f['base'], 'x0': f['x0']}]))['files']['json']
+                with open(os.path.join(self.tmp, 'review_out', got[name]), encoding='utf-8') as fh:
+                    self.assertEqual(json.load(fh)['options']['name'], name)
+            self.assertEqual(got, {'sample.0': 'sample_0_sp.json', 'sample.1': 'sample_1_sp.json', 'run B.txt': 'run_B_sp.json', 'run B.csv': 'run_B_csv_sp.json'})
+            for fn in got.values():
+                with open(os.path.join(self.tmp, 'review_out', fn), encoding='utf-8') as fh:
+                    self.assertEqual(got[json.load(fh)['options']['name']], fn)      # every session is still its own spectrum's
+        finally:                                                # the other tests list this folder
+            for name in names:
+                if os.path.exists(os.path.join(self.tmp, name)):
+                    os.remove(os.path.join(self.tmp, name))
+            for fn in glob.glob(os.path.join(self.tmp, 'review_out', 'sample_*_sp.*')) + glob.glob(os.path.join(self.tmp, 'review_out', 'run_B*_sp.*')):
+                os.remove(fn)
+            self.G.ms_set_folder(self.tmp)
+            if self.G.MS['athread']:
+                self.G.MS['athread'].join(60)
+
     def test_export_and_open_guard(self):
         f = self._post('/api/sp/fit', dict(self.body, lo=780, hi=960))['fit']
         r = self._post('/api/sp/export', dict(self.body, cif='uranyl', fmt='xlsx', regions=[{'lo': 780, 'hi': 960, 'comps': f['comps'], 'local': 'linear'}]))

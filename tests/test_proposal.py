@@ -88,6 +88,37 @@ class Proposal(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_anchors_are_what_the_manuscript_shows(self):
+        # a number or a label is a whole token of the text
+        self.assertEqual(PR._find_anchor('0.98', 'the related phase has a = 10.985(2) Å'), -1)
+        self.assertEqual(PR._find_anchor('0.98', 'an O–H distance of 0.98 Å'), 19)
+        self.assertEqual(PR._find_anchor('S2', 'H2S2O7 was used'), -1); self.assertEqual(PR._find_anchor('S2', 'the S2 site'), 4)
+        self.assertEqual(PR._find_anchor('the S2 site', 'and the S2 site is'), 4)
+        # a flag about the .cif alone offers no number of its own as a place in the manuscript
+        riding = {'kind': 'riding', 'text': 'H1 rides on O2 in the .res (Uiso = 1.5 × its Ueq 0.0150), but it is bonded to O3 (0.98 Å; Ueq 0.0150): the H is listed after the wrong atom'}
+        self.assertEqual(PR._cif_anchors(riding), [])
+        num = {'kind': 'number', 'text': "R1 (I > nσ): the text, for the .cif's own 450 reflections gives 0.0420, the .cif 0.0396 (_refine_ls_r_factor_gt) — 'The final refinement gave R1 = 0.0420 for 450 reflections.'"}
+        self.assertEqual(PR._cif_anchors(num), ['The final refinement gave R1 = 0.0420 for 450 reflections.', '0.0420'])
+        dens = {'kind': 'density', 'text': "density: 2.950 stated, but CaSO4 (M = 136.14) with Z = 4 and V = 299.92 Å³ gives 3.015 g/cm³ — 'Dcalc = 2.95 g/cm3.'"}
+        self.assertEqual(PR._cif_anchors(dens), ['Dcalc = 2.95 g/cm3.', '2.950', '2.95'])
+
+    def test_a_flag_about_the_cif_alone_stays_in_the_report(self):
+        from tests.test_cif_audit import CIF
+        tmp = tempfile.mkdtemp(prefix='prop_cif_')
+        try:
+            _write(tmp, 'testite.cif', CIF)                                                     # its H1 rides on the wrong atom: '(0.96 Å; Ueq 0.0300)'
+            from docx import Document
+            doc = Document()
+            doc.add_paragraph('Testite is a new mineral; the related otherite has a = 10.963(2) Å and a mean Ueq of 0.03001 Å2.')
+            path = os.path.join(tmp, 'testite manuscript.docx'); doc.save(path)
+            res = PR.review(tmp, quiet=True)
+            riding = [m for m, _a in res['flags'] if 'rides on' in m]
+            self.assertEqual(len(riding), 1, res['flags'])
+            self.assertIn(riding[0], res['unplaced'])
+            self.assertIn('flags with no place in the text', open(res['report'], encoding='utf-8').read())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_a_pdf_manuscript_gets_a_report_and_no_copy(self):
         import pymupdf
         tmp = tempfile.mkdtemp(prefix='prop_pdf_')

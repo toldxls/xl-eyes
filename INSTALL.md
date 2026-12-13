@@ -49,7 +49,7 @@ site to check. You do **not** need a GitHub account.
 > ⚠️ **Never paste an install command that names a version** (`v0.2.9`, `…-0.3.0.whl`, a
 > `#sha256=…`) out of an old message, an old copy of this file, or a chat history — it will
 > quietly install **that old version**. Always take the command from the release page above, or
-> use the version-less one-liner in **B**, which is always current.
+> use the version-less one-liner in **A**, which is always current.
 
 ### A — one line, nothing to download (recommended)
 
@@ -71,7 +71,7 @@ Run that same line again to upgrade. You do **not** need `git` installed.
 > the release you are installing:
 > **<https://github.com/toldxls/xl-eyes/releases/latest>**
 >
-> (Option **A**'s `.whl` + `certutil` gives the same assurance, checked by hand.)
+> (Option **B**'s `.whl` + `certutil` gives the same assurance, checked by hand.)
 
 ### B — download the wheel from the release (if you prefer to see the file)
 
@@ -220,6 +220,9 @@ python -m pxrd_review.mindat --status
 **Upgrades never touch your data.** The API key, the caches, your entries folders and every
 `review_out\` folder (triage, edited docx) live outside the installed package and survive every
 upgrade untouched.
+One exception: a tool run from an unzipped source folder (`pip install -e .`, option C) keeps its
+API key file and caches inside that folder. After `pxrd update` they are looked for in
+`%USERPROFILE%\.pxrd_review` — copy `.mindat_key` and `.cache` there once.
 
 ---
 
@@ -248,38 +251,43 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 2. Bump the version in **both** `pyproject.toml` and `pxrd_review/__init__.py`; update
    `CHANGELOG.md`; run the regression suite (`pxrd check "<fixtures>"` — every case must PASS).
 
-3. **Commit and push `main`.** This is what ships: the one-line install in §2B and the
+3. **Commit and push `main`.** This is what ships: the one-line install in §2A and the
    `Download ZIP` route both take whatever `main` currently holds.
    ```
    git commit -am "…"
    git push origin main
    ```
 
-4. **Build the wheel into a CLEAN `dist/`.** `python3 -m build` does *not* empty `dist/`, so a
-   stale wheel from an earlier release survives there — and step 6's `dist/*.whl` would then
-   upload **that** as the new release's asset. Reviewers are told to download "the `.whl`", so
-   they would install the old tool. Delete it first:
+4. **Build the wheel into a folder of its own, `dist/<version>/`.** `python3 -m build` does *not*
+   empty `dist/`, so a wheel built straight into it sits beside every earlier release's — and a
+   `dist/*.whl` would then upload an **old** one as the new release's asset. Reviewers are told to
+   download "the `.whl`", so they would install the old tool. One folder per version keeps the
+   earlier wheels and makes the mix-up impossible:
    ```
-   rm -rf dist                       # Windows: rmdir /s /q dist
-   python3 -m build --wheel          # one-time: pip3 install build
-   ls dist                           # sanity: exactly ONE .whl, and it is the new version
+   python3 -m build --wheel --outdir dist/<version>     # one-time: pip3 install build
+   ls dist/<version>                                    # sanity: exactly ONE .whl, the new version
+   python3 -m zipfile -l dist/<version>/*.whl | grep -c 'pxrd_review/.*\.py '
+   git ls-files 'pxrd_review/*.py' | wc -l              # the two counts must be equal
    ```
+   `build` stages the package in `build/lib` and never prunes it, so a module deleted from the
+   repo since the last build is still packed into the wheel. If the counts differ, remove
+   `build/` and build again.
 
-5. **Checksum it** (both hashes go in the release notes):
+5. **Checksum it** (both hashes go in the release notes), then tag — push that ONE tag by name:
    ```
-   cd dist && shasum -a 256 pxrd_review-<version>-py3-none-any.whl > SHA256SUMS.txt && cd ..
-   git tag -a v<version> -m "v<version> — <headline>" && git push origin --tags
+   cd dist/<version> && shasum -a 256 pxrd_review-<version>-py3-none-any.whl > SHA256SUMS.txt && cd ../..
+   git tag -a v<version> -m "v<version> — <headline>" && git push origin v<version>
    ```
 
 6. **Publish the release**, attaching the wheel **and** `SHA256SUMS.txt`, and put BOTH hashes in
    the notes — INSTALL.md tells reviewers to verify against them:
    ```
    gh release create v<version> \
-       dist/pxrd_review-<version>-py3-none-any.whl \
-       dist/SHA256SUMS.txt \
+       dist/<version>/pxrd_review-<version>-py3-none-any.whl \
+       dist/<version>/SHA256SUMS.txt \
        --latest --title "v<version> — <headline>" --notes "…"
    ```
-   The notes **must** end with a ready-to-paste, hash-pinned install line — §2B sends reviewers
+   The notes **must** end with a ready-to-paste, hash-pinned install line — §2A sends reviewers
    here for it, and it is the only install path pip actually verifies:
    ```
    Source archive SHA-256 (v<version>.zip):

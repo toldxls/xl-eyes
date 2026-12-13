@@ -1201,3 +1201,222 @@ class MeanChecks(unittest.TestCase):
         result, *_r = B.compute(st, P)
         rows = [['Ti1–O1 ×4', '1.949(1)'], ['Ti1–O1 ×2', '1.980(1)'], ['<Ti1–O>', '1.96']]   # 1.9593 printed to two decimals
         self.assertFalse([x for x in B.check_bond_table(st, result, [rows]) if 'given as' in x])
+
+
+_SITE_HEAD = "loop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n"
+
+def _cube(tmp, name, atoms, ops=('x, y, z',), cell=(8, 8, 8, 90, 90, 90), formula='Ca O3', extra=''):
+    """A synthetic .cif: an 8 Å cube unless told otherwise, the operators as given."""
+    text = "data_t\n_chemical_formula_sum '%s'\n" % formula
+    text += ''.join('_cell_%s %s\n' % kv for kv in zip(('length_a', 'length_b', 'length_c', 'angle_alpha', 'angle_beta', 'angle_gamma'), cell))
+    text += "loop_\n_symmetry_equiv_pos_as_xyz\n" + ''.join("'%s'\n" % o for o in ops)
+    return _write(tmp, name, text + _SITE_HEAD + atoms + extra)
+
+
+class PrintedPrecision(unittest.TestCase):
+    """A distance is held to the precision the manuscript prints it with: two decimals carry half a unit of the second."""
+    def test_two_decimal_distances_without_esds(self):
+        tmp = tempfile.mkdtemp(prefix='bvp_'); self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        cif = _cube(tmp, 'testite.cif', "Ca1 Ca 0.25 0.25 0.25 1\nO1 O 0.5433 0.25 0.25 1\nO2 O 0.25 0.5567 0.25 1\nO3 O 0.25 0.25 0.5683 1\n")
+        st = B.Structure(cif); result, *_r = B.compute(st, B.Params())            # Ca1–O 2.3464, 2.4536, 2.5464 Å
+        rows = [['Ca1–O1', '2.35'], ['Ca1–O2', '2.45'], ['Ca1–O3', '2.55']]
+        self.assertEqual(B.check_bond_table(st, result, [rows]), ['3 bond distances agree with the .cif, 0 do not'])
+        lines = B.check_bond_table(st, result, [[['Ca1–O1', '2.36'], ['Ca1–O2', '2.45'], ['Ca1–O3', '2.55']]])
+        self.assertIn('table 1 row 1: Ca1–O1 2.36 but the .cif gives 2.346', lines)   # a real slip, in the manuscript's own digits
+        lines = B.check_bond_table(st, result, [[['Ca1–O1', '2.349'], ['Ca1–O2', '2.454'], ['Ca1–O3', '2.546']]])
+        self.assertIn('table 1 row 1: Ca1–O1 2.349 but the .cif gives 2.346', lines)  # three decimals are held to three
+        self.assertIn('2 bond distances agree with the .cif, 1 do not', lines[0])
+
+
+class NeighboursBySymmetry(unittest.TestCase):
+    """What an S, an N or a halogen is bonded to is looked for over the symmetry equivalents: an asymmetric unit need not be connected."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='bvs_'); self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _oxy(self, centre, el, d, inverted, n=4):
+        vs = [(d, d, d), (d, -d, -d), (-d, d, -d), (-d, -d, d)][:n]
+        out = '%s1 %s %.4f %.4f %.4f 1\nCa1 Ca 0.75 0.30 0.25 1\n' % ((el, el) + centre)
+        for i, v in enumerate(vs, 1):
+            p = [centre[k] + v[k] for k in range(3)]
+            out += 'O%d O %.4f %.4f %.4f 1\n' % ((i,) + tuple(1 - x if inverted else x for x in p))
+        return out
+
+    def test_a_sulfate_whose_oxygens_are_listed_as_their_inverted_images(self):
+        ops = ('x, y, z', '-x, -y, -z'); sums = []
+        for inverted in (False, True):
+            atoms = self._oxy((0.25, 0.25, 0.25), 'S', 0.106, inverted) + 'S2 S 0.60 0.10 0.80 1\n'   # S2: no O anywhere near, a sulfide
+            st = B.Structure(_cube(self.tmp, 's%d.cif' % inverted, atoms, ops, formula='Ca S2 O4'))
+            self.assertEqual(st.chalc_anion, {'S2'}, inverted)
+            self.assertEqual([(c.label, c.species[0].ox) for c in st.cations], [('S1', 6), ('Ca1', 2)])
+            result, *_r = B.compute(st, B.Params()); sums.append(result[0][2])
+        self.assertAlmostEqual(sums[0], sums[1], places=6); self.assertTrue(5.9 < sums[0] < 6.2, sums)
+
+    def test_a_nitrate_listed_apart_is_not_ammonium(self):
+        dn = 1.25 / 8 / math.sqrt(2)
+        for inverted in (False, True):
+            atoms = 'N1 N 0.25 0.25 0.25 1\nNa1 Na 0.75 0.30 0.25 1\n'
+            for i, v in enumerate([(dn, dn, 0), (-dn, 0, dn), (0, -dn, -dn)], 1):
+                p = [0.25 + x for x in v]
+                atoms += 'O%d O %.4f %.4f %.4f 1\n' % ((i,) + tuple(1 - x if inverted else x for x in p))
+            st = B.Structure(_cube(self.tmp, 'n%d.cif' % inverted, atoms, ('x, y, z', '-x, -y, -z'), formula='Na N O3'))
+            self.assertEqual(st.nh4, set(), inverted)
+            self.assertEqual([(sp.element, sp.ox) for sp in st.site('N1').species], [('N', 5)])
+
+    def test_an_iodate_is_not_an_iodide(self):
+        atoms = "I1 I 0.25 0.25 0.25 1\nCa1 Ca 0.75 0.75 0.75 1\nO1 O 0.476 0.25 0.25 1\nO2 O 0.25 0.476 0.25 1\nO3 O 0.25 0.25 0.476 1\n"   # I–O 1.81 Å ×3
+        st = B.Structure(_cube(self.tmp, 'iod.cif', atoms, formula='Ca I O3'))
+        self.assertEqual([(sp.element, sp.ox) for sp in st.site('I1').species], [('I', 5)])
+        self.assertTrue(any(n.startswith('I1 assumed I+5') for n in st.notes), st.notes)
+        result, anion_sum, cells, hbonds = B.compute(st, B.Params())
+        self.assertEqual(hbonds, [])                                               # its oxygens are no water donors
+        self.assertGreater(anion_sum['O1'], 1.3)
+        st = B.Structure(_cube(self.tmp, 'iod.cif', atoms, formula='Ca I O3'), ox_override={'I': 7})
+        self.assertEqual(st.site('I1').species[0].ox, 7)                           # a valence given stands
+        # a halide stays one: no oxygen near it, or an oxygen that is the other occupant of a split place
+        atoms = "Cl1 Cl 0.25 0.25 0.25 0.5\nCa1 Ca 0.75 0.75 0.75 1\nOW1 O 0.44 0.25 0.25 0.5\nOW2 O 0.25 0.44 0.25 0.5\nOW3 O 0.25 0.25 0.44 0.5\nCl2 Cl 0.75 0.25 0.25 1\n"
+        st = B.Structure(_cube(self.tmp, 'cl.cif', atoms, formula='Ca Cl2 O3'))
+        self.assertEqual([st.site(l).species[0].ox for l in ('Cl1', 'Cl2')], [-1, -1])
+        self.assertFalse([n for n in st.notes if 'oxyanion' in n])
+
+
+class AmmoniumHydrogenBonds(unittest.TestCase):
+    def test_an_ammonium_row_of_the_hbond_loop_is_not_a_second_contribution(self):
+        tmp = tempfile.mkdtemp(prefix='bva_'); self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        atoms = ("S1 S 0.25 0.25 0.25 1\nO1 O 0.356 0.356 0.356 1\nO2 O 0.356 0.144 0.144 1\nO3 O 0.144 0.356 0.144 1\nO4 O 0.144 0.144 0.356 1\n"
+                 "N1 N 0.5617 0.5617 0.5617 1\nH1 H 0.495 0.495 0.495 1\nOW1 O 0.68 0.144 0.144 1\nH2 H 0.575 0.144 0.144 1\n")
+        loop = ("loop_\n_geom_hbond_atom_site_label_D\n_geom_hbond_atom_site_label_H\n_geom_hbond_atom_site_label_A\n_geom_hbond_distance_DH\n"
+                "_geom_hbond_distance_HA\n_geom_hbond_distance_DA\n_geom_hbond_angle_DHA\n_geom_hbond_site_symmetry_A\n"
+                "N1 H1 O1 0.92 1.93 2.850(3) 175 .\nOW1 H2 O2 0.84 1.75 2.592(3) 180 .\n")
+        got = {}
+        for with_loop in (False, True):
+            st = B.Structure(_cube(tmp, 'a%d.cif' % with_loop, atoms, formula='N H6 S O5', extra=loop if with_loop else ''))
+            self.assertEqual(st.nh4, {'N1'})
+            result, anion_sum, cells, hbonds = B.compute(st, B.Params())
+            self.assertEqual([(h.donor.label, h.acceptor.label) for h in hbonds], [('OW1', 'O2')])   # the water's, from the loop or the H positions
+            self.assertIn(('O1', 'N1'), cells)                                     # the NH4+–O bond is the N column's
+            got[with_loop] = anion_sum
+        self.assertAlmostEqual(got[True]['O1'], got[False]['O1'], places=9)
+        self.assertAlmostEqual(got[True]['O2'], got[False]['O2'], places=2)        # 2.592 in the loop, the same from the coordinates
+
+
+class SumArithmetic(unittest.TestCase):
+    """The Σ of a row or a column against its own cells: a second Σ column is a sum, a ×n mark multiplies the rounding too."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='bvq_'); self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_two_sum_columns(self):
+        atoms = ("Ca1 Ca 0.25 0.25 0.25 1\nSi1 Si 0.75 0.75 0.75 1\nO1 O 0.5433 0.25 0.25 1\nO2 O 0.25 0.5567 0.25 1\nO3 O 0.25 0.25 0.5683 1\n"
+                 "O4 O 0.95 0.75 0.75 1\nO5 O 0.75 0.95 0.75 1\nO6 O 0.75 0.75 0.95 1\nO7 O 0.55 0.75 0.75 1\n")
+        st = B.Structure(_cube(self.tmp, 't.cif', atoms, formula='Ca Si O7'))
+        result, anion_sum, cells, _hb = B.compute(st, B.Params(), hbond='none')
+        accepted = {'O1': 0.18, 'O4': 0.12}
+        def table(header, off=None):
+            rows = [header]
+            for a in st.anions:
+                c = sum(cells[(a.label, k)][0][0] for k in ('Ca1', 'Si1') if (a.label, k) in cells); h = accepted.get(a.label, 0.0)
+                both = '%.2f' % (c + h + (0.30 if a.label == off else 0.0))
+                r = [a.label] + ['%.2f' % cells[(a.label, k)][0][0] if (a.label, k) in cells else '' for k in ('Ca1', 'Si1')]
+                rows.append(r + (['%.2f' % c, '%.2f' % h if h else '', both] if header[3].strip() != 'H bonds' else ['%.2f' % h if h else '', both]))
+            return rows + [['Σ', '%.2f' % result[0][2], '%.2f' % result[1][2]] + [''] * (len(header) - 3)]
+        for header in (['', 'Ca1', 'Si1', 'Σ', 'H bonds', 'Σ incl. H'], ['', 'Ca1', 'Si1', 'Σ excl. H', 'H bonds', 'Σ'], ['', 'Ca1', 'Si1', 'H bonds', 'Σ']):
+            rec = []
+            lines = B.check_bvs_table(st, result, cells, anion_sum, [table(header)], 'GH', record=rec)
+            self.assertEqual([x for x in lines if 'adds to' in x], [], header)
+            self.assertIn('7 cells compared, 0 disagree', lines[0])
+            self.assertFalse([d for d in rec if d['status'] == 'differs'], header)
+        lines = B.check_bvs_table(st, result, cells, anion_sum, [table(['', 'Ca1', 'Si1', 'Σ', 'H bonds', 'Σ incl. H'], off='O4')], 'GH')
+        self.assertEqual(len([x for x in lines if 'Σ for O4 is' in x and 'adds to' in x]), 1, lines)   # a sum that is wrong is still said, once
+
+    def _mg(self, z):
+        ops = ('x, y, z', '-y, x-y, z', '-x+y, -x, z', '-x, -y, -z', 'y, -x+y, -z', 'x-y, x, -z')
+        return _cube(self.tmp, 'mg.cif', "Mg1 Mg 0 0 0 1\nO1 O 0.3333 0.0000 %.4f 1\n" % z, ops, cell=(5, 5, 5, 90, 90, 120), formula='Mg O6')
+
+    def test_the_tools_own_table_passes_its_own_check(self):
+        # six equal bonds: '0.42×6↓' under a Σ of 2.49 formed from the unrounded 0.4158
+        for z in (0.220, 0.224, 0.25, 0.30):
+            st = B.Structure(self._mg(z)); result, anion_sum, cells, hb = B.compute(st, B.Params(), hbond='none')
+            self.assertEqual(result[0][1][0].count, 6)
+            path = os.path.join(self.tmp, 'own.docx'); B.write_word(st, result, anion_sum, cells, path, hb)
+            rec = []
+            lines = B.check_bvs_table(st, result, cells, anion_sum, B.read_tables(path), 'GH', record=rec)
+            self.assertEqual([x for x in lines if 'adds to' in x or ' vs ' in x], [], (z, lines))
+            self.assertFalse([d for d in rec if d['status'] == 'differs'], z)
+        # … and a column sum that is off by more than the marks allow is still an arithmetic finding
+        st = B.Structure(self._mg(0.220)); result, anion_sum, cells, hb = B.compute(st, B.Params(), hbond='none')
+        rows = [['Atom', 'Mg1', 'Σ'], ['O1', '0.42×6↓', '0.42'], ['Σ', '2.60', '']]
+        self.assertTrue([x for x in B.check_bvs_table(st, result, cells, anion_sum, [rows], 'GH') if 'Σ for Mg1 is 2.60 but its column adds to 2.52' in x])
+
+    def test_both_marks_in_one_superscript(self):
+        self.assertEqual(B._bv_cell('0.70^×4↓×2→^, 0.64^×2↓^'), [(0.70, 4, 2), (0.64, 2, 1)])
+        self.assertEqual(B._bv_cell('0.70^2 3^'), [(0.70, 2, 1)])                  # a second bare number is a footnote's, as before
+        st = B.Structure(_write(self.tmp, 'rutile.cif', RUTILE)); result, anion_sum, cells, hb = B.compute(st, B.Params(prefer='bo'))
+        path = os.path.join(self.tmp, 'rutile.docx'); B.write_word(st, result, anion_sum, cells, path, hb)
+        lines = B.check_bvs_table(st, result, cells, anion_sum, B.read_tables(path), 'BO')
+        self.assertEqual([x for x in lines if 'adds to' in x], [], lines)          # the O1 row: 0.70 ×2→ + 0.64
+
+    def test_an_occupancy_weighted_column_has_a_weighted_sum(self):
+        atoms = ("Na1 Na 0.25 0.25 0.25 0.6\nSi1 Si 0.75 0.75 0.75 1\nO1 O 0.5433 0.25 0.25 1\nO2 O 0.25 0.5567 0.25 1\nO3 O 0.25 0.25 0.5683 1\n"
+                 "O4 O 0.95 0.75 0.75 1\nO5 O 0.75 0.95 0.75 1\nO6 O 0.75 0.75 0.95 1\nO7 O 0.55 0.75 0.75 1\n")
+        st = B.Structure(_cube(self.tmp, 'na.cif', atoms, formula='Na0.6 Si O7'))
+        result, anion_sum, cells, _hb = B.compute(st, B.Params(), hbond='none')
+        na, si = result
+        for head in ('Na1×0.60→', 'Na1'):
+            rows = [['', head, 'Si1', 'Σ']]
+            for a in st.anions:
+                vs = [cells[(a.label, c)][0][0] * w if (a.label, c) in cells else None for c, w in (('Na1', 0.6), ('Si1', 1.0))]
+                rows.append([a.label] + ['%.2f' % v if v is not None else '' for v in vs] + ['%.2f' % sum(v for v in vs if v is not None)])
+            rows.append(['Σ', '%.2f' % (na[2] * 0.6), '%.2f' % si[2], ''])
+            rec = []
+            lines = B.check_bvs_table(st, result, cells, anion_sum, [rows], 'GH', record=rec)
+            self.assertIn('7 cells compared, 0 disagree', lines[0])
+            self.assertEqual([x for x in lines if ' vs ' in x or 'mixed site' in x], [], (head, lines))   # one species on the site: no 'share of a mixed site'
+            self.assertEqual([d['status'] for d in rec if d['kind'] == 'cation sum'], ['agrees', 'agrees'])
+            self.assertEqual(any("weighted by the site's occupancy (×0.60)" in x for x in lines), head == 'Na1')   # said where the header does not say it
+            rows[-1][1] = '%.2f' % (na[2] * 0.6 + 0.2)                             # a weighted Σ that is wrong is still a finding
+            self.assertTrue([x for x in B.check_bvs_table(st, result, cells, anion_sum, [rows], 'GH') if x.startswith('table 1: Σ for Na1')], head)
+
+
+class ValenceSources(unittest.TestCase):
+    """Where a valence comes from when the .cif does not write it, and what is said when an override changes nothing."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='bvv_'); self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_a_composition_in_a_sulfide_takes_the_sulfide_valences(self):
+        atoms = "Sb1 Sb 0.25 0.25 0.25 1\nCu1 Cu 0.75 0.75 0.75 1\nS1 S 0.56 0.25 0.25 1\nS2 S 0.25 0.56 0.25 1\nS3 S 0.25 0.25 0.56 1\nS4 S 0.75 0.75 0.47 1\n"
+        st = B.Structure(_cube(self.tmp, 'sb.cif', atoms, formula='Cu Sb S4'))
+        B.apply_sites(st, B.Params(), 'Sb1 comp=Sb0.6As0.4; Cu1 comp=Cu0.7Fe0.3')
+        self.assertEqual([(sp.element, sp.ox) for sp in st.site('Sb1').species], [('Sb', 3), ('As', 3)])   # as an As listed in the .cif would be
+        self.assertEqual([(sp.element, sp.ox) for sp in st.site('Cu1').species], [('Cu', 1), ('Fe', 2)])
+        self.assertTrue(any(n.startswith('Sb1: As taken as As+3') for n in st.notes), st.notes)
+        st = B.Structure(_cube(self.tmp, 'sb.cif', atoms, formula='Cu Sb S4'))
+        B.apply_sites(st, B.Params(), 'Sb1 comp=Sb0.6As5+0.4')
+        self.assertEqual(st.site('Sb1').species[1].ox, 5)                          # a valence written stands
+        st = B.Structure(_write(self.tmp, 'rutile.cif', RUTILE)); B.apply_sites(st, B.Params(), 'Ti1 comp=Ti0.9Fe0.1')
+        self.assertEqual(st.site('Ti1').species[1].ox, 3)                          # with oxygen: the oxide valence, as before
+
+    def test_symbols_in_capitals(self):
+        for lab, sym, want in (('CA1', 'CA', ('Ca', None)), ('SI1', 'SI4+', ('Si', 4)), ('FE1', 'FE', ('Fe', None)), ('CL1', 'CL-', ('Cl', -1)),
+                               ('OH1', 'OH', ('O', None)), ('C1', 'C', ('C', None)), ('Ca1', 'Ca', ('Ca', None))):
+            self.assertEqual(B._element_of(lab, sym), want, (lab, sym))
+        self.assertEqual(B._element_of('CA1', '', {'Ca', 'C', 'O'})[0], 'Ca')     # a label alone: the formula's element
+        self.assertEqual(B._element_of('SI1', '', {'S', 'O'})[0], 'S')            # … and not one the formula lacks
+        self.assertEqual(B._element_of('HO1', '', {'H', 'Ho', 'O'})[0], 'H')      # the H on O1
+        self.assertEqual(B._element_of('CA1', '')[0], 'C')                        # nothing to decide by: as before
+        atoms = "CA1 CA 0.25 0.25 0.25 1\nSI1 SI 0.75 0.75 0.75 1\nO1 O 0.5433 0.25 0.25 1\nO2 O 0.95 0.75 0.75 1\n"
+        st = B.Structure(_cube(self.tmp, 'caps.cif', atoms, formula='Ca Si O2'))
+        self.assertEqual([(s.label, s.element, s.species[0].ox) for s in st.cations], [('CA1', 'Ca', 2), ('SI1', 'Si', 4)])
+        self.assertIn('symbols in capitals read as two-letter elements: CA1 as Ca, SI1 as Si', st.notes)
+
+    def test_an_override_that_changes_nothing_is_said(self):
+        self.assertEqual(B._parse_ox('fe=2, OW1=1,Cu4A=1,o=-2'), {'Fe': 2, 'OW1': 1, 'Cu4A': 1, 'O': -2})   # an element is capitalised, a label left alone
+        atoms = "Fe1 Fe3+ 0.25 0.25 0.25 1\nCu4A Cu 0.75 0.75 0.75 1\nO1 O2- 0.5 0.25 0.25 1\nO2 O2- 0.5 0.75 0.75 1\n"
+        cif = _cube(self.tmp, 'fe.cif', atoms, formula='Fe Cu O2')
+        self.assertEqual(B.Structure(cif, B._parse_ox('cu4a=1')).site('Cu4A').species[0].ox, 1)   # a site key in another case is that site's
+        st = B.Structure(cif, B._parse_ox('Fe=2'))
+        self.assertEqual(st.site('Fe1').species[0].ox, 3)                          # the .cif's own Fe3+ stands against an element's entry
+        notes = B._ox_not_applied(st, B._parse_ox('Fe=2,Zr=4'))
+        self.assertTrue(notes[0].startswith('--ox Fe=2 not applied to Fe1: the .cif states Fe+3'), notes)
+        self.assertEqual(notes[1], '--ox Zr=4: no such element or site label in the .cif')
+        self.assertEqual(B._ox_not_applied(B.Structure(cif, B._parse_ox('Fe1=2,Cu=1')), B._parse_ox('Fe1=2,Cu=1')), [])
+        text = B.run(cif, ox='Fe=2', out_dir=os.path.join(self.tmp, 'o'), quiet=True)[4]
+        self.assertIn('note: --ox Fe=2 not applied to Fe1', text)

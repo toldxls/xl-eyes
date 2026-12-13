@@ -294,6 +294,9 @@ def _mult_after(ws, i, mangled=False):
             return 1
         if DIST.match(t):
             break
+        if _label(t)[0] or _pair_token(t)[1] or CAT_DASH.match(t):
+            break                              # the next column's cell begins: a count past its label is that cell's own
+                                               # ('Ca1–O2 2.399(2)  Si1–O2 ×2 1.624(2)' is one Ca1–O2 bond, not two)
     return 1
 
 

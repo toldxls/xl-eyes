@@ -60,7 +60,7 @@ def _find_docx(eid):
     if hits:
         return hits[0]
     for root, dirs, files in os.walk(FOLDER):
-        dirs[:] = sorted(d for d in dirs if d not in ('review_out', '.edit_backup'))
+        dirs[:] = sorted(d for d in dirs if d.lower() not in ('review_out', '.edit_backup'))
         for f in sorted(files):
             if f.startswith(eid) and f.endswith('.docx'):
                 return os.path.join(root, f)
@@ -281,18 +281,37 @@ def _no_errored_checks():
     on the MESSAGE substring, not the finding code, so it holds however the errored
     finding is filed."""
     bad = []
-    for eid, dp in sorted(C.discover(FOLDER).items()):
+    found = sorted(C.discover(FOLDER).items())
+    for eid, dp in found:
         try:
-            r = _cache.get(eid) or A.analyze(dp, _idx.get(eid), _cif.get(eid), _dft.get(eid))
+            r = _cache.get(eid)
+            if r is None:
+                r = _cache[eid] = A.analyze(dp, _idx.get(eid), _cif.get(eid), _dft.get(eid))   # kept: the Accept policy reads it next
         except Exception as ex:
             bad.append('%s (analyze crashed: %s)' % (eid, ex)); continue
+        # an entry whose parse failed ran NO extra check: analyze stamps res['error'] and files one 'parse_error' note —
+        # without this every "must NOT flag" case for the entry passes on an empty list
+        if r.get('error'):
+            bad.append('%s (extra checks did not run: %s)' % (eid, str(r['error'])[:80]))
         for f in r.get('extra', []):
             m = (f.msg or '').lower()
             if 'check errored' in m or 'errored:' in m:
                 bad.append('%s [%s] %s' % (eid, f.code, (f.msg or '')[:80]))
+    if not found:
+        bad.append('no entry discovered under the fixture folder')       # nothing looked at is not a pass
     if bad:
         print('      errored findings: ' + '; '.join(bad[:8]) + (' …' if len(bad) > 8 else ''))
     return not bad
+
+def _severe_entries():
+    """(entries looked at, ids the auto-Accept policy would withhold) over every discovered fixture entry, at any depth —
+    the fixture batch keeps its docx in a subfolder, where a top-level glob finds none and the policy case could not fail."""
+    seen, severe = 0, []
+    for eid, dp in sorted(C.discover(FOLDER).items()):
+        seen += 1
+        if A._is_severe(_cache.get(eid) or A.analyze(dp, _idx.get(eid), _cif.get(eid))):
+            severe.append(eid)
+    return seen, severe
 
 def _errored_check_filed_under_real_code():
     """run_all files a CRASHED check under the code its findings actually carry
@@ -1112,7 +1131,7 @@ CASES = [
      type('S', (), {'cell': {}, 'refl': []})(), ['3.913', '3.768'])),
  ("lines_missing: on a table with no observed column the finding says it read the calculated pattern", lambda: (
     lambda rows: (X.set_powder_reader(lambda p: ([], [(d, i, (1, 0, 0)) for d, i in rows] + [(2.1, 40.0, (1, 1, 0))])) or True) and
-    all('calculated pattern' in f.msg for f in X.check34_lines_missing(type('E', (), {'refl': [(str(d), str(int(i)), '1', '0', '0') for d, i in rows], 'instr': {'spacing_instr': 'Diffractometer'}})(), 'x.pdf')) and
+    (lambda fs: bool(fs) and all('calculated pattern' in f.msg for f in fs))(X.check34_lines_missing(type('E', (), {'refl': [(str(d), str(int(i)), '1', '0', '0') for d, i in rows], 'instr': {'spacing_instr': 'Diffractometer'}})(), 'x.pdf')) and
     (X.set_powder_reader(None) or True))([(3.1, 100.0), (2.9, 50.0), (2.8, 30.0), (2.7, 20.0), (2.6, 10.0), (2.5, 9.0), (2.4, 8.0), (2.3, 7.0), (2.2, 6.0)])),
 ("intensity_paper: the strongest line's 100 typed as 10 flags; the same list on another scale is silent", lambda: (
      lambda ds, I: (X.set_powder_reader(lambda p: ([(d, str(i)) for d, i in zip(ds, I)], [])) or True) and
@@ -1410,6 +1429,24 @@ CASES = [
  ("find_radiation: a nearby cell parameter is not read as λ",
   lambda: all(r[1] is None for r in C.find_radiation(
       'Powder data were collected with CuKα radiation. Unit-cell parameter a = 5.4602 Å.'))),
+ ("find_radiation: a hyphenated or spelled-out K line is the radiation; two elements joined by a dash are not",
+  lambda: all([r[0] for r in C.find_radiation(C._norm_pdf(t))] == want for t, want in (
+      ('collected using Cu-Kα radiation', ['cu']), ('collected using Mo–Kα radiation', ['mo']),
+      ('collected using Cu K-alpha radiation', ['cu']), ('Ni-filtered Cu radiation', ['cu']),
+      ('The Cu-K distances of 2.953 Å are long.', []), ('Cu–K2 = 3.412(2) Å', [])))),
+ ("find_radiation: a prose list of analytical lines is not a radiation; a source beside an internal standard is",
+  lambda: all([r[0] for r in C.find_radiation(t)] == want for t, want in (
+      ('The standards and lines used were albite for Na Kα, hematite for Fe Kα and apatite for P Kα.', []),
+      ('The standards were chalcopyrite (CuKα, FeKα, SKα) and albite (NaKα).', []),
+      ('Analytical lines: Na Kα (albite), Fe Kα (hematite), P Kα (apatite).', []),
+      ('PXRD data were collected with CuKα radiation, with silicon as an internal standard.', ['cu'])))),
+ ("cell_source: a related species' cell quoted beside the pattern is not this phase's powder cell",
+  lambda: (lambda own: C.find_powder_conflict(['9.123', '7.456', '12.345'], None, [own], 'Testite') is own
+           and C.find_powder_conflict(['9.123', '7.456', '12.345'], None, [own._replace(
+               snippet='resembles that of the isostructural mineral otherite, for which a = 9.131(3), b = 7.461(2), c = 12.352(4) A')], 'Testite') is None
+           and C.find_powder_conflict(['9.123', '7.456', '12.345'], None, [own._replace(phase='Otherite')], 'Testite') is None)(
+      C.CellCand('9.131(3)', '7.461(2)', '12.352(4)', None, None, None, None, None, 'powder', 0,
+                 'The unit-cell parameters refined from the powder data are a = 9.131(3), b = 7.461(2), c = 12.352(4) A', None))),
  ("best_match: a partial candidate is never zip-mispaired (mode stays direct)",
   lambda: C.best_match(['5.0', '7.0', '10.0'],
       [C.CellCand('7.0', None, '10.0', None, None, None, None, None, 'powder', 0, '', None)])[4] == 'direct'),
@@ -1490,10 +1527,9 @@ def main():
         print("%s  %s" % ("PASS" if ok else "FAIL", desc))
         fails += not ok
     # policy: no entry in this batch should withhold auto-Accept (none are 'severe')
-    severe = [C.entry_id(d) for d in sorted(glob.glob(os.path.join(FOLDER, '*.docx')))
-              if '~$' not in d and A._is_severe(A.analyze(d, _idx.get(C.entry_id(d)), _cif.get(C.entry_id(d))))]
-    ok = not severe
-    print("%s  No entry withheld from auto-Accept (severe=%s)" % ("PASS" if ok else "FAIL", severe))
+    seen, severe = _severe_entries()
+    ok = bool(seen) and not severe
+    print("%s  No entry withheld from auto-Accept (severe=%s, %d entries looked at)" % ("PASS" if ok else "FAIL", severe, seen))
     fails += not ok
     print("\n%d case(s) FAILED" % fails if fails else "\nAll regression cases pass.")
     return 1 if fails else 0

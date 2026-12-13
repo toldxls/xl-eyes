@@ -194,5 +194,76 @@ class Fetch(unittest.TestCase):
             self.assertIsNone(R.status())
 
 
+class Remove(unittest.TestCase):
+    """`--remove` and a rebuild delete the store's own files and nothing else of the folder they are pointed at."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='rruff_rm_')
+        R.close_stores()
+
+    def tearDown(self):
+        R.close_stores()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _others(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        names = ('RRUFFLib.lbd', 'RRUFFLib.lbt', 'notes.txt', 'download.zip.part', 'trace.f32')
+        for fn in names:
+            with open(os.path.join(folder, fn), 'w') as f:
+                f.write('not the store')
+        return sorted(names)
+
+    def _main(self, *argv):
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = R.main(list(argv))
+        return rc, out.getvalue()
+
+    def test_a_folder_that_holds_other_files(self):
+        from tests.rruff_fixture import write_store, GRID
+        folder = os.path.join(self.tmp, 'shared')
+        others = self._others(folder)
+        os.makedirs(os.path.join(folder, 'zips'))
+        for fn in ('poor_unoriented.zip', 'mine.zip'):                      # a zip a fetch kept, and one that is not a set's
+            with open(os.path.join(folder, 'zips', fn), 'w') as f:
+                f.write('x')
+        stale = ('spectra-20200101-000000.f32', 'spectra-20200101-000000.f32.part', 'index.json.part')   # what an earlier build left
+        for fn in stale:
+            with open(os.path.join(folder, fn), 'w') as f:
+                f.write('x')
+        self.assertEqual(write_store(folder, {'poor_unoriented': [member('Quartz', 'R040031', '532', 'processed', GRID, gauss(GRID, [464], [100]))]}), 1)
+        left = sorted(os.listdir(folder))
+        self.assertTrue(set(others) <= set(left), left)                     # the build removed no '.part' or '.f32' but its own
+        self.assertFalse(set(stale) & set(left), left)
+        self.assertEqual(len([f for f in left if f.startswith('spectra-') and f.endswith('.f32')]), 1, left)
+        self.assertEqual(R.status(folder)['n'], 1)
+        rc, said = self._main('--remove', '--dir', folder)
+        self.assertEqual(rc, 0); self.assertIn('holds other files and stays', said)
+        self.assertEqual(sorted(os.listdir(folder)), others + ['zips'])
+        self.assertEqual(os.listdir(os.path.join(folder, 'zips')), ['mine.zip'])
+        self.assertIsNone(R.status(folder))
+
+    def test_a_folder_that_is_no_store_is_left_alone(self):
+        folder = os.path.join(self.tmp, 'library')
+        others = self._others(folder)
+        rc, said = self._main('--remove', '--dir', folder)
+        self.assertEqual(rc, 1); self.assertIn('nothing removed', said)
+        self.assertEqual(sorted(os.listdir(folder)), others)
+        with open(os.path.join(folder, 'index.json'), 'w') as f:            # an index.json of something else
+            json.dump({'pages': ['a', 'b']}, f)
+        with open(os.path.join(folder, 'spectra.f32'), 'w') as f:
+            f.write('x')
+        self.assertFalse(R.remove(folder))
+        self.assertEqual(sorted(os.listdir(folder)), sorted(others + ['index.json', 'spectra.f32']))
+        self.assertFalse(R.remove(os.path.join(self.tmp, 'nowhere')))
+
+    def test_a_folder_of_its_own_goes_whole(self):
+        from tests.rruff_fixture import write_store, GRID
+        folder = os.path.join(self.tmp, 'store')
+        write_store(folder, {'poor_unoriented': [member('Quartz', 'R040031', '532', 'processed', GRID, gauss(GRID, [464], [100]))]})
+        rc, said = self._main('--remove', '--dir', folder)
+        self.assertEqual((rc, said.strip()), (0, 'removed')); self.assertFalse(os.path.exists(folder))
+
+
 if __name__ == '__main__':
     unittest.main()

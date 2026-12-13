@@ -27,6 +27,27 @@ class Groups(unittest.TestCase):
                               ('PbS', ['sulfide']), ('Ag3AsS3', ['sulfide']), ('NaCl', []), ('', [])):
             self.assertEqual(B.groups_of(formula), want, formula)
 
+    def test_a_group_written_before_further_oxygens_and_a_shared_site(self):
+        # a parenthesis that holds oxygen is a group of its own, not a mixed site to reduce to one atom
+        for formula, want in (('CaU(UO2)2(CO3)O4(OH)(H2O)7', ['UO2', 'CO3', 'H2O', 'OH']), ('Ca2(CO3)O4', ['CO3']), ('Fe2(Si2O5)O3(OH)', ['Si-O', 'OH']),
+                              ('Ca(UO2)O3', ['UO2']), ('Fe(FeTi)O4', ['Ti-O'])):
+            self.assertEqual(B.groups_of(formula), want, formula)
+        # a shared site is its dominant atom's group: the larger share, and with equal shares the atom written first
+        for formula, want in (('(Se0.8S0.2)O4', ['SeO4']), ('Ca(S0.2Se0.8)O4', ['SeO4']), ('Pb(Mo,W)O4', ['MoO4']), ('Pb(W,Mo)O4', ['WO4']),
+                              ('Pb5[(As,P)O4]3Cl', ['AsO4']), ('Pb5[(P,As)O4]3Cl', ['PO4']), ('Ba[(P0.5S0.5)O4]F', ['PO4']), ('Al3(P,S)O3(OH)', ['OH'])):
+            self.assertEqual(B.groups_of(formula), want, formula)
+        self.assertEqual(B.clean('Ca2(Si20Al4)O48')[0], 'Ca2(Si20Al4)O48')                     # 'O4' of 'O48' is no tetrahedron's oxygens
+
+    def test_the_hydrate_dot_however_it_is_written(self):
+        for formula, want in (('CaSO4·2H2O', ['SO4', 'H2O']), ('CaSO4.2H2O', ['SO4', 'H2O']), ('CaSO4 . 2 H2O', ['SO4', 'H2O']), ('Na2CO3.10H2O', ['CO3', 'H2O']),
+                              ('Ca(SO4).0.5H2O', ['SO4', 'H2O']), ('UO2SO4.2.5H2O', ['UO2', 'SO4', 'H2O']), ('X(SO4) &middot; 0.2H2O', ['SO4', 'H2O']),
+                              ('Cu(SO<sub>4</sub>) &middot; 5H<sub>2</sub>O', ['SO4', 'H2O']), ('Mg(SO4).7H2O', ['SO4', 'H2O']),
+                              ('K2(SO4)(SiO4)0.04.3H2O', ['SO4', 'H2O']), ('Cu(SO4)0.04(SiO4)0.96', ['SiO4'])):     # a minor substituent stays one
+            self.assertEqual(B.groups_of(formula), want, formula)
+        self.assertEqual([B.display(f) for f in ('CaSO4.2H2O', 'Cu(SO4) &middot; 5H2O', 'UO2SO4.2.5H2O', 'Ca(SO4).0.5H2O', '(SO4)0.96.2H2O', 'Al5(PO4)2 &middot; 14.5H2O', 'X(SiO2)1.3-2.0·2.5-3.0H2O')],
+                         ['CaSO4·2H2O', 'Cu(SO4)·5H2O', 'UO2SO4·2.5H2O', 'Ca(SO4)·0.5H2O', '(SO4)0.96·2H2O', 'Al5(PO4)2·14.5H2O', 'X(SiO2)1.3-2.0·2.5-3.0H2O'])
+        self.assertEqual(B.identify(1008.0, formula='CaSO4.2H2O')[0]['group'], 'SO4')            # the ν1 of a sulfate typed with a period
+
     def test_the_catalogue_and_the_species_of_a_pick(self):
         cat = B.catalogue()
         self.assertEqual([g['key'] for g in cat], [g['key'] for g in B.library()['groups']])

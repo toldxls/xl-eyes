@@ -265,6 +265,166 @@ class Formats(unittest.TestCase):
         a = SM.to_absorbance(t.y)
         self.assertAlmostEqual(max(a), -math.log10(0.38), 3)
 
+    def test_a_title_above_the_column_names(self):
+        # the column names are the LAST line of words before the numbers: a title, a blank line or a row of units above
+        # them does not take their place — the axis keeps its name and its unit
+        rows = '\n'.join('%.2f\t%.1f' % (540 + 0.05 * i, 100 + i % 7) for i in range(400))
+        for head in ('Wavelength (nm)\tCounts\n', 'Sample 1\nWavelength (nm)\tCounts\n', 'Testite, 2 March\n\nWavelength (nm)\tCounts\n',
+                     'Wavelength\tCounts\nnm\ta.u.\n', '# Sample 1\nWavelength (nm)\tCounts\n'):
+            s = F.read_text(head + rows)[0]
+            self.assertEqual((s.meta['x_unit'], s.meta['notes']), ('nm', []), head)
+            self.assertAlmostEqual(SM.prepare_series([s], laser=532.0)['x'][0], 1e7 / 532 - 1e7 / 540, 3)
+        two = F.read_text('Testite\ncm-1\tfirst\tsecond\n' + '\n'.join('%.2f\t%.4f\t%.4f' % (a, b, 2 * b) for a, b in zip(self.x, self.y)))
+        self.assertEqual([t.name for t in two], ['spectrum [first]', 'spectrum [second]'])
+        s = F.read_text('\n'.join('%.2f\t%.4f' % r for r in zip(self.x, self.y)) + '\nWavelength (nm)\tCounts\n')[0]     # words AFTER the numbers name nothing
+        self.assertEqual(s.meta['x_unit'], 'cm-1')
+
+    def test_a_wavenumber_axis_that_names_the_laser(self):
+        # 'Raman shift (cm-1), 532 nm': the nm is the laser line, the axis is in wavenumbers and is not converted again
+        rows = '\n'.join('%.2f\t%d' % (100 + 0.5 * i, 100 + (i * 7) % 13) for i in range(200))
+        for head in ('Raman shift (cm-1), 532 nm\tCounts', 'Raman shift / cm\u207b\u00b9 (785 nm laser)\tIntensity', 'Wavenumber, 1064 nm excitation\tIntensity'):
+            s = F.read_text(head + '\n' + rows)[0]
+            self.assertEqual(s.meta['x_unit'], 'cm-1', head)
+            prep = SM.prepare_series([s], laser=532.0)
+            self.assertEqual((prep['x'][0], prep['x'][-1], prep['notes']), (100.0, 199.5, []), head)
+        self.assertEqual(F.read_text('Wavelength (nm)\tCounts\n' + rows)[0].meta['x_unit'], 'nm')
+
+    def _book(self, fill, name='b.xlsx'):
+        import openpyxl
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = 'S'
+        fill(ws)
+        p = os.path.join(self.tmp, name); wb.save(p)
+        return F.load(p)
+
+    def test_workbook_spectra_one_under_another(self):
+        # two spectra in the same columns with ONE row between them (a title, a blank, the column names again): the axis
+        # starts again, so they are two spectra — never one, sorted together point by point
+        x = [100 + 0.5 * i for i in range(400)]
+        for between in (['sample B', None], [None, None], ['Raman shift', 'Intensity'], None):
+            def fill(ws):
+                ws.append(['Raman shift', 'Intensity'])
+                for v in x:
+                    ws.append([v, 10.0 + v / 100])
+                if between is not None:
+                    ws.append(between)
+                for v in x:
+                    ws.append([v, 20.0 + v / 100])
+            got = self._book(fill)
+            self.assertEqual([(len(t.x), t.x[0], t.x[1], t.x[-1], t.y[0]) for t in got], [(400, 100.0, 100.5, 299.5, 11.0), (400, 100.0, 100.5, 299.5, 21.0)], between)
+            self.assertEqual([t.meta['notes'] for t in got], [[], []], between)
+            self.assertNotEqual(got[0].name, got[1].name)
+        def three(ws):                                                      # three of them, the middle one the longest
+            for n, lift in ((60, 0.0), (400, 10.0), (60, 20.0)):
+                for v in x[:n]:
+                    ws.append([v, lift + v / 100])
+                ws.append(['next', None])
+        self.assertEqual(sorted((len(t.x), t.y[0]) for t in self._book(three)), [(60, 1.0), (60, 21.0), (400, 11.0)])
+        def stray(ws):                                                      # a few numbers above the spectrum are no spectrum, and are said
+            for k in range(3):
+                ws.append([900.0 + k, 1.0])
+            for v in x:
+                ws.append([v, 10.0 + v / 100])
+        got = self._book(stray)
+        self.assertEqual((len(got), len(got[0].x), got[0].x[0]), (1, 400, 100.0)); self.assertIn('3 rows standing apart from the spectrum', got[0].meta['notes'][0])
+        def hole(ws):                                                       # one cell that is no number is still no end of a spectrum
+            for i, v in enumerate(x):
+                ws.append([None if i == 200 else v, 10.0 + v / 100])
+        got = self._book(hole)
+        self.assertEqual((len(got), len(got[0].x)), (1, 399))
+
+    def test_workbook_column_that_runs_one_way_is_not_an_axis_for_that(self):
+        x = [100 + 0.5 * i for i in range(400)]
+        raw = [500 + 0.4 * (v - 100) + 300 * math.exp(-((v - 200) / 6.0) ** 2) + 3 * math.sin(7 * v) for v in x]
+        base = [500 + 0.4 * (v - 100) for v in x]                           # a straight baseline: it runs one way, as an axis does
+        def table(heads, cols):
+            def fill(ws):
+                if heads:
+                    ws.append(heads)
+                for row in zip(*cols):
+                    ws.append(list(row))
+            return fill
+        # its heading names no axis where the first column's does: an intensity, and the columns after it keep their axis
+        got = self._book(table(['Raman shift', 'raw', 'baseline', 'corrected'], [x, raw, base, [a - b for a, b in zip(raw, base)]]))
+        self.assertEqual([t.name.split('[')[1] for t in got], ['raw]', 'baseline]', 'corrected]'])
+        self.assertEqual([(t.x[0], t.x[-1]) for t in got], [(100.0, 299.5)] * 3)
+        self.assertIn('column C runs one way like an axis', got[1].meta['notes'][0]); self.assertEqual((got[0].meta['notes'], got[2].meta['notes']), ([], []))
+        # nothing right of it: an axis of nothing is no axis (and the column left of it is not read a second time against it)
+        got = self._book(table(None, [x, raw, base]))
+        self.assertEqual([(t.x[0], t.x[-1], round(t.y[0], 1)) for t in got], [(100.0, 299.5, round(raw[0], 1)), (100.0, 299.5, 500.0)])
+        self.assertIn('no column of intensities stands right of it', got[1].meta['notes'][0])
+        # two spectra side by side, each with its axis: named, they are read without a word …
+        x2 = [400 + 2.0 * i for i in range(400)]
+        got = self._book(table(['Raman shift', 'Intensity', 'Wavenumber (cm-1)', 'Absorbance'], [x, raw, x2, raw]))
+        self.assertEqual([(t.x[0], t.x[-1], t.meta['notes']) for t in got], [(100.0, 299.5, []), (400.0, 1198.0, [])])
+        # … so is the same axis written again; with no heading to say what the second one is, it is taken as an axis AND said
+        got = self._book(table(None, [x, raw, x, base]))
+        self.assertEqual([(t.x[0], t.x[-1], t.meta['notes']) for t in got], [(100.0, 299.5, []), (100.0, 299.5, [])])
+        got = self._book(table(None, [x, raw, x2, raw]))
+        self.assertEqual([(t.x[0], t.x[-1]) for t in got], [(100.0, 299.5), (400.0, 1198.0)])
+        self.assertEqual(got[0].meta['notes'], []); self.assertIn('column C is taken as the axis here', got[1].meta['notes'][0])
+
+    def test_the_tool_reads_its_own_workbook(self):
+        # the exported workbook holds a baseline column, which runs one way under a sloping background
+        tmp = tempfile.mkdtemp()
+        try:
+            x, y, _ = synth(21, TRUTH, base=lambda v: 500 + 0.4 * (v - 700))
+            p = os.path.join(tmp, 's.txt')
+            with open(p, 'w') as f:
+                f.write('\n'.join('%.1f\t%.2f' % q for q in zip(x, y)))
+            prep = SM.prepare(p, baseline_kind='als')
+            f_, _ = SM.auto_fit(prep['x'], prep['y'], lo=800, hi=880)
+            out = SM.export(prep, [f_], tmp, 's', {}, xlsx=True)
+            back = [t for t in F.load(out['xlsx']) if '| spectrum [' in t.name]
+            self.assertEqual([t.name.split('[')[1] for t in back], ['as recorded]', 'cleaned]', 'baseline]', 'baseline taken off]'])
+            for t in back:
+                self.assertEqual((len(t.x), t.x[0], t.x[-1]), (len(x), x[0], x[-1]), t.name)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_jcamp_pairs_under_xydata(self):
+        # ##XYDATA=(XY..XY) is x, y pairs — the form for unevenly spaced data — not one x and a run of ordinates
+        head = '##TITLE=t\n##JCAMP-DX=5.01\n##XUNITS=1/CM\n##YUNITS=ARBITRARY UNITS\n##FIRSTX=100\n##LASTX=221\n##NPOINTS=12\n'
+        pairs = [(100 + i * i, 5 + i) for i in range(12)]
+        for lines in (['%d, %d' % q for q in pairs], ['; '.join('%d, %d' % q for q in pairs[k: k + 3]) for k in range(0, 12, 3)]):
+            for form in ('##XYDATA=(XY..XY)', '##XYDATA= (XY..XY)', '##XYPOINTS=(XY..XY)'):
+                got = F.read_jcamp(head + form + '\n' + '\n'.join(lines) + '\n##END=\n')[0]
+                self.assertEqual((got.x, got.y, got.meta['notes']), ([float(a) for a, _b in pairs], [float(b) for _a, b in pairs], []), form)
+        with self.assertRaises(ValueError) as e:                           # a form that is neither is refused by its name, not read as one of them
+            F.read_jcamp(head + '##XYDATA=(XYW..XYW)\n' + '\n'.join('%d, %d, 1' % q for q in pairs) + '\n##END=\n')
+        self.assertIn('(XYW..XYW)', str(e.exception))
+        even = F._series('even', self.x, self.y)
+        self.assertEqual(len(F.read_jcamp(F.write_jcamp(even, 'AFFN').replace('(X++(Y..Y))', '(X++(R..R))'))[0].x), 600)
+
+    def test_a_damaged_opus_parameter_is_said(self):
+        n = len(self.x)
+        def par(name, kind, blob):
+            return name.encode() + b'\x00' + struct.pack('<HH', kind, len(blob) // 2) + blob
+        def opus(npt=0, fxv=1, csf=1):                                      # the type code stored beside a parameter: 0 an integer, 1 a double, 2 text
+            params = (par('NPT', npt, struct.pack('<i', n)) + par('FXV', fxv, struct.pack('<d', self.x[0])) + par('LXV', 1, struct.pack('<d', self.x[-1])) +
+                      par('CSF', csf, struct.pack('<d', 2.0)) + par('END', 0, b''))
+            data = struct.pack('<%df' % n, *[v / 2.0 for v in self.y])
+            off_p = 24 + 3 * 12; off_d = off_p + len(params)
+            head = b'\x0a\x0a\xfe\xfe' + struct.pack('<d', 920622.0) + struct.pack('<iii', 24, 3, 2)
+            directory = struct.pack('<iii', 15 | (16 << 8), len(data) // 4, off_d) + struct.pack('<iii', 31 | (16 << 8), len(params) // 4 + 1, off_p) + b'\x00' * 12
+            return head + directory + params + data
+        self._same(F.load(self._file('ok.0', opus(), 'wb'))[0], 1e-2)
+        for k, kw in enumerate((dict(npt=2), dict(fxv=2), dict(csf=2))):
+            with self.assertRaises(ValueError) as e:
+                F.load(self._file('bad%d.0' % k, opus(**kw), 'wb'))
+            self.assertIn('is damaged', str(e.exception), kw)
+
+    def test_a_curve_read_off_a_figure_has_no_transmittance(self):
+        # fractions of a frame's height: near the top with a dip, as a transmittance spectrum is — but the frame's bottom
+        # is not T = 0, so the shape names no kind and nothing is converted
+        y = [0.95 - 0.6 * math.exp(-((v - 540) / 8.0) ** 2) for v in self.x]
+        fig = F._series('page 1 (figure)', self.x, y, format='figure', y_unit='relative', cm_per_px=1.0)
+        self.assertEqual(F.guess_kind(F._series('t', self.x, y)), 'ir-transmittance')
+        self.assertEqual(F.guess_kind(fig), '')
+        prep = SM.prepare_series([fig])
+        self.assertEqual((prep['kind'], prep['y']), ('', y)); self.assertFalse(any('absorbance' in n for n in prep['notes']))
+        prep = SM.prepare_series([fig], kind='ir-transmittance')            # said to be transmittance: still not converted, and that is said
+        self.assertEqual(prep['y'], y); self.assertTrue(any('not converted to absorbance' in n for n in prep['notes']))
+
 
 class Cleaning(unittest.TestCase):
     def test_cosmic_rays_go_and_bands_stay(self):
@@ -322,6 +482,48 @@ class Cleaning(unittest.TestCase):
         self.assertEqual(SM.baseline(x, y, 'none'), [0.0] * len(x))
         with self.assertRaises(ValueError):
             SM.baseline(x, y, 'spline')
+
+    def test_a_stiff_baseline_is_still_the_solution(self):
+        # the asymmetric-least-squares system (W + λ DᵀD) z = W y is the worse conditioned the stiffer the baseline: the
+        # answer is set against the same system solved in exact fractions, up to the stiffest setting there is
+        from fractions import Fraction as Q
+        def exact(y, w, lam):
+            n = len(y); lam = Q(lam)
+            d0 = [6] * n; d0[0] = d0[-1] = 1; d0[1] = d0[-2] = 5
+            d1 = [-4] * (n - 1); d1[0] = d1[-1] = -2
+            A = [{j: lam * (d0[i] if j == i else d1[min(i, j)] if abs(i - j) == 1 else 1) for j in range(max(0, i - 2), min(n, i + 3))} for i in range(n)]
+            b = [w[i] * Q(y[i]) for i in range(n)]
+            for i in range(n):
+                A[i][i] += w[i]
+            for i in range(n):                                             # elimination down the band, then back
+                for r in range(i + 1, min(n, i + 3)):
+                    f = A[r].get(i, 0) / A[i][i]
+                    for j in range(i, min(n, i + 3)):
+                        A[r][j] = A[r].get(j, 0) - f * A[i][j]
+                    b[r] -= f * b[i]
+            z = [Q(0)] * n
+            for i in range(n - 1, -1, -1):
+                z[i] = (b[i] - sum(A[i][j] * z[j] for j in range(i + 1, min(n, i + 3)))) / A[i][i]
+            return z
+        rng = random.Random(8); n = 120
+        y = [round(50 + 0.2 * i + 100 * math.exp(-((i - 45) / 5.0) ** 2) + rng.gauss(0, 1), 2) for i in range(n)]
+        for lam in (1e3, 1e8, 1e11, 1e14, 1e24):
+            z = SM.baseline_als(y, lam, 0.01, iterations=40)
+            w = [Q(1, 100) if y[i] > z[i] else Q(99, 100) for i in range(n)]
+            self.assertLess(max(abs(a - float(b)) for a, b in zip(z, exact(y, w, lam))), 1e-4 if lam <= SM.ALS_FLOAT else 1e-10, lam)
+        # through baseline(): the stiffness is per cm⁻¹, so a spacing of 0.1 cm⁻¹ makes it 10⁴ times stiffer per point
+        x = [100 + 0.1 * i for i in range(n)]; dx = abs(x[-1] - x[0]) / (n - 1)
+        for lam in (1e9, 1e14):
+            z = SM.baseline(x, y, 'als', lam=lam)
+            w = [Q(1, 100) if y[i] > z[i] else Q(99, 100) for i in range(n)]
+            self.assertLess(max(abs(a - float(b)) for a, b in zip(z, exact(y, w, lam / dx ** 4))), 1e-10, lam)
+        # a whole infrared spectrum at the stiffest setting: under the bands, inside the data — not tens of counts off, or 10¹³
+        x, y, _ = synth(6, OH, lo=100.0, hi=4000.0, noise=1.0, base=lambda v: 50 + 0.02 * (v - 100))
+        for lam in (1e12, 1e14):
+            b = SM.baseline(x, y, 'als', lam=lam)
+            self.assertLess(max(abs(q - (50 + 0.02 * (v - 100))) for v, q in zip(x, b)), 12, lam)
+        with self.assertRaises(ValueError):
+            SM.baseline(x, y, 'als', lam=float('inf'))
 
     def test_savgol(self):
         y = [0.5 * i * i - 3 * i + 2 for i in range(40)]                     # a parabola is reproduced exactly, and its second derivative is 1
@@ -557,6 +759,11 @@ class Fitting(unittest.TestCase):
         c = SM.compare_stated(comps, [832.0, 846.0, 880.0])
         self.assertEqual([(s, round(p, 1)) for s, p, _d in c['matched']], [(832.0, 831.2), (846.0, 846.4)])
         self.assertEqual((c['not_fitted'], c['not_stated']), ([880.0], [915.3]))
+        # two stated bands near ONE fitted band: it goes to the nearer, and the other is the one with no fitted band
+        c = SM.compare_stated([{'pos': 105.5}], [100.0, 106.0])
+        self.assertEqual((c['matched'], c['not_fitted'], c['not_stated']), ([(106.0, 105.5, -0.5)], [100.0], []))
+        c = SM.compare_stated([{'pos': 831.0}, {'pos': 99.0}], [826.0, 832.0, 100.0])
+        self.assertEqual(([m[:2] for m in c['matched']], c['not_fitted']), ([(100.0, 99.0), (832.0, 831.0)], [826.0]))
         i = SM.inferred([{'pos': 840.0}, {'pos': 3400.0}, {'pos': 3605.0}, {'pos': 2300.0}])
         self.assertTrue(i[0]['distance'].startswith('U–O 1.77')); self.assertEqual(i[1]['distance'], 'O···O 2.80 Å')
         self.assertIn('free O–H', i[2]['distance']); self.assertEqual((i[3]['suggest'], i[3]['distance']), ([], ''))

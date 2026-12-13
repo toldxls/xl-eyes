@@ -110,7 +110,25 @@ def _ns(s):                       # no spaces (for label matching)
     return re.sub(r'\s+', '', s or '')
 
 Entry = namedtuple('Entry', 'name primary subfiles formulas crystal_system space_group '
-                            'cell instr comments refl raw_rows')
+                            'cell instr comments refl raw_rows symbol', defaults=(None,))
+
+# The Compound Names block of the current template carries TWO 'Primary' rows: the IMA mineral symbol
+# ('Mnz-Ce') and the chemical name ('Cerium Phosphate'), in either order. `primary` is the chemical
+# name — every check that reads it reasons about a name — and the symbol is kept beside it.
+_PRIMARY_SYMBOL = re.compile(r'^[A-Z][A-Za-z0-9+\-]{0,11}$')         # 'Fmacr', 'Aln-Y', 'Nbix-Fe3+', 'Svo-NH4'
+
+def _primary_and_symbol(prims):
+    """(chemical name, IMA symbol) from the 'Primary' rows in document order. One row is the name,
+    as it always was. Of several, the name is the first written as words; with no such row (a native
+    element: 'Cu' and 'Copper') the longest, the first on a tie. The symbol is another row shaped
+    like one and shorter than the name; None when there is no such row."""
+    vals = [p for p in prims if p]
+    vals = [p for p in vals if not p.lower().startswith('add new ')] or vals     # the template's unfilled 'Add New Name Here.'
+    if not vals:
+        return (prims[0] if prims else None), None
+    name = next((v for v in vals if ' ' in v), None) or max(vals, key=len)
+    symbol = next((v for v in vals if v != name and len(v) < len(name) and _PRIMARY_SYMBOL.match(v)), None)
+    return name, symbol
 
 # The comment labels the checks read, by their exact ICDD spelling. A transcriber who types the label
 # ('IMA number' on dacostaite, 2026-09-22) leaves a field every `comments.get('IMA Number')` reads as
@@ -125,7 +143,8 @@ def parse_entry(path, before=False):
     """The entry's fields from the docx. `before=True` reads every cell as it stood before the
     document's tracked changes (a reviewer's marked-up copy read as the submission it was)."""
     rows = _rows(path, before=before)
-    name = primary = None
+    name = None
+    prims = []                    # every 'Primary' row of the names block: the IMA symbol and the chemical name
     subfiles = []                 # [(class, subclass)]
     formulas = {}                 # Chemical/General/Analytical/Structural/Empirical -> str
     crystal_system = space_group = None
@@ -146,8 +165,8 @@ def parse_entry(path, before=False):
         # --- names
         if h == 'Mineral' and len(r) > 1 and not name:
             name = _sq(r[1])
-        if h == 'Primary' and len(r) > 1 and section != 'References' and not primary:
-            primary = _sq(r[1])
+        if h == 'Primary' and len(r) > 1 and section != 'References':
+            prims.append(_sq(r[1]))
         # --- formulas
         if h in ('Chemical', 'General', 'Analytical', 'Structural', 'Empirical') and len(r) > 1:
             formulas[h] = _sq(r[1])
@@ -199,8 +218,9 @@ def parse_entry(path, before=False):
                     continue
                 refl.append((_ns(d), _ns(I), _ns(hh), _ns(kk), _ns(ll)))
 
+    primary, symbol = _primary_and_symbol(prims)
     return Entry(name, primary, subfiles, formulas, crystal_system, space_group,
-                 cell, instr, comments, refl, rows)
+                 cell, instr, comments, refl, rows, symbol)
 
 _LABEL_CELL = re.compile(r'^[A-Za-zλ][A-Za-z0-9 ./+\-]{0,28}\s*[:=]')   # 'FilterType :', 'I/Ic :', 'Radiation ='
 
@@ -743,11 +763,13 @@ def check4_calculated(e, text):
     # term AND a calculate/simulate verb in the SAME sentence to avoid the many
     # benign uses of 'calculated' (e.g. 'calculated density').
     if text:
-        sents = _find_sentences(
-            text,
-            any_of=['calculated from', 'were calculated', 'was calculated', 'calculated powder',
-                    'simulated', 'computed from'],
-        )
+        # every sentence with a calculate/simulate verb (the powder term is asked for below). The first
+        # three of a paper are usually its formula and its density, so the scan is not capped at them —
+        # but only a sentence among those three FLAGS (`early`); one found further on is a note.
+        _calc_terms = ('calculated from', 'were calculated', 'was calculated', 'calculated powder',
+                       'simulated', 'computed from')
+        sents = [s.strip() for s in _sentences(text) if any(x in s.lower() for x in _calc_terms)]
+        early = set(sents[:3])
         # The PDF-inferred path should fire ONLY when the entry's own pattern is
         # genuinely calculated (no measured pattern exists). Reject any sentence
         # that signals a MEASURED pattern or a COMPARISON between observed and
@@ -765,6 +787,10 @@ def check4_calculated(e, text):
             r'observed|experiment|measured|collected|\bmatch|\bfits?\b|agreement|consistent\s+with'
             r'|\btheoretical\b|from\s+(?:the\s+)?powder|refined\s+from\s+powder|indexing\s+of'
             r'|rietveld|\b[id]\s?obs\b|\b[id]\s?meas\b'
+            # a measured pattern indexed BY MEANS OF the calculated one: 'indexed with the help of the powder
+            # pattern calculated from the structure', 'indices were assigned on the basis of the calculated pattern'
+            r'|\b(?:index(?:ed|ing)|assigned)\b[^.]{0,60}?\b(?:with|using|by|basis\s+of|based\s+on|help\s+of|aid\s+of|from)\b'
+            r'[^.]{0,50}?(?:calculated|simulated|computed)'
             # 'Calculated d values were obtained from the unit-cell parameter refinement … and
             # calculated intensities from the pattern simulated with VESTA' describes the dcalc /
             # Icalc COMPARISON columns of a measured table (touretite, ICDD Part 2 review 2026-09)
@@ -805,9 +831,10 @@ def check4_calculated(e, text):
         # it 'was obtained' ('A simulated powder diffraction pattern … was obtained using RIETAN-FP').
         _mc = re.compile(
             r'(?:powder[^.]{0,40}?\b(?:patterns?|data|diffraction|diffractograms?)\b|\bpxrd\b(?:\s+(?:patterns?|data))?)'
-            r'[^.]{0,60}\b(?P<v1>was|were)\s+(?:measured|collected|recorded|obtained|acquired)'
+            r'[^.]{0,60}\b(?P<v1>was|were)\s+(?:measured|collected|recorded|obtained|acquired|carried\s+out|performed|conducted)'
             r'|(?P<v2>collected|recorded|measured)\s+(?:the\s+)?(?:x-ray\s+)?powder[^.]{0,30}\b(?:patterns?|data|diffraction)', re.I)
-        _mc_not = re.compile(r'simulat|calculat|theoretical|generated', re.I)
+        # ... nor one the sentence denies: 'No powder pattern was recorded', 'powder data were never collected'
+        _mc_not = re.compile(r'simulat|calculat|theoretical|generated|\b(?:no|neither)\b[^.;]{0,30}?\b(?:powder|pxrd)\b|\bnever\b', re.I)
 
         def _measured(s):
             m = _mc.search(s)
@@ -839,9 +866,10 @@ def check4_calculated(e, text):
             return bool(m and nm_root in re.sub(r'[^a-z]', '', m.group(1).lower()))
         sents = [s for s in sents if not _excepted(s)]
         if sents and not (spac == 'calculated'):
-            out.append(Finding('calculated', 'flag',
+            hit = next((s for s in sents if s in early), None)
+            out.append(Finding('calculated', 'flag' if hit else 'note',
                        ".pdf states the powder pattern was calculated from the structure.",
-                       sents[0][:170], 'instr'))
+                       (hit or sents[0])[:170], 'instr'))
     return out
 
 # ----------------------------------------------------------------------------- 5. wavelength canonical value & Kα2 stripped
@@ -1066,6 +1094,35 @@ def check23_sg_system(e, text=None):
                    % (_SYS_NAME.get(cs, cs), sg, _SYS_NAME.get(g, g)), None, 'cell:SG'))
     return out
 
+# Which axis of a monoclinic cell is the unique one — its angle is the free one, the other two are 90°.
+# The template's full Hermann–Mauguin symbol says so by the place of the field that is not '1' ('P121/c1' b,
+# 'P1121/a' c, 'P21/b11' a). A short symbol ('P21/n') leaves it open; then the cell answers, when one angle
+# alone is off 90° and the symbol permits that setting: a glide plane cannot translate along its own normal
+# (no '/c' on a c-unique cell) and the centring letter of the unique axis' own face is not used (no C on
+# c-unique, no B on b-unique). Otherwise b, the standard setting, where the symbol allows it.
+_MONO_FREE = {'a': 'α', 'b': 'β', 'c': 'γ'}
+def _mono_unique(sg, cell):
+    """(axis, stated): 'a' / 'b' / 'c', or None when it cannot be told; `stated` = the symbol itself says it
+    (or, for a setting read from the angles, rules the standard one out)."""
+    s = re.sub(r'\s+', '', sg or '')
+    rest = s[1:] if s[:1] in ('P', 'A', 'B', 'C', 'I', 'F') else ''
+    if len(rest) > 2:
+        if rest.startswith('11'):
+            return 'c', True
+        if rest[0] == '1' and rest[-1] == '1':
+            return 'b', True
+        if rest.endswith('11'):
+            return 'a', True
+    glides = set(re.findall(r'[abc]', rest))
+    can = [ax for ax in 'abc' if ax not in glides and s[:1] != ax.upper()]
+    ang = {ax: _val((cell or {}).get(k)) for ax, k in _MONO_FREE.items()}
+    off = [ax for ax in 'abc' if ang[ax] is not None and abs(ang[ax] - 90) > 0.01]
+    if len(off) == 1 and off[0] in can:
+        return off[0], 'b' not in can                       # a 'b' glide or a B lattice rules the standard setting out
+    if 'b' in can:
+        return 'b', False
+    return (can[0] if len(can) == 1 else None), False
+
 def _constraints(e):
     """(equal_axis_groups, equal_angle_groups, fixed_angles) for the entry's
     symmetry. fixed_angles maps param->required constant value."""
@@ -1091,7 +1148,8 @@ def _constraints(e):
     if cs == 'o':
         return ([], [], {'α': 90, 'β': 90, 'γ': 90})
     if cs == 'm':
-        return ([], [], {'α': 90, 'γ': 90})                            # β free
+        ax = _mono_unique(sg or cell.get('SG'), cell)[0]               # β free in the standard setting, α or γ in the others
+        return ([], [], {k: 90 for u, k in _MONO_FREE.items() if u != ax} if ax else {})
     if cs == 'a':
         return ([], [], {})
     # unknown system: infer fixed angles from the values themselves (90/120 with
@@ -1141,6 +1199,16 @@ def check8_precision_symmetry(e, text):
             out.append(Finding('symmetry', 'flag',
                        "Angle %s=%s carries an esd but is symmetry-fixed at %g (no error expected)."
                        % (k, v, const), None, 'cell:%s' % k))
+    # a monoclinic cell read as a- or c-unique from its angles alone (a short space-group symbol): not a
+    # symmetry error, but worth a look — the same cell is what β typed one column off produces
+    if _sys_letter(e) == 'm':
+        ax, stated = _mono_unique(e.space_group or cell.get('SG'), cell)
+        if ax in ('a', 'c') and not stated:
+            out.append(Finding('symmetry', 'note',
+                       "Monoclinic cell with %s=%s as its one free angle — the %s-unique setting, which the space "
+                       "group %r does not spell out; confirm the setting, or that β was not typed into the %s column."
+                       % (_MONO_FREE[ax], cell.get(_MONO_FREE[ax]), ax, (e.space_group or cell.get('SG') or ''), _MONO_FREE[ax]),
+                       None, 'cell:%s' % _MONO_FREE[ax]))
     # (c) refined parameters quoted to several decimals but with NO esd. When the
     # PDF reports the same value WITH an esd, name it so the reviewer can add it.
     for k in ('a', 'b', 'c'):
@@ -1276,6 +1344,10 @@ def check10_optical(e, text):
         signs.add(pm.group(1))
     for pm in re.finditer(r'optically\s+(positive|negative)', norm, re.I):
         signs.add('+' if pm.group(1).lower() == 'positive' else '-')
+    # A sign glyph that did not survive extraction — 'biaxial (\x02)', 'biaxial ()' — is a sign the paper
+    # states and this reader cannot see. Within one .pdf it is the minus that is lost while '+' stays ASCII,
+    # so the readable signs are then the OTHER minerals' of a comparison: nothing can be attributed.
+    unread = re.search(r'(?:uniaxial|biaxial)\s*(?:\(\s*[^\w\s+\-()]?\s*\)|[\x00-\x08\x0e-\x1b\x7f\ufffd])', norm, re.I)
     if not signs:                                    # no biaxial/optically form — weaker fallbacks
         for patt, wm in ((r'\bsign\s*[=:]\s*([+-])', None),
                          (r'\b(positive|negative)\s+(?:sign|optical)', {'positive': '+', 'negative': '-'})):
@@ -1283,7 +1355,7 @@ def check10_optical(e, text):
             if pm:
                 signs.add(wm[pm.group(1).lower()] if wm else pm.group(1))
                 break
-    pdf_sign = next(iter(signs)) if len(signs) == 1 else None   # one distinct sign, or undetermined
+    pdf_sign = next(iter(signs)) if len(signs) == 1 and not unread else None   # one distinct sign, or undetermined
 
     if pdf_sign and pdf_sign != docx_sign:
         out.append(Finding('optical', 'flag',
@@ -1315,6 +1387,7 @@ def check24_optical_2v(e, text=None):
     ms = re.search(r'Sign\s*=\s*([+\-−–—])', od)      # an em dash is Word's autocorrect of '--'
     sign = ('+' if ms.group(1) == '+' else '-') if ms else None
     v2 = _f(re.search(r'2V[xz]?' + QUAL + r'\s*=?\s*(\d+(?:\.\d+)?)', od))   # an angle: a stray '-' is not read
+    v2_about = (re.search(r'2V([xz])' + QUAL + r'\s*=?\s*\d', od) or [None, None])[1]   # '2Vz=110' names its bisectrix
     # --- the field's own syntax (2026-09-14, measured on the 160 optics fields of the corpus) ---
     raw_sign = re.search(r'Sign\s*=\s*([^\s,;]+)', od)
     if raw_sign:
@@ -1363,23 +1436,42 @@ def check24_optical_2v(e, text=None):
     den = 1 / a**2 - 1 / g**2
     if den <= 0:
         return out
-    r = max(0.0, min(1.0, (1 / b**2 - 1 / g**2) / den))
-    twoVz = 2 * math.degrees(math.acos(math.sqrt(r)))
+    def _two_vz(a, b, g):
+        den = 1 / a**2 - 1 / g**2
+        if den <= 0 or not (a <= b <= g):
+            return None
+        return 2 * math.degrees(math.acos(math.sqrt(max(0.0, min(1.0, (1 / b**2 - 1 / g**2) / den)))))
+    twoVz = _two_vz(a, b, g)
     calc_sign = '+' if twoVz < 90 else '-'
     exp2V = twoVz if twoVz <= 90 else 180 - twoVz          # reported 2V = the acute bisectrix angle
+    # An index printed to n decimals is known to half a unit of the last one, and 2V is steep in the
+    # indices: 1.74 / 1.75 / 1.77 reads positive, 1.744 / 1.759 / 1.766 prints the same and is negative.
+    # A verdict has to hold at every corner of that rounding box.
+    def _half(k):
+        m = re.search(r'\b' + k + QUAL + r'\s*=\s*\d+\.(\d+)', od)
+        return 0.5 * 10 ** -(len(m.group(1)) if m else 0)
+    ha, hb, hg = _half('A'), _half('B'), _half('Q')
+    box = [_two_vz(a + i * ha, b + j * hb, g + k * hg) for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)]
+    if any(t is None for t in box):
+        return out                                          # the printed precision does not even order the indices
     # (a) optic sign contradicts the indices — only when they put 2V clearly off 90° (else the
     #     bisectrix is ambiguous and either sign is defensible).
-    if sign and abs(twoVz - 90) >= 18 and calc_sign != sign:
+    if sign and abs(twoVz - 90) >= 18 and calc_sign != sign and all((t < 90) == (twoVz < 90) for t in box):
         out.append(Finding('optical', 'flag',
                    "Optic Sign=%s, but the refractive indices (A=%g B=%g Q=%g) describe an optically "
                    "%s crystal (2V≈%.0f°) — verify the sign or the indices."
                    % (sign, a, b, g, 'positive' if calc_sign == '+' else 'negative', exp2V),
                    None, 'optical'))
-    # (b) gross 2V gap, well beyond measurement / obs-vs-calc variance
-    if v2 is not None and abs(exp2V - v2) > 30:
+    # (b) gross 2V gap, well beyond measurement / obs-vs-calc variance. '2Vz=110' is the angle about Z
+    #     (2Vx=70) and is held against that one; a bare 2V is the acute angle by convention, so an obtuse
+    #     one is about the other bisectrix — it is held against both.
+    _about = lambda t: [t] if v2_about == 'z' else [180 - t] if v2_about == 'x' else [t, 180 - t]
+    _gap = lambda t: min(abs(x - v2) for x in _about(t))
+    if v2 is not None and min(_gap(t) for t in box + [twoVz]) > 30:
+        near = min(_about(twoVz), key=lambda x: abs(x - v2))
         out.append(Finding('optical', 'flag',
                    "2V=%g°, but the refractive indices (A=%g B=%g Q=%g) give 2V≈%.0f° (Δ%.0f°) — "
-                   "verify the 2V or the indices." % (v2, a, b, g, exp2V, abs(exp2V - v2)),
+                   "verify the 2V or the indices." % (v2, a, b, g, near, abs(near - v2)),
                    None, 'optical'))
     return out
 
@@ -1424,13 +1516,21 @@ def check25_reflection_geometry(e, text=None):
 _IMA_NUM = r'(?:19|20)\d{2}\s*[-‐-―−–—]\s*\d{2,3}[A-Za-z]?'
 _IMA_LEAD = r'ima\s*[-–]?\s*(?:no\.?|number|n[°o]\.?|proposal)?\s*#?\s*'
 _IMA_NAME = r"[a-zß-ÿ][\w'’\-–]*ite[\w\-–()]*"                      # a mineral name as the text writes it, Levinson suffix and all
+# ... and the words that pattern takes which are no mineral: 'ite' has to CLOSE a word of the token ('deposited',
+# 'literature', 'cited' never do), and a few ordinary words end so.
+_IMA_ORDINARY = _NON_SPECIES_ITE | frozenset((
+    'site', 'white', 'quite', 'write', 'suite', 'cite', 'rite', 'unite', 'finite', 'infinite', 'elite', 'polite',
+    'exquisite', 'onsite', 'offsite'))
+def _ima_is_name(w):
+    m = re.search(r'([a-zß-ÿ]*ite)s?(?![a-zß-ÿ])', w)
+    return bool(m) and m.group(1) not in _IMA_ORDINARY
 
 def _ima_canon(s):
     """'IMA 2012-83', '2022- 081', '2023-020A' -> '2012-083', '2022-081', '2023-020a'; None when no number."""
     m = re.search(r'((?:19|20)\d{2})\D{0,3}?(\d{2,3})([A-Za-z]?)', s or '')
     return '%s-%03d%s' % (m.group(1), int(m.group(2)), m.group(3).lower()) if m else None
 
-def _ima_numbers_for(name_root, flat):
+def _ima_numbers_for(name_root, flat, approval=True):
     """The IMA proposal numbers the .pdf gives for the entry's OWN mineral — the ones written beside its
     name — as canonical strings. Measured on the 223 corpus entries that carry a number (2026-09-22):
     the first number in an approval sentence, which the hint used to take, belongs to ANOTHER mineral
@@ -1449,12 +1549,16 @@ def _ima_numbers_for(name_root, flat):
         by the IMA CNMNC (IMA No. 2016-104)'.
     The name's Levinson or group suffix is part of the pattern — 'tetrahedrite' alone would read
     'Tetrahedrite-(Mn), IMA 2021-098' from the reference list of tetrahedrite-(Cd)'s paper. Empty when the
-    name is written beside no number; several when the text is not consistent."""
+    name is written beside no number; several when the text is not consistent.
+    `approval=False` leaves the last form out: it is the one that is not written beside the name, so it gives
+    its number to whichever mineral is asked for."""
     low = flat.lower()
     m = re.match(r'^(.*?)\s*-?\s*\(([^)]+)\)\s*$', name_root)
     nr = r'(?<![a-z])' + ((re.escape(m.group(1)) + r'\s*[-–‐]?\s*\(?' + re.escape(m.group(2)) + r'\)?') if m else re.escape(name_root))   # a whole word: 'akasakaite-(La)' is not 'vanadoakasakaite-(La)'
+    if not re.search(r'[-–‐(]', name_root):
+        nr += r'(?![-–‐]\(?[a-z0-9][a-z0-9+]{0,3}\)?(?![a-z]))'       # ... and a suffix the entry's name lacks is a sibling species: 'ferrierite' is not 'ferrierite-NH4'
     mine = lambda nm: bool(re.search(nr, nm))
-    other_name = lambda seg: any(not mine(w) for w in re.findall(_IMA_NAME, seg))
+    other_name = lambda seg: any(_ima_is_name(w) and not mine(w) for w in re.findall(_IMA_NAME, seg))
     found = set(); listed = []                                   # listed: spans of numbers a list has paired
     name_or = r'(?:%s[\w\-–()]*|%s)' % (nr, _IMA_NAME)
     sep = r'\s*(?:,\s*and|,|and|;|&)\s*'                          # ', and' is one separator (an Oxford comma is not an empty item)
@@ -1477,10 +1581,18 @@ def _ima_numbers_for(name_root, flat):
         n = re.search(r'^([^.;]{0,60}?)\(?\s*' + _IMA_LEAD + '(' + _IMA_NUM + ')', seg)
         if n and free(m.end() + n.start(2)) and not re.search(r'\b(?:and|for|to|respectively)\b', n.group(1)) and not other_name(n.group(1)):
             found.add(_ima_canon(n.group(2)))
-    for m in re.finditer(_IMA_LEAD + '(' + _IMA_NUM + r')\)?\s*[,:\[(]?\s*(?:for\s+)?(?:the\s+)?(?:new\s+minerals?\s+)?' + nr, low):
-        if free(m.start(1)):
+    num_name = r'\)?\s*[,:\[(]?\s*(?:for\s+)?(?:the\s+)?(?:new\s+minerals?\s+)?'
+    def trails_other(pos):
+        """The number at pos directly follows ANOTHER mineral's name — 'firstite (IMA N), secondite' gives N to
+        firstite — unless that name has a number of its own before it ('IMA M, firstite, IMA N, secondite')."""
+        pm = re.search('(' + _IMA_NAME + r')\s*[,:]?\s*[(\[]?\s*$', low[max(0, pos - 60): pos])
+        if not (pm and _ima_is_name(pm.group(1)) and not mine(pm.group(1))):
+            return False
+        return not re.search(_IMA_LEAD + _IMA_NUM + num_name + '$', low[max(0, pos - 140): max(0, pos - 60) + pm.start(1)])
+    for m in re.finditer(_IMA_LEAD + '(' + _IMA_NUM + ')' + num_name + nr, low):
+        if free(m.start(1)) and not trails_other(m.start()):
             found.add(_ima_canon(m.group(1)))
-    for m in re.finditer(_IMA_LEAD + '(' + _IMA_NUM + ')', low):        # an approval sentence naming no other mineral
+    for m in re.finditer(_IMA_LEAD + '(' + _IMA_NUM + ')', low) if approval else ():   # an approval sentence naming no other mineral
         if not free(m.start(1)):
             continue
         a = max(low.rfind('. ', 0, m.start()), low.rfind('; ', 0, m.start())) + 1
@@ -1509,10 +1621,96 @@ def check11_ima(e, text):
     if len(name_root) < 4:
         return out
     own = _ima_numbers_for(re.sub(r'-syn(thetic)?$', '', name).strip(), flat)   # the suffix kept: it is what tells sibling species apart
+    beside = _ima_numbers_for(re.sub(r'-syn(thetic)?$', '', name).strip(), flat, approval=False)   # ... and those written beside the name itself
+    # 'New mineral' has to be said OF this mineral, not merely near its name: a new-mineral paper names its
+    # known relatives beside the cue as well ('The new mineral is the Mn analogue of oldite', 'the oldite is
+    # host to crystals of the new mineral', a keyword list, a reference's title). Two forms count —
+    #   * the name apposed after the cue ('the new mineral newite', 'a new mineral species, newite'); another
+    #     name in that place is the new mineral instead, and 'the oldite group' is no species;
+    #   * the name before it as the subject the cue is predicated of ('newite, Cu2S, is a new mineral',
+    #     'newite, a new mineral', 'newite has been approved by the IMA'): not itself the object of a relation
+    #     ('isostructural with oldite, is a new mineral'), and between the two no other mineral, no relation,
+    #     no earlier description ('was first described as a new mineral'), no sentence break.
+    # Nearness alone still counts for a mineral the paper writes an IMA number BESIDE: that number is what the
+    # blank field lacks.
+    own_at = r'(?<![a-zß-ÿ\-–])' + re.escape(re.sub(r'-\d+[a-z]\d?$', '', name_root))
+    appos = re.compile(r's?(?:\s+species)?(?:\s+described\s+(?:here|herein)\b)?(?:\s+of\s+(?:the\s+)?[a-zß-ÿ\-–]+\s+(?:super|sub)?group)?\s*[,:(\[–—-]?\s*'
+                       r'(?:(?:(?:(?:has|have)\s+been|was|were|is|are)\s+)?(?:named|called)\s+|with\s+the\s+name\s+)?'
+                       r'(?:the\s+)?(' + _IMA_NAME + ')')
+    hands_on = re.compile(r'analog|isostruct|isotyp|homeotyp|polymorph|dimorph|related|similar|resembl|associat|together|'
+                          r'compar|originally|previously|formerly|first\s+(?:described|reported|found|discovered)')
+    is_object = re.compile(r'(?:\b(?:with|to|and|or|than|like|unlike|after|from)|'
+                           r'(?:analog\w*|polymorph\w*|dimorph\w*|homolog\w*|equivalent|counterpart|member|variety)\s+of)\s+(?:the\s+)?$')
+    is_family = re.compile(r'(?:-\(?[a-z0-9+]{1,4}\)?)?[\s\-–]*(?:(?:super|sub)?group|series|family|type|structure|like)\b')
+    predicated = {'new mineral': re.compile(r'(?:[,:(]|\s[–—-]|\b(?:is|was|are|were|as|be|represents?))\s*(?:an?|the|two|three|four)?\s*(?:[a-z\-]+\s+)?$')}
+    approved_of = re.compile(r'\b(?:has\s+been|have\s+been|was|were|is|are|been)\s+(?:[a-z]+\s+)?$')
+    def said_of_entry(m, cue):
+        kw = re.search(r'key\s?words?\b\s*[:.–—-]?\s*((?:(?!introduction|\(received)(?:[^.]|\s\.\s))*)$', low[max(0, m.start() - 250): m.start()])
+        if kw:
+            # a keyword list is not a sentence. It is the paper's own index, though, and 'new mineral' in it is said of
+            # the species the list names FIRST: a relative stands later in it, or as its group ('eudialyte group')
+            if cue != 'new mineral':
+                return False
+            rest = re.split(r'(?<!\s)\.\s|introduction|\(received', low[m.end(): m.end() + 250])[0]
+            items = [w.strip() for w in re.split(r'[,;·•|]|\s\.\s', kw.group(1) + ',' + rest)]
+            first = next((w for w in items if any(_ima_is_name(x) for x in re.findall(_IMA_NAME, w))       # the first keyword that names a species,
+                          and not re.search(r'group|series|family|type|structure|-like\b', w)), None)     # glyphs the text layer broke ('m¨ullerite') and all
+            return bool(first) and re.sub(r'-\d+[a-z]\d?$', '', re.sub(r'-?\([^)]*\)\s*$', '', first)) == re.sub(r'-\d+[a-z]\d?$', '', name_root)
+        ap = appos.match(low, m.end()) if cue == 'new mineral' else None
+        if ap and _ima_is_name(ap.group(1)):
+            return bool(re.search(own_at, ap.group(1))) and not is_family.match(low, ap.end()) \
+                and not re.search(r'[-–](?:super|sub)?(?:group|type|like|series)', ap.group(1))
+        lo = max(0, m.start() - 160)
+        hits = list(re.finditer(own_at, low[lo: m.start()]))
+        if not hits:
+            return False
+        gap = low[lo + hits[-1].end(): m.start()]
+        # the name stands within 60 characters of the cue — its formula, written between the two ('newite, ideally
+        # Cu2[Be4P4O16]·6H2O, is a new mineral'), is no distance: a token holding a digit or a bracket is not counted
+        if m.start() - (lo + hits[-1].start()) - sum(len(w) + 1 for w in gap.split() if re.search(r'[\d\[\]()]', w)) > 60:
+            return False
+        return bool(predicated.get(cue, approved_of).search(gap)) \
+            and not re.search(r"\b(?:not|never)\b|n['’]t\b", gap) \
+            and not (hands_on.search(gap) or re.search(r'[.;]\s+[a-zß-ÿ]', gap + 'x') or is_family.match(gap)
+                     or is_object.search(low[max(0, lo + hits[-1].start() - 30): lo + hits[-1].start()])
+                     or any(_ima_is_name(w) and not re.search(own_at, w) for w in re.findall(_IMA_NAME, gap)))
+    # the cue may carry the mineral's class between its two words ('a new eudialyte-group mineral', 'a new barium
+    # beryllophosphate mineral'): a group or a structure type, a chemical class, a constituent — no other word
+    qual = (r'(?:[a-zß-ÿ]+[-–](?:super|sub)?(?:group|type)|[a-zß-ÿ]{4,}(?:ate|ide|ite|ium|salt)|hydrous|hydrated|anhydrous|uranyl|secondary|supergene|'
+            r'zinc|lead|copper|iron|silver|gold|tin|nickel|cobalt|manganese|mercury|arsenic|antimony|bismuth|tungsten|molybdenum|boron|fluorine|chlorine)')
+    def described_new():
+        for cue, pat in ((r'new mineral', r'new (?:' + qual + r' ){0,2}mineral'), (r'approved by the ima',) * 2, (r'approved by the commission on new min',) * 2):
+            for m in re.finditer(pat, low):
+                if not (said_of_entry(m, cue) or (beside and name_root in low[max(0, m.start() - 60): m.end() + 60])):
+                    continue
+                # skip REFERENCE citations (a different 'new mineral' cited in the
+                # bibliography): author-year '(YYYY)', newsletter, 'et al.', DOI, pages, and the
+                # 'Surname, A.B.' of a reference's author list
+                wide = low[max(0, m.start() - 120): m.end() + 90]
+                if re.search(r'\(\d{4}[a-z]?\)|newsletter|et al|doi|\bpp\.|'
+                             r'\d+\s*[-–]\s*\d+\s*[.,]\s*(?:19|20)\d{2}|'   # <pages>, <year> citation tail
+                             r'\d+\s*[-–]\s*\d+\.|'
+                             r'[a-zß-ÿ\'’\-]{2,},\s*(?!e\.\s?g\.|i\.\s?e\.)[a-zß-ÿ]\.(?:\s?-?[a-zß-ÿ]\.){0,3}(?=[\s,;:])', wide):
+                    continue
+                # ... and a statement that closes on its source — '… as a new mineral from the Foo mine [5].',
+                # '… (Smith 1950).' — is someone else's. Only in the cue's own sentence, after it: the sentence
+                # before a real description ends on citations too. '[6]Al' and '[001]' are not sources.
+                # A sentence that carries an IMA number is the paper's own approval, whatever it cites after.
+                tail = re.split(r'\.\s', low[m.end(): m.end() + 90])[0]
+                if not re.search(_IMA_NUM, tail) and re.search(
+                        r'(?<![a-z0-9\]])\[[1-9]\d?(?:\s*[,–-]\s*[1-9]\d?)*\](?![a-z0-9\[(])|'
+                        r'[(;]\s*(?!(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s)[a-zß-ÿ][a-zß-ÿ\'’\-]+'
+                        r'(?:\s+(?:and|&)\s+[a-zß-ÿ\'’\-]+)?,?\s+(?:1[89]|20)\d{2}[a-z]?\s*[);,]', tail):
+                    continue
+                return True
+        return False
     if ima_given:
         # the number is compared only when the paper writes ONE number beside this mineral's name — a
-        # paper that contradicts itself, or one whose name-list pairing failed, is not evidence
-        if len(own) == 1 and _ima_canon(ima).rstrip('abcdefghijklmnopqrstuvwxyz') != own[0].rstrip('abcdefghijklmnopqrstuvwxyz'):   # a letter marks a revised proposal: '2023-003' and '2023-003a' are one number
+        # paper that contradicts itself, or one whose name-list pairing failed, is not evidence. A number
+        # read from an approval sentence that names no mineral is the NEW mineral's: it is this entry's
+        # only when the paper describes this entry as new (a known relative keeps its own, older number).
+        if len(own) == 1 and _ima_canon(ima).rstrip('abcdefghijklmnopqrstuvwxyz') != own[0].rstrip('abcdefghijklmnopqrstuvwxyz') \
+                and (own[0] in beside or described_new()):   # a letter marks a revised proposal: '2023-003' and '2023-003a' are one number
             out.append(Finding('ima', 'flag',
                                "IMA Number '%s' does not match the .pdf, which gives IMA %s for %s — verify."
                                % (ima, own[0], e.name or name_root), ima, 'ima'))
@@ -1525,23 +1723,7 @@ def check11_ima(e, text):
     # hiortdahlite' next to the new mineral moxuanxueite; donnayite-(Y) IS the redefined one).
     if re.search(r'(?:redefin|re-?investigat|re-?examin|re-?stud)\w*\b[^.]{0,18}?' + re.escape(name_root), low):
         return out
-    is_new = False
-    for cue in (r'new mineral', r'approved by the ima', r'approved by the commission on new min'):
-        for m in re.finditer(cue, low):
-            seg = low[max(0, m.start() - 60): m.end() + 60]
-            if name_root not in seg:
-                continue
-            # skip REFERENCE citations (a different 'new mineral' cited in the
-            # bibliography): author-year '(YYYY)', newsletter, 'et al.', DOI, pages
-            wide = low[max(0, m.start() - 120): m.end() + 90]
-            if re.search(r'\(\d{4}\)|newsletter|et al|doi|\bpp\.|'
-                         r'\d+\s*[-–]\s*\d+\s*[.,]\s*(?:19|20)\d{2}|'   # <pages>, <year> citation tail
-                         r'\d+\s*[-–]\s*\d+\.', wide):
-                continue
-            is_new = True; break
-        if is_new:
-            break
-    if not is_new:
+    if not described_new():
         return out
     # the number to add: the one the paper writes beside this mineral's name; failing that, the paper's
     # one approval-context number — and NO hint when the paper carries several and none is the entry's
@@ -1556,6 +1738,11 @@ def check11_ima(e, text):
             approved.append(_ima_canon(m.group(1)))
         if len(set(approved)) == 1 and not own:
             num = approved[0]
+            for m in re.finditer(_IMA_NUM, low):                    # ... unless the paper writes it beside ANOTHER mineral's name
+                pm = re.search('(' + _IMA_NAME + r')\s*[,:]?\s*[(\[]?\s*' + _IMA_LEAD + '$', low[max(0, m.start() - 70): m.start()]) \
+                    if _ima_canon(m.group(0)) == num else None
+                if pm and _ima_is_name(pm.group(1)) and not re.search(own_at, pm.group(1)):
+                    num = None; break
     msg = (".pdf describes this as a new mineral but the docx IMA Number field is blank — add it"
            + (" (IMA %s)" % num if num else ""))
     out.append(Finding('ima', 'flag', msg + ".", None, 'ima'))
@@ -1972,6 +2159,18 @@ def _count_val(tok):
     tok = (tok or '').strip().lower()
     return int(tok) if tok.isdigit() else _NUMWORD.get(tok)
 
+# A number in front of 'electron microprobe analyses' is a count only when it is not the number OF something:
+# 'Table 2 Electron microprobe analyses' (a caption set without a period) is table 2, not two analyses.
+_COUNT_LABELLED = re.compile(r'(?:tables?|tab\.?|figs?\.?|figures?|appendix|sections?|samples?|nos?\.?|#)\s*$', re.I)
+# 'average of N measurements / points / spots / grains' is said of a density, a hardness and a reflectance as
+# well: it counts analyses only when its own sentence is about the chemistry.
+_COUNT_CHEM = re.compile(r'microprobe|\bEPMA\b|\bEMPA?\b|\bWDS\b|\bEDS\b|wt\.?\s*%|chemical|composition|analy[sz]|apfu', re.I)
+def _count_in_chemistry(text, m):
+    lo = max(0, m.start() - 250)
+    a = max([x.end() for x in re.finditer(r'[.;]\s', text[lo:m.start()])] or [0]) + lo
+    nb = re.search(r'[.;]\s', text[m.end(): m.end() + 250])
+    return bool(_COUNT_CHEM.search(text[a: m.end() + (nb.start() if nb else 250)]))
+
 def check12_analysis(e, text):
     out = []
     analysis = (e.comments.get('Analysis') or '').strip()
@@ -2013,6 +2212,11 @@ def check12_analysis(e, text):
     # strip formula portion that sometimes follows a bare ':'
     # handles ": Ca1.00...", ": (Pd0.76...)", ":(K0.65...)" etc.
     analysis_data = re.split(r':\s*[\(\[]|:\s*(?=[A-Z][a-z])', analysis)[0]
+    # ... but that cut falls at the colon after '(wt.%)' whenever the list opens on Na2O, CaO, SiO2 … — most
+    # entries — and leaves the heading alone. The whole list is what sub-checks 2 and 3 are about; what they
+    # find only there is a NOTE until that reading has been measured (in the heading it flags as before).
+    wt_mark = re.search(r'(?:wt|at)\.?\s*%\s*\)?\s*:?', analysis)
+    analysis_list = (analysis[:wt_mark.end()] + _split_analysis(analysis)[0]) if wt_mark else analysis_data
 
     # --- 1. Number of analyses --- (also accepts 'mean of N', not only 'average of N',
     # so a docx that states 'mean of 5' is not falsely reported as count-missing)
@@ -2032,13 +2236,15 @@ def check12_analysis(e, text):
                 n = int(am.group(1))
                 if not (2 <= n <= 50):
                     continue
+                if re.search(r'(?:measurements|grains)$', am.group(0), re.I) and not _count_in_chemistry(text, am):
+                    continue                   # '<name> … density, the average of 3 measurements'
                 before = re.sub(r'[^a-z]', '', text[max(0, am.start() - 30):am.start()].lower())
                 if nm_root in before:          # this count sits right after THIS species' name
                     n_pdf = n
                     pdf_phrase = re.sub(r'\s+', ' ', am.group(0)).strip()
                     break
         if n_pdf is None:
-            for pat in [
+            for k, pat in enumerate([
                 r'average\s+of\s+(\d+)\s*(?:analyses|points|spots|measurements|grains)',
                 r'(?<![.\d])(\d+)\s+(?:electron[-\s]?)?(?:micro)?probe\s+(?:point\s+)?anal',
                 r'(?<![.\d])(\d+)\s+(?:WDS|EDS|EPMA)\s+(?:anal|point|spot|meas)',
@@ -2046,8 +2252,14 @@ def check12_analysis(e, text):
                 # grain"): the 'on … grain(s)' tail keeps it off "Table 3 analyses nos. …" and a
                 # spelled-out number is too ambiguous to trust ANYWHERE else (two grains, etc.).
                 r'(?<![.\d])(' + _NUM + r')\s+(?:spot\s+|point\s+)?analyses\s+on\s+(?:\w+\s+){0,2}grains?',
-            ]:
-                m = re.search(pat, text, re.I)
+            ]):
+                m = None
+                for m in re.finditer(pat, text, re.I):
+                    if k == 0 and not re.search(r'analyses$', m.group(0), re.I) and not _count_in_chemistry(text, m):
+                        m = None; continue     # a density / hardness 'average of N measurements'
+                    if k and _COUNT_LABELLED.search(text[max(0, m.start() - 12): m.start()]):
+                        m = None; continue     # 'Table 2 Electron microprobe analyses'
+                    break
                 if m:
                     n = _count_val(m.group(1))
                     if n and 2 <= n <= 50:   # sanity: typical microprobe session
@@ -2086,13 +2298,13 @@ def check12_analysis(e, text):
             if not pdf_says_calc:
                 continue
             # is the element present in the docx analysis field?
-            if not re.search(pat, analysis_data, re.I):
+            if not re.search(pat, analysis_list, re.I):
                 continue
             # is it already marked (calc)?
             marked = bool(re.search(
-                pat + r'\s*\(calc|\(calc\)\s*' + pat, analysis_data, re.I))
+                pat + r'\s*\(calc|\(calc\)\s*' + pat, analysis_list, re.I))
             if not marked:
-                out.append(Finding('analysis', 'flag',
+                out.append(Finding('analysis', 'flag' if re.search(pat, analysis_data, re.I) else 'note',
                            "Analysis: %s is calculated per .pdf but not marked (calc) "
                            "in docx" % elem, None, 'analysis'))
 
@@ -2100,14 +2312,16 @@ def check12_analysis(e, text):
     # Prefer an explicit "Total XX.XX" stated in the analysis over summing values,
     # since summing is fragile (formula leakage, –O=F corrections, etc.)
     total_m = re.search(r'[Tt]otal\s+(\d{2,3}\.?\d*)', analysis_data)
+    total_sev = 'flag' if total_m else 'note'
+    total_m = total_m or re.search(r'[Tt]otal\s+(\d{2,3}\.?\d*)', analysis_list)
     if total_m:
         total = float(total_m.group(1))
         if total < 94:
-            out.append(Finding('analysis', 'flag',
+            out.append(Finding('analysis', total_sev,
                        "Analysis explicit total = %.1f%% (below 94%% — possible "
                        "missing oxide or transcription error)" % total, None, 'analysis'))
         elif total > 103:
-            out.append(Finding('analysis', 'flag',
+            out.append(Finding('analysis', total_sev,
                        "Analysis explicit total = %.1f%% (above 103%% — possible "
                        "transcription error)" % total, None, 'analysis'))
     return out
@@ -2553,11 +2767,19 @@ def check13_temperature(e, text):
     # non-ambient value the paper does NOT state is almost always a transcription slip.
     # Compare to the temperatures the paper actually reports; if it confirms this value
     # (a real low/high-T collection, e.g. for dehydration), it's not a slip — say nothing.
-    pdf = _pdf_temps(re.sub(r'\s+', ' ', text)) if text else set()
+    flat = re.sub(r'\s+', ' ', text) if text else ''
+    pdf = _pdf_temps(flat) if text else set()
     if any(abs(p - t_k) <= 3 for p in pdf):
         return out
+    # `_pdf_temps` keeps 80–500 K only, so a heating-stage or cryostat collection (673 K, 400 °C, 20 K) can never
+    # be confirmed by it: the entry's own value is looked for as the paper would print it, in K or in °C (a dash
+    # before a Celsius value is a minus sign or the dash of a range, so both readings count)
+    for m in re.finditer(r'(?<![\d.,])([-−–]?)(\d{1,4}(?:\.\d+)?)(?:\s*\(\d+\))?\s*(K\b|[°◦º˚]\s*C\b)', flat):
+        v = float(m.group(2))
+        if any(abs(x - t_k) <= 3 for x in ([v] if m.group(3) == 'K' else [v + 273.15] + ([273.15 - v] if m.group(1) else []))):
+            return out
     stated = (' but the .pdf states %s' % ', '.join('%d K' % p for p in sorted(pdf))) if pdf \
-             else ', but the .pdf gives no collection temperature'
+             else ', a temperature the .pdf does not state'
     out.append(Finding('temperature', 'flag',
                "docx Temperature = %s%s — PXRD is normally at room T (~293 K), so this is likely a "
                "transcription slip; verify (unless the paper notes dehydration / phase change with "
@@ -2674,6 +2896,8 @@ def check14_density(e, text):
 # ----------------------------------------------------------------------------- 15. strongest-lines cross-check (egregious mismatches only)
 # the list is captured by a lookahead so that a second sentence right behind it (an isotypic mineral's)
 # is found too, instead of being swallowed by the first one's 700 characters
+# no more than two words may stand between: a longer run ('the seven strongest powder X-ray diffraction lines') was tried and
+# its one new reading on the corpus was a list of CALCULATED d-values held against an entry's observed ones
 _STRONGEST = re.compile(r'(?:strongest|most intense)\s+(?:\w+\s+){0,2}?(?:lines|reflections|peaks|diffraction lines)'
                        r'[^.]{0,220}?(?:are|is|:)\s*(?=(.{0,700}))', re.I)
 
@@ -3028,6 +3252,30 @@ def check33_dx_blank(e, text):
                 vals.append('%g' % v)
         if xtl and len(vals) > run:                         # another sentence's: nearest Xtl Dx first; a run keeps the paper's order
             vals.sort(key=lambda t: abs(float(t) - xtl))
+        # one sentence, a value per species, each followed by its name ('3.20 g/cm3 for aite and 3.31 g/cm3 for
+        # bite'): the run above stops at the first name and the scan takes one value per 'calc', so the reader's
+        # first value stood alone as 'enter it' whichever species the entry is. Every g/cm3 value of the value's
+        # own sentence that carries such a label is read with it: the one labelled with the entry's name is the
+        # entry's and is offered alone; with no such label the other labelled values near Xtl Dx stand beside the first.
+        own1 = re.sub(r'\s+', ' ', own)
+        k1 = flat.find(own1[:60]) if own1 else -1           # the reader's window may stop short of the sentence's end
+        if k1 >= 0:
+            own1 += re.split(r'\.\s+(?=[A-Z])', flat[k1 + len(own1):k1 + len(own1) + 160])[0]
+        nm = re.sub(r'-syn\w*$', '', (getattr(e, 'name', None) or '').strip(), flags=re.I).lower()
+        lab = [(mm.group(1), mm.group(2).lower()) for mm in re.finditer(
+                   r'(?<![\d.])(\d{1,2}\.\d{2,4})(?:\(\d+\))?\s*g\s*[/·⋅]?\s*cm\S*\s*(?:for|in|of)\s+(?:the\s+)?([\w\-()]+)', own1)
+               if float(mm.group(1)) != o.get('D_meas') and not re.search(
+                   r'measured|Clerici|pycnomet|flotation|floatation|sink|float|heavy liquid|iodide', own1[max(0, mm.start() - 45):mm.start()], re.I)]
+        if len(set(w for _, w in lab)) > 1 and any(float(v) == d for v, _ in lab):
+            mine = [float(v) for v, w in lab if nm and w == nm]
+            if len(mine) == 1 and (not xtl or abs(mine[0] - xtl) / xtl <= 0.15):
+                vals = ['%g' % mine[0]]
+                sev = 'note' if (not xtl or abs(mine[0] - xtl) / xtl > 0.08 or re.search(
+                    r'synthetic|analogue|analog\b|related|associated|isostructural', own, re.I)) else 'flag'
+            else:
+                for v, _ in lab:
+                    if abs(float(v) - (xtl or d)) / (xtl or d) <= 0.15 and ('%g' % float(v)) not in vals and len(vals) < 4:
+                        vals.append('%g' % float(v))
     else:
         # the paper never says 'calculated': touretite's measured density is 'in fairly good agreement with
         # the values obtained from the single-crystal structure refinement (3.19 g/cm3) and from the
@@ -3492,7 +3740,7 @@ def check18_name_formula(e, text):
     """Levinson rare-earth suffix must name the dominant REE in the formula;
     polytype suffix letter must be consistent with the crystal system."""
     out = []
-    nm = e.primary or e.name or ''
+    nm = e.name or e.primary or ''
     # a Levinson suffix typed WITHOUT its parentheses ('Lepersonnite-Gd' for lepersonnite-(Gd)):
     # the IMA form is '-(Gd)', every Levinson name in the corpus is written so (91 of 91), and the
     # paper itself writes it so — flag when the paper or Mindat confirms the parenthesised species,
@@ -3573,6 +3821,31 @@ AREA_DETECTOR  = (r'image[- ]?plate|imaging plate|gandolfi|\br[-\s]*axis\s*rapid
 GUINIER_CAMERA = r'guinier[\s-]?(?:camera|geometry|focusing|method|film|image|de[\s-]?wolff)'
 BRAGG_BRENTANO = r'bragg[\s–-]?brentano'
 
+# 'intensities were visually estimated' is the powder pattern's only where nothing says otherwise: the phrase is as
+# often the table legend ('Observed intensities were visually estimated.'), with no 'powder' in its sentence, so the
+# gate is negative — film single-crystal intensities (Weissenberg / precession, Lorentz-polarisation corrections),
+# the bands of a spectrum, and a pattern cited from the literature (a year in brackets) are not this pattern's.
+_VISUAL_EST = re.compile(r'intensit\w*[^.]{0,30}visual\w*\s+estimat|visual\w*\s+estimat\w*[^.]{0,30}intensit'
+                         r'|estimat\w*\s+visual\w*[^.]{0,30}intensit', re.I)
+_VISUAL_NOT_POWDER = re.compile(r'single[\s-]?crystal|weissenberg|precession|raman|infra-?red|\bIR\b|\bbands?\b|spectr|lorentz|'
+                                r'polari[sz]ation|film[\s-]?packs?|structure[\s-]factors?', re.I)
+_VISUAL_CITED = re.compile(r'\((?:1[89]|20)\d\d[a-z]?\b|\b(?:1[89]|20)\d\d[a-z]?\)')
+def _visual_estimate(text):
+    """(evidence, None) when the .pdf says the powder intensities were estimated by eye; (None, phrase) when it
+    says so only of something else — single-crystal films, a spectrum, a cited pattern; (None, None) otherwise."""
+    doubt = None
+    for m in _VISUAL_EST.finditer(text or ''):
+        head = re.split(r'(?<=[.;])\s+', re.sub(r'\s+', ' ', text[max(0, m.start() - 500):m.start()]))
+        own = head[-1] + re.split(r'(?<=[.;])\s', re.sub(r'\s+', ' ', text[m.start():m.end() + 300]) + ' ')[0]
+        prev = head[-2] if len(head) > 1 else ''
+        loc = re.search(r'visual\w*\s+estimat\w*|estimat\w*\s+visual\w*', text[m.start():m.end() + 15], re.I)
+        if (_VISUAL_NOT_POWDER.search(own) or _VISUAL_CITED.search(own)
+                or (not _POWDER_CTX.search(own) and not _POWDER_CTX.search(prev) and _VISUAL_NOT_POWDER.search(prev))):
+            doubt = doubt or (loc.group(0) if loc else m.group(0))
+            continue
+        return (loc.group(0) if loc else None), None
+    return None, doubt
+
 def check19_intensity_detector(e, text):
     out = []
     it = (e.instr.get('intensity_type') or '').strip()
@@ -3602,9 +3875,8 @@ def check19_intensity_detector(e, text):
     # the .pdf may say so outright ("(observed) intensities were visually estimated", or
     # qualitative descriptors vs/s/ms/m/mw/w) — a measured diffractometer pattern can still have
     # VISUALLY estimated intensities (keutschite: Rigaku Rapid II d-spacings, visual Table-5 Irel).
-    visually_estimated = bool(text and re.search(
-        r'intensit\w*[^.]{0,30}visual\w*\s+estimat|visual\w*\s+estimat\w*[^.]{0,30}intensit'
-        r'|estimat\w*\s+visual\w*[^.]{0,30}intensit', text, re.I))
+    vis_ev, vis_doubt = _visual_estimate(text)
+    visually_estimated = bool(vis_ev)
     if allx10 or visually_estimated:
         if allx10:
             why, ev = "are all multiples of 10 (visually estimated from film)", None
@@ -3612,8 +3884,7 @@ def check19_intensity_detector(e, text):
             why = "were visually estimated (per the .pdf)"
             # '?look' evidence: the 'visually estimated' phrase sits at the PXRD-table legend
             # ('…visually estimated. Note that vs denotes very strong…'), so it lands on the table.
-            loc = re.search(r'visual\w*\s+estimat\w*|estimat\w*\s+visual\w*', text, re.I)
-            ev = loc.group(0) if loc else None
+            ev = vis_ev
         ii = (e.instr.get('intensity_instr') or '').strip()
         if it.lower() not in ('peak', 'visual'):           # a Type of 'Visual' is check 16's vocabulary flag (-> Peak); not twice on one cell
             out.append(Finding('intensity_type', 'flag',
@@ -3629,6 +3900,13 @@ def check19_intensity_detector(e, text):
                        "the powder pattern intensities %s, so Intensity Instr. should be Visual, "
                        "not %s." % (why, ii or 'blank'), ev, 'intensity_instr'))
         return out
+    if vis_doubt and not (it.lower() in ('peak', 'visual') and (e.instr.get('intensity_instr') or '').strip().lower() == 'visual'):
+        out.append(Finding('intensity_type', 'note',
+                   "the .pdf speaks of visually estimated intensities, but in a passage about single-crystal films, a "
+                   "spectrum or a cited pattern, not plainly this powder pattern's — if the powder intensities were "
+                   "estimated by eye, ICDD records Intensity Type Peak and Intensity Instr. Visual (here %s / %s); "
+                   "verify against the paper." % (it or 'blank', (e.instr.get('intensity_instr') or 'blank').strip()),
+                   vis_doubt, 'intensity_type'))
     # ALL multiples of 5 (vargite: 100, 55, 45, 25, …; the paper says nothing of how they were got) is the
     # same sign, weaker: a human review read it as a visual estimate, and of the fifteen such corpus entries
     # four are papers that SAY so — but one is a Rietveld pattern whose authors rounded (fluorbritholite-(Nd))
@@ -3774,6 +4052,15 @@ def _len_rational(l1, l2):
     return any(abs(x / y - q) / q < 0.05 or abs(y / x - q) / q < 0.05
                for x, y in zip(l1, l2) for q in _CELL_RAT)
 
+def _sg_key(sym):
+    """A space-group symbol as written, reduced to what tells two settings apart: no spaces, no SHELX
+    brackets ('P2(1)/c'), no axes or origin tag ('R -3 m :H'), the full monoclinic form shortened ('P 1 21/c 1' =
+    'P21/c'), an overbar in one form."""
+    t = re.sub(r'[()_]|\s*:\s*\w+$', '', (sym or '').strip()).replace('−', '-').replace('–', '-').split()
+    if len(t) == 4 and t.count('1') == 2:
+        t = [x for x in t if x != '1']
+    return ''.join(t).lower()
+
 def check22_cross_sources(e, cif_data, dft_data):
     """docx↔.cif↔Mindat cell consensus. The .cif/Mindat are usually the SCXRD cell,
     which legitimately differs a little from the submitted powder cell — so this
@@ -3838,17 +4125,27 @@ def check22_cross_sources(e, cif_data, dft_data):
             hexagonal = abs(c2[0] - c2[1]) <= 1e-6 * c2[0] and abs(c2[5] - 120) < 0.5
             letters = list('PABCIF') + (['R'] if hexagonal else [])
         return any(LAT.same_lattice(c1, c2, _letter(s1, c1), L, tol=SAME) for L in letters)
-    if docx and cif and mind and _len_maxdiff(docx, cif) < SAME \
-            and _len_maxdiff(docx, mind) >= SAME and not _len_rational(docx, mind):
+    # A cubic cell: Mindat writes it a, 0, 0 (which `_cell_lengths` reads as no cell) and an entry may give a alone.
+    # For this comparison — a note — it is read a = b = c, but only when the entry's own cell is cubic (three equal
+    # lengths, or a alone under a cubic system or symbol), so that an incomplete Mindat record is not taken for one.
+    docx_m, mind_m = docx, mind
+    if M and mind is None and M['a'] and not M['b'] and not M['c']:
+        a_only = _val(e.cell.get('a')) if (docx is None and e.cell and not _val(e.cell.get('b')) and not _val(e.cell.get('c'))) else None
+        if a_only and ((getattr(e, 'crystal_system', None) or '').strip().lower().startswith('cubic') or (sg_docx and SO.crystal_system(sg_docx) == 'cubic')):
+            docx_m = [a_only] * 3
+        if docx_m and docx_m[2] - docx_m[0] <= 1e-3 * docx_m[2]:
+            mind_m = [float(M['a'])] * 3
+    if docx_m and cif and mind_m and _len_maxdiff(docx_m, cif) < SAME \
+            and _len_maxdiff(docx_m, mind_m) >= SAME and not _len_rational(docx_m, mind_m):
         if _same(docx6, mind6, sg_docx):
             out.append(Finding('mindat_fix', 'note',
                        "Mindat lists the cell in another setting (a,b,c %s against the docx %s): the same lattice — no discrepancy."
-                       % (fmt(mind), fmt(docx)), None))
+                       % (fmt(mind_m), fmt(docx_m)), None))
         else:
             out.append(Finding('mindat_fix', 'note',
                        "docx and .cif agree on the cell (a,b,c≈%s) but Mindat lists %s (off %.0f%%) "
                        "— verify which is correct and follow up (either side may be the one to fix)."
-                       % (fmt(docx), fmt(mind), _len_maxdiff(docx, mind) * 100), None))
+                       % (fmt(docx_m), fmt(mind_m), _len_maxdiff(docx_m, mind_m) * 100), None))
     if docx and cif and _len_maxdiff(docx, cif) > 0.05 and not _len_rational(docx, cif) \
             and (mind is None or _len_maxdiff(cif, mind) < SAME):
         if _same(docx6, cif6, sg_docx, sg_cif):
@@ -3870,10 +4167,21 @@ def check22_cross_sources(e, cif_data, dft_data):
         pos = max(abs(x - y) / max(x, y) for x, y in zip(dp, cp))     # positional mismatch
         srt = _len_maxdiff(sorted(dp), sorted(cp))                    # sorted (set) match
         if srt < 0.02 and pos > 0.05:
-            out.append(Finding('cell_swap', 'flag',
-                       "docx cell axes appear reordered vs the .cif structure (docx a,b,c=%s; "
-                       ".cif=%s) — possible transcription swap; verify."
-                       % ('/'.join('%.3f' % x for x in dp), '/'.join('%.3f' % x for x in cp)), None, 'cell:a'))
+            # two symbols that name different settings of the group (Pbnm against Pnma, P21/c against P21/a)
+            # put the axes in another order by themselves: that is the setting, not a slip in the transcription
+            sg_c = ((cif_data or {}).get('cell') or {}).get('SG') or (cif_data or {}).get('SG') or ''
+            k_docx, k_cif = _sg_key(sg_docx), _sg_key(sg_c)
+            if k_docx and k_cif and k_docx != k_cif:
+                out.append(Finding('cell_swap', 'note',
+                           "docx cell axes are in another order than the .cif's (docx a,b,c=%s; .cif=%s) and the "
+                           "space-group symbols differ (docx %s, .cif %s): another setting of the cell rather than a "
+                           "transcription swap — the entry's setting should be the paper's."
+                           % ('/'.join('%.3f' % x for x in dp), '/'.join('%.3f' % x for x in cp), sg_docx.strip(), sg_c.strip()), None, 'cell:a'))
+            else:
+                out.append(Finding('cell_swap', 'flag',
+                           "docx cell axes appear reordered vs the .cif structure (docx a,b,c=%s; "
+                           ".cif=%s) — possible transcription swap; verify."
+                           % ('/'.join('%.3f' % x for x in dp), '/'.join('%.3f' % x for x in cp)), None, 'cell:a'))
     # chemistry: the docx IDEAL formula vs Mindat's IMA formula (ground truth, from
     # the IMA list — EXACT species only; a variety/Levinson suffix differs from the
     # base). Flag only a MAJOR discrepancy: a SPECIES-DEFINING element in one formula
@@ -3917,7 +4225,9 @@ def check21_primary_name(e, text):
         return []
     suggested = _normalize_primary(nm)
     if suggested and suggested != nm:
-        return [Finding('primary_name', 'flag',
+        # an entry whose names block also carries the IMA symbol row: the convention has not been measured on those
+        # entries (their chemical name was not reachable before the two rows were told apart) — a note until it is
+        return [Finding('primary_name', 'note' if getattr(e, 'symbol', None) else 'flag',
                 "Primary name %r — suggest %r (remove 'Aqua'; hyphenate Hydrogen-oxoanion; "
                 "oxoanions before Hydroxide/Hydrate)." % (nm, suggested), None, 'primary')]
     return []
@@ -4045,9 +4355,34 @@ def _paper_word_forms(text):
             out[k] = k                                       # ordinary word: volcano
     return out
 
-def _title_sentence_case(title, text=None, species=()):
+def _title_lowered(c, nxt=''):
+    """An ordinary title word with its leading capital lowered — each part of a hyphenated word
+    ('Single-Crystal' -> 'single-crystal') — and nothing else. A capital past the first letter of a part
+    is chemistry, a unit or a name ('pH', 'REE', 'McX'): the word is returned as written. So is a bare
+    element symbol: 'As', 'In' and 'At' are words as well, and are lowered only where an article follows
+    ('In the', 'As a'), never in 'containing As and Sb' or 'the As analogue'."""
+    if c in _PT_ELEMENTS and nxt.lower() not in ('the', 'a', 'an'):
+        return c
+    bits = re.split(r'([-‐‑–/])', c)
+    if any(b[1:] != b[1:].lower() for b in bits):
+        return c
+    return ''.join(b if (b in _PT_ELEMENTS and len(bits) > 1) else b[:1].lower() + b[1:] for b in bits)
+
+def _title_fix_beyond_case(title, suggested):
+    """Whether a rewritten title did more than the written fix may: a capital past the first letter of a
+    word lowered, or anything changed inside a bracketed suffix ('-(Ce)')."""
+    if len(title) != len(suggested):
+        return True
+    if any(a != b and a.isupper() and j and title[j - 1].isalpha() for j, (a, b) in enumerate(zip(title, suggested))):
+        return True
+    return any(suggested[m.start():m.end()] != m.group(0) for m in re.finditer(r'-\([^)]*\)', title))
+
+def _title_sentence_case(title, text=None, species=(), doubt=None):
     """-> (wrongly_capitalized_words, suggested_title). Never alters letters — only case —
-    and never touches chemistry, Roman numerals, or a Levinson suffix."""
+    and never touches chemistry, Roman numerals, or a Levinson suffix. `doubt`, a list, receives each
+    lowered word that stands, where a name may begin, directly before a capitalized word the paper
+    could not vouch for ('New' before an unattested 'Caledonia'): the pair may be one name, so such a
+    title is suggested but must not be written."""
     forms = _paper_word_forms(text)
     sp = {s.lower() for s in (species or ())}
     # keep the separators: an APPLIED fix must differ from the docx in letter case ONLY, so
@@ -4136,12 +4471,14 @@ def _title_sentence_case(title, text=None, species=()):
         lev = _TITLE_LEVINSON.match(tok)
         if lev and kind[i] != 'skip':
             stem = lev.group(1)
-            new_stem = stem if starts[i] else stem.lower()
+            new_stem = stem if starts[i] else _title_lowered(stem)
             if new_stem != stem and stem[:1].isupper() and new_stem[:1].islower():
                 wrong.append(stem)
             out.append(new_stem + lev.group(2) + lev.group(3))
             continue
-        if kind[i] in ('skip', 'keep') or starts[i]:
+        # a bracketed suffix anywhere else in the token ('Gadolinite-(Y)–Hingganite-(Y)', 'Monazite-(Ce)-Type',
+        # a stem the pattern above does not read): the token is left exactly as written
+        if kind[i] in ('skip', 'keep') or starts[i] or re.search(r'-\([A-Z]', tok):
             out.append(tok)                  # the first word of a sentence stays as written
             continue
         low = c.lower()
@@ -4158,11 +4495,18 @@ def _title_sentence_case(title, text=None, species=()):
             # or acronym adopts the paper's form.
             new = f if f[:1].isupper() else c
         else:
-            new = low
+            new = _title_lowered(c, cores[i + 1] if i + 1 < len(cores) and tok[-1:] not in _BREAK else '')
         if new[:1].isupper() and c[:1].islower():
             new = c                          # would raise the case -> leave the docx alone
         if new != c and c[:1].isupper() and new[:1].islower():
             wrong.append(c)
+            # ...where a name may begin: at the head of its phrase or after a function word (', New Caledonia',
+            # 'from North Carolina'), not after another ordinary word ('a new Mineral Formed at …')
+            if (doubt is not None and low not in _TITLE_FUNC and low not in _TITLE_GENERIC and tok[-1:] not in _BREAK
+                    and i + 1 < len(toks) and kind[i + 1] == 'keep' and cores[i + 1][:1].isupper()
+                    and not (i > 0 and toks[i - 1][-1:] not in _BREAK and kind[i - 1] == 'lower'
+                             and cores[i - 1].lower() not in _TITLE_FUNC)):
+                doubt.append(c + ' ' + cores[i + 1])
         out.append(tok.replace(c, new, 1) if c else tok)
     for k, i in enumerate(idx):          # write the words back into their original spacing
         parts[i] = out[k]
@@ -4187,7 +4531,8 @@ def check26_reference_title_case(e, text=None):
         species = set((mindat._db() or {}).get('minerals') or {})
     except Exception:
         pass
-    wrong, suggested = _title_sentence_case(title, text, species)
+    doubt = []
+    wrong, suggested = _title_sentence_case(title, text, species, doubt)
     if len(wrong) < 2 or suggested == title:
         return []
     # The corrected TITLE spliced back into the citation, leaving the authors / journal / year /
@@ -4196,6 +4541,10 @@ def check26_reference_title_case(e, text=None):
     # wrong and we fall back to comment-only rather than write text we cannot account for.
     fixed_ref = suggested + ref[len(title):]
     if fixed_ref.lower() != ref.lower():
+        fixed_ref = None
+    # ...and in the leading capital of ordinary words only: a possible two-word name ('New' before a word the
+    # paper does not attest), a capital lowered inside a word or a change inside '-(Ce)' is suggested, not written
+    if doubt or _title_fix_beyond_case(title, suggested):
         fixed_ref = None
     if not text:
         # The PAPER is the oracle for what is a name. With no .pdf paired (25/405 corpus entries,
@@ -4211,15 +4560,35 @@ def check26_reference_title_case(e, text=None):
             title[:120], 'reference', fixed_ref)]
 
 # ----------------------------------------------------------------------------- 30. reflections the space group forbids
+def _mono_axis(ops):
+    """The unique axis (0, 1, 2 = a, b, c) of a monoclinic operator list — the axis of its two-fold, the
+    normal of its mirror — or None when the operators are not of that kind."""
+    ax = set()
+    for rot, _t in ops:
+        dg = [rot[i][i] for i in range(3)]
+        if any(rot[i][j] for i in range(3) for j in range(3) if i != j):
+            return None
+        if sorted(dg) == [-1, -1, 1]:
+            ax.add(dg.index(1))
+        elif sorted(dg) == [-1, 1, 1]:
+            ax.add(dg.index(-1))
+    return ax.pop() if len(ax) == 1 else None
+
 def check30_extinctions(e, text=None):
-    """An indexed reflection the entry's own space group forbids — systematically absent under
-    every setting the symbol has (a centring, a glide, a screw axis: `symops.absent` derives the
+    """An indexed reflection the entry's own space group forbids — systematically absent in the
+    setting the symbol names (a centring, a glide, a screw axis: `symops.absent` derives the
     condition from the operators, so no table of conditions is transcribed). One or two such
-    lines among many are a mis-index or a typo in the indices — a flag on those lines. Many are
-    the space group, or its setting, disagreeing with the indexing as a whole — a note, since
-    which side is wrong is the reviewer's to say. A row whose indices are glued ('10 01 44' for two
-    overlapped lines) is read every way `_candidate_hkls` allows, and only a row forbidden under
-    EVERY reading counts. Docx-internal (no .pdf)."""
+    lines among many are a mis-index or a typo in the indices — a flag on those lines, unless
+    another setting of the same group allows EVERY indexed line: then the list is indexed in that
+    setting (P21/n lines under a symbol typed P21/c, Pbnm lines under Pnma) and it is the symbol
+    against the indexing — a note. The settings tried are the ones a typed symbol can confuse: the
+    cell choices of a monoclinic group about the same unique axis, the six axis orders of an
+    orthorhombic one. A monoclinic symbol whose unique axis is not settled — the variants disagree,
+    or the cell's oblique angle is another — is never a flag. Many forbidden lines are the space
+    group, or its setting, disagreeing with the indexing as a whole — a note, since which side is
+    wrong is the reviewer's to say. A row whose indices are glued ('10 01 44' for two overlapped
+    lines) is read every way `_candidate_hkls` allows, and only a row forbidden under EVERY reading
+    counts. Docx-internal (no .pdf)."""
     out = []
     sg = (e.space_group or (e.cell or {}).get('SG') or '').strip()
     if not sg or not e.refl:
@@ -4228,22 +4597,50 @@ def check30_extinctions(e, text=None):
     variants = SO.setting_variants(sg)                   # the setting the symbol names, not every setting of its group
     if not variants:
         return out
-    indexed = 0; bad = []
+    forbidden = lambda settings, cands, p=(0, 1, 2): all(all(SO.absent(ops, (t[p[0]], t[p[1]], t[p[2]])) for ops in settings) for t in cands)
+    rows = []; bad = []
     for d, I, h, k, l in e.refl:
         cands = [t for t in _candidate_hkls(h, k, l) if t != (0, 0, 0)]
         if not cands:
             continue
-        indexed += 1
-        if all(all(SO.absent(ops, t) for ops in variants) for t in cands):
+        rows.append(cands)
+        if forbidden(variants, cands):
             bad.append((d, h, k, l))
+    indexed = len(rows)
     if not bad or indexed < 5:
         return out
     shown = ', '.join('%s %s %s (d=%s)' % (h, k, l, d) for d, h, k, l in bad[:6])
     if len(bad) <= max(2, 0.1 * indexed):
-        out.append(Finding('extinction', 'flag',
-                           "Reflection%s indexed as %s — forbidden by the space group %s (systematically absent "
-                           "under every setting of it): a mis-index or a typo in the indices; verify against the .pdf."
-                           % ('s' if len(bad) > 1 else '', shown, sg), None, 'refl'))
+        system = SO.crystal_system(sg)
+        others, unsettled = [], False                    # (operators, axis order) of the other settings to try
+        if system == 'monoclinic':
+            axes = {_mono_axis(ops) for ops in variants}
+            ang = [_val((e.cell or {}).get(k)) for k in ('α', 'β', 'γ')]
+            oblique = [i for i, v in enumerate(ang) if v and abs(v - 90) > 0.05]
+            unsettled = len(axes) != 1 or None in axes or (len(oblique) == 1 and oblique[0] not in axes)
+            others = [(ops, (0, 1, 2)) for ops in (SO.lookup(sg) or []) if ops not in variants and _mono_axis(ops) in axes]
+        elif system == 'orthorhombic':
+            others = [(ops, p) for ops in variants for p in ((0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0))]
+        if any(not any(forbidden([ops], c, p) for c in rows) for ops, p in others):
+            out.append(Finding('extinction', 'note',
+                               "Reflection%s indexed as %s — forbidden in the setting the symbol %s names, while another "
+                               "setting of the same space group allows every indexed line: the list appears to be indexed "
+                               "in that setting — the symbol and the indexing should follow one setting (the paper's); verify."
+                               % ('s' if len(bad) > 1 else '', shown, sg), None, 'refl'))
+        elif unsettled:
+            out.append(Finding('extinction', 'note',
+                               "Reflection%s indexed as %s — forbidden by the space group %s as its symbol is read, but the "
+                               "symbol does not settle the unique axis of the monoclinic cell (or the cell's oblique angle is "
+                               "another): verify the setting, then the indices."
+                               % ('s' if len(bad) > 1 else '', shown, sg), None, 'refl'))
+        else:
+            out.append(Finding('extinction', 'flag',
+                               "Reflection%s indexed as %s — forbidden by the space group %s (systematically absent %s): "
+                               "a mis-index or a typo in the indices; verify against the .pdf."
+                               % ('s' if len(bad) > 1 else '', shown, sg,
+                                  "in the setting the symbol names, and no other setting of the group allows every indexed line" if others
+                                  else "under every setting of it" if system != 'monoclinic' and len(variants) == len(SO.lookup(sg) or variants)
+                                  else "in the setting the symbol names"), None, 'refl'))
     else:
         out.append(Finding('extinction', 'note',
                            "%d of %d indexed reflections are forbidden by the space group %s (%s%s) — the space group, "
@@ -4293,6 +4690,21 @@ def _entry_iso_n(ri):
     except (TypeError, ValueError):
         return None
 
+def _indices_printed(vals, text):
+    """Whether the .pdf prints these index values (strings, as the entry writes them) together — within one
+    passage; a single index (an isotropic mineral's) must follow 'n', 'index' or 'refractive' closely, since
+    one number alone is as likely a d-spacing."""
+    if not vals or not text:
+        return False
+    flat = re.sub(r'\s+', ' ', text)
+    num = lambda v: r'(?<![\d.])%s(?!\d)' % re.escape(v)
+    for m in re.finditer(num(vals[0]), flat):
+        near = flat[max(0, m.start() - 400):m.end() + 400]
+        if all(re.search(num(v), near) for v in vals[1:]) and (
+                len(vals) > 1 or re.search(r'\bn\b|index|refract', flat[max(0, m.start() - 40):m.start()], re.I)):
+            return True
+    return False
+
 def check31_gd_entry(e, text=None):
     """The entry's optical indices against the .pdf's, and the Gladstone–Dale compatibility of the
     ENTRY's own fields — its Optical Data, its Dx/Dm and its Analysis wt%. Two findings:
@@ -4328,12 +4740,23 @@ def check31_gd_entry(e, text=None):
     # returns one of them (hanahanite's entry against the other mineral's α/β/γ): the comparison
     # is made only when the .pdf prints ONE set
     one_set = bool(text) and len(re.findall(r'(?<![a-z])[αω]\s*[=:]', text.replace('−', '-'))) <= 1
+    # ...and in the other notations the reader takes as well — 'nα = 1.612', 'α 1.612(2)', 'α(589 nm) = 1.612', and
+    # the one index of an isotropic mineral, 'n = 1.85': one VALUE each at most (an abstract repeats the body's)
+    _N = r"[′'`]?\s*(?:\([^)]{0,20}\))?\s*[=:≈]?\s*([1-3]\.\d{2,4})"
+    one_set = (one_set and len(set(re.findall(r'(?<![A-Za-z])[nN]?[αω]' + _N, text))) <= 1
+               and len(set(re.findall(r'(?<![A-Za-z])n' + _N.replace('[=:≈]?', '[=≈]'), text))) <= 1)
     if n_paper and not (opt or {}).get('n_calc') and one_set:
         QUAL = r'(?:\([^)]*\))?'
         n_idx = len(re.findall(r'\b([ABQ])' + QUAL + r'\s*=\s*\d+\.\d+', od))
         tol = 0.006 if n_idx == 3 or iso or 'Q' in re.findall(r'\b([ABQ])' + QUAL + r'\s*=', od) else 0.02   # A and B without Q: no ε, the plain mean may be off by (ε−ω)/6
         n_agrees = abs(n - n_paper) <= tol
         if not n_agrees and abs(n - n_paper) > 2 * tol:
+            # the entry's own indices, printed together in the .pdf as the entry writes them: the paper gives this
+            # set too (in a notation the count above does not know), and the reader took another mineral's
+            mine = (re.findall(r'\b[ABQ]' + QUAL + r'\s*=\s*(\d+\.\d+)', od) if not iso
+                    else re.findall(r'(\d\.\d{2,4})', e.comments.get('Refraction Index') or '')[:1])
+            if _indices_printed(mine, text):
+                return out
             if iso:
                 out.append(Finding('optical', 'flag',
                                    "Refraction Index: the entry gives n = %.4f, the .pdf %.4f (%s) — the index is mistranscribed; verify it against the .pdf."

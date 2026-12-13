@@ -382,8 +382,8 @@ def build(zips, out_dir, raw=False, progress=None):
     except BaseException:
         clean_parts(out_dir)
         raise
-    for fn in os.listdir(out_dir):                             # the arrays of earlier builds
-        if fn.endswith('.f32') and fn != array:
+    for fn in os.listdir(out_dir):                             # the arrays of earlier builds — the store's own, never another program's .f32
+        if _OWN_ARRAY.match(fn) and fn != array:
             try:
                 os.remove(os.path.join(out_dir, fn))
             except OSError:
@@ -391,11 +391,16 @@ def build(zips, out_dir, raw=False, progress=None):
     return len(spectra)
 
 
+# what a build writes into the store folder — the folder may be one the user named and hold other things
+_OWN_ARRAY = re.compile(r'spectra(?:-\d{8}-\d{6})?\.f32$')
+_OWN_PART = re.compile(r'(?:spectra-\d{8}-\d{6}\.f32|index\.json)\.part$')
+
+
 def clean_parts(out_dir):
-    """Half-written files of a build that did not finish."""
+    """Half-written files of a build that did not finish (the build's own: another program's '.part' download stays)."""
     try:
         for fn in os.listdir(out_dir):
-            if fn.endswith('.part'):
+            if _OWN_PART.match(fn):
                 try:
                     os.remove(os.path.join(out_dir, fn))
                 except OSError:
@@ -481,9 +486,43 @@ def fetch_in_background(**kw):
 
 
 def remove(out_dir=None):
+    """The store deleted: its index, its arrays, their half-written copies and the zips a fetch kept — the files the tool
+    wrote, by name. Anything else in the folder stays, and the folder itself goes only when it is left empty (`--dir` may
+    name a folder that holds other things: an OMNIC library, downloads). -> False, nothing touched, when the folder holds
+    no store (no index.json written by `build`)."""
     out_dir = out_dir or store_dir()
     close_stores()
-    shutil.rmtree(out_dir, ignore_errors=True)
+    try:
+        with open(os.path.join(out_dir, 'index.json'), encoding='utf-8') as f:
+            index = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(index, dict) or not isinstance(index.get('spectra'), list) or not any(k in index for k in ('array', 'sets', 'source', 'built')):
+        return False                                           # an index.json of something else
+    named = os.path.basename(str(index.get('array') or ''))
+    try:
+        names = os.listdir(out_dir)
+    except OSError:
+        return False
+    for fn in names:
+        if fn == 'index.json' or _OWN_ARRAY.match(fn) or _OWN_PART.match(fn) or (fn == named and fn.endswith('.f32')):
+            try:
+                os.remove(os.path.join(out_dir, fn))
+            except OSError:
+                pass
+    zdir = os.path.join(out_dir, 'zips')
+    for s in SETS:                                             # the zips of the sets a fetch downloads, under the names it gives them
+        for fn in (s.replace('/', '_') + '.zip', s.replace('/', '_') + '.zip.part'):
+            try:
+                os.remove(os.path.join(zdir, fn))
+            except OSError:
+                pass
+    for d in (zdir, out_dir):
+        try:
+            os.rmdir(d)                                        # only when empty
+        except OSError:
+            pass
+    return True
 
 
 def main(argv=None):
@@ -499,7 +538,10 @@ def main(argv=None):
     ap.add_argument('--remove', action='store_true', help='delete the store')
     a = ap.parse_args(argv)
     if a.remove:
-        remove(a.dir); print('removed'); return 0
+        folder = a.dir or store_dir()
+        if not remove(a.dir):
+            print('no RRUFF store in %s — nothing removed' % folder); return 1
+        print('removed' if not os.path.isdir(folder) else 'removed the store; %s holds other files and stays' % folder); return 0
     if a.fetch:
         n = fetch(sets=a.sets or DEFAULT_SETS, raw=a.raw, ir=a.ir, keep_zips=a.keep_zips, out_dir=a.dir)
         print('cite: ' + CITATION)

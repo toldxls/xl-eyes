@@ -41,7 +41,7 @@ _HDR = {'iobs': 'iobs', 'i obs': 'iobs', 'i(obs)': 'iobs', 'iobs.': 'iobs', 'ime
 
 def _hdr(cell):
     t = re.sub(r'[\s_*]+', ' ', cell.replace('^', '').strip()).lower()
-    t = t.replace('å', '').replace('(å)', '').strip()
+    t = re.sub(r'[,/]?\s*[(\[]?\s*å\s*[)\]]?', '', t).strip()          # the unit, however it is set: 'dcalc (Å)', 'dcalc, Å', 'dcalc/Å', 'dcalc [Å]'
     return _HDR.get(t) or _HDR.get(t.replace(' ', ''))
 
 
@@ -51,8 +51,21 @@ def _num(t):
     return float(m.group(0)) if m else None
 
 
+def _bars(t):
+    """An index cell with every overbar as a minus before its digit: a combining bar (U+0304 / U+0305) FOLLOWS the digit it
+    sits on ('2 1̅ 1' is 2 −1 1), a spacing one (¯ ‾) and a minus sign precede it."""
+    t = (t or '').replace('−', '-').replace('–', '-').replace('¯', '-').replace('‾', '-')
+    t = re.sub(r'(\d)[\u0304\u0305]', r' -\1 ', t)
+    return re.sub(r'[\u0304\u0305]', '-', t)                       # typed before its digit (it shows over the space): the next digit's
+
+
 def _hkl(t):
-    v = re.findall(r'-?\d+', (t or '').replace('−', '-').replace('–', '-').replace('̅', '-'))
+    s = _bars(t)
+    v = re.findall(r'-?\d+', s)
+    if len(v) < 3 and not re.search(r'[\s,]', (t or '').strip()):
+        one = re.findall(r'-?\d', s.replace(' ', ''))             # '211', '2̅11': an index typed without spaces is three single digits
+        if len(one) == 3 and len(re.findall(r'\d', s)) == 3:
+            v = one
     return tuple(int(x) for x in v[:3]) if len(v) >= 3 else None
 
 
@@ -99,7 +112,7 @@ def read_docx_powder(path):
                 r = rows[ri]
                 get = lambda k: r[b[k]] if k in b and b[k] < len(r) else ('', None)
                 dcalc = _num(get('dcalc')[0])
-                hkl = _hkl(get('hkl')[0]) if 'hkl' in b else (lambda h, k, l: (int(h), int(k), int(l)) if all(re.match(r'^-?\d+$', x.strip()) for x in (h, k, l)) else None)(get('h')[0], get('k')[0], get('l')[0])
+                hkl = _hkl(get('hkl')[0]) if 'hkl' in b else (lambda h, k, l: (int(h), int(k), int(l)) if all(re.match(r'^-?\d+$', x) for x in (h, k, l)) else None)(*(_bars(get(x)[0]).replace(' ', '') for x in 'hkl'))
                 if dcalc is None or hkl is None:
                     continue
                 dtxt = get('dcalc')[0].strip()
@@ -139,7 +152,7 @@ def read_pdf_powder(path):
 
 def _system(cell, symbol=''):
     """The crystal system for the back-fit: the space-group symbol where it says (a 4 in it is tetragonal,
-    a 3 or 6 hexagonal axes, a 3 after a 2/m/4 cubic; an orthorhombic cell may have a ≈ b by chance),
+    a 3 or 6 hexagonal axes, a 3 after a 2/m/4 cubic — but the 3 of a 4₃ screw axis is none; an orthorhombic cell may have a ≈ b by chance),
     the metric otherwise."""
     a, b, c, al, be, ga = cell
     eq = lambda x, y: abs(x - y) <= 0.002 * max(x, y)
@@ -147,7 +160,7 @@ def _system(cell, symbol=''):
     sym = re.sub(r'[\s_()]', '', symbol or '').replace('-', '')
     body = sym[1:] if sym[:1] in 'PABCIFRH' else sym
     if body:
-        if re.search(r'^(2|m|4|n|d|a|b|c)[^3]*3', body) or body in ('23', 'm3', 'm3m', '43m', '432', 'a3', 'n3'):
+        if re.search(r'^(2|m|4|n|d|a|b|c)[^3]*3', body) and body not in ('43', '4322', '43212') or body in ('23', 'm3', 'm3m', '43m', '432', 'a3', 'n3'):
             return 'cubic'
         if re.search(r'4', body):
             return 'tetragonal'
@@ -392,9 +405,19 @@ def _setup(st, pat, rows, merge):
                         best = y
         return best
     listed = set()
+    # the table's own offset from the .cif's cell (a dcalc column computed from the powder cell), so that a row whose index
+    # does not give its d can be told from a row of a column that runs a little off
+    off = sorted(r['dcalc'] / idx[r['hkl']]['d'] for r in rows if r['dcalc'] and r['hkl'] in idx)
+    off = off[len(off) // 2] if off else 1.0
     for r in rows:
         x = match(r)
         listed |= PC.equivalents(st, x['hkl'] if x is not None else r['hkl'])
+        if x is None or min(abs(x['d'] - r['dcalc']), abs(x['d'] * off - r['dcalc'])) > 0.0015 * r['dcalc']:
+            # the printed index does not give the printed d: its signs are not to be trusted (an overbar lost in typing or
+            # in the text layer), and no reflection of its |hkl| family may be called omitted
+            h, k, l = r['hkl']
+            for v in {(sh * h, sk * k, sl * l) for sh in (1, -1) for sk in (1, -1) for sl in (1, -1)}:
+                listed |= PC.equivalents(st, v)
     summed = {}
     if merge:
         by_d = []

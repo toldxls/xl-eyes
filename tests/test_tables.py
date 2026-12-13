@@ -266,3 +266,160 @@ class BondTableFromTheBonds(unittest.TestCase):
         self.assertIn('Ti1–O1 ×4   1.9485(5)', text); self.assertIn('Ti1–O1³ ×2  1.9800(5)', text)   # the loop's rows, its esds and its code
         self.assertIn('%.3f' % mean, text)
         self.assertIn('Symmetry codes: (3)', dict(tabs)['bonds']['note'])
+
+
+def _rows_per_cation(st, P=None):
+    """{cation label: (rows of Table 2, bonds the bond-valence table counts, the rows' image positions)}."""
+    P = P or B.Params(prefer='bo')
+    result = B.compute(st, P, None, 'none')[0]
+    src = T._bond_source(st, P, result)[0]
+    out = {}
+    for c, bonds, *_r in result:
+        mine = [r for r in src if r[0] == c.label]
+        pos = [tuple(round(v, 3) for v in T._code_pos(st, st.site(r[1]), r[3])) for r in mine]
+        out[c.label] = (len(mine), sum(b.count for b in bonds), pos)
+    return out
+
+
+class OperatorListWithoutTheIdentityFirst(unittest.TestCase):
+    """'The atom as listed' is the IDENTITY operator, wherever the operator list has it: a .cif that prints no
+    operators takes the space-group table's list, which need not begin with x, y, z."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='tbl4_')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_every_bond_has_its_row_when_the_cif_prints_no_operators(self):
+        bare = re.sub(r"loop_\n_space_group_symop_operation_xyz\n(?:'[^\n]*'\n)+", '', RUTILE).split('loop_\n_geom_bond')[0]
+        self.assertNotIn('symop', bare)
+        st, tabs = T.build(_write(self.tmp, 'r.cif', bare), params='bo')
+        text = T.render_text([('bonds', dict(tabs)['bonds'])])
+        self.assertEqual(text.count('Ti1–O1'), 6, text)
+        self.assertRegex(text, r'<Ti–O>\s+%.3f' % ((4 * 1.9485 + 2 * 1.98) / 6))
+        n, want, pos = _rows_per_cation(st)['Ti1']
+        self.assertEqual((n, len(set(pos))), (want, 6))                    # six rows, six different oxygens
+        ti = st.site('Ti1')
+        for r in T._bond_source(st, B.Params(prefer='bo'), B.compute(st, B.Params(prefer='bo'), None, 'none')[0])[0]:
+            d = st.dist(ti.frac, T._code_pos(st, st.site(r[1]), r[3]))
+            self.assertAlmostEqual(d, float(r[2]), places=2, msg=str(r))    # each code puts the oxygen at the row's distance
+
+    def test_the_identity_listed_second(self):
+        cif = _write(self.tmp, 'r2.cif', RUTILE.replace("'x, y, z'\n'-x, -y, z'\n", "'-x, -y, z'\n'x, y, z'\n").split('loop_\n_geom_bond')[0])
+        st, tabs = T.build(cif, params='bo')
+        self.assertEqual(T._listed(st), ('.', '', '?', '2_555'))
+        n, want, pos = _rows_per_cation(st)['Ti1']
+        self.assertEqual((n, len(set(pos))), (6, 6))
+        codes = T.SymCodes(st); codes.begin_table('bonds')
+        self.assertEqual([codes.index(c) for c in ('2_555', '1_555', '.', '2_655')], [None, '1', None, '2'])   # operator 1 is an image here
+        self.assertEqual(T._inverse_code(st, '1_555'), '1_555'); self.assertEqual(T._inverse_code(st, '2_555'), '.')
+        text = T.render_text([('bonds', dict(tabs)['bonds'])])
+        self.assertEqual(len(re.findall(r'Ti1–O1\s', text)), 1, text)       # one oxygen is the atom as listed, the other five carry a code
+
+
+SHIFTED = """data_shifted
+_chemical_name_mineral testite
+_cell_length_a 8
+_cell_length_b 8
+_cell_length_c 8
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P -1'
+loop_
+_space_group_symop_operation_xyz
+'x, y, z'
+'-x, -y, -z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Ca1 Ca2+ %s 0.20 0.20
+O1 O2- %s 0.25 0.45
+O2 O2- %s 0.95 0.90
+"""
+
+
+class AtomsListedOutsideTheCell(unittest.TestCase):
+    def test_images_through_an_inverting_operator_are_found(self):
+        # Ca1 and O2 both listed past x = 1.25: the inversion image of O2 that bonds Ca1 is three cells along a
+        tmp = tempfile.mkdtemp(prefix='tbl5_')
+        try:
+            seen = {}
+            for name, xs in (('in', ('0.30', '0.35', '0.50')), ('out', ('1.30', '1.35', '1.50'))):
+                st, tabs = T.build(_write(tmp, name + '.cif', SHIFTED % xs))
+                n, want, pos = _rows_per_cation(st, B.Params(prefer='gh'))['Ca1']
+                self.assertEqual(n, want, name)
+                seen[name] = (n, T.render_text([('bonds', dict(tabs)['bonds'])]).count('Ca1–O2'))
+            self.assertEqual(seen['in'], seen['out'])
+            self.assertGreaterEqual(seen['out'][1], 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class OneLoopRowPerImage(unittest.TestCase):
+    def test_a_row_written_from_the_anion_is_not_a_second_bond(self):
+        # 'O1 Ti1 … 7_555' turned round is Ti1–O1 under operator 7 (y, x, −z), which leaves O1 (x, x, 0) where it is:
+        # the same oxygen as the cation's own row with no code, so the apical pair is that oxygen and its 2_555 image
+        tmp = tempfile.mkdtemp(prefix='tbl8_')
+        try:
+            loop = ('loop_\n_geom_bond_atom_site_label_1\n_geom_bond_atom_site_label_2\n_geom_bond_distance\n_geom_bond_site_symmetry_2\n'
+                    'O1 Ti1 1.9800(5) 7_555\nTi1 O1 1.9800(5) .\nTi1 O1 1.9800(5) 2_555\n')
+            st, tabs = T.build(_write(tmp, 'r.cif', RUTILE.split('loop_\n_geom_bond')[0] + loop), params='bo')
+            P = B.Params(prefer='bo')
+            rows = [r for r in T._bond_source(st, P, B.compute(st, P, None, 'none')[0])[0] if r[2].startswith('1.9800')]
+            self.assertEqual(len(rows), 2)
+            pos = {tuple(round(v, 3) for v in T._code_pos(st, st.site('O1'), r[3])) for r in rows}
+            self.assertEqual(pos, {(0.305, 0.305, 0.0), (-0.305, -0.305, 0.0)})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+NEAR_FRACTIONS = """data_near
+_chemical_name_mineral testite
+_cell_length_a 8
+_cell_length_b 9
+_cell_length_c 10
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 90
+_space_group_name_H-M_alt 'P -1'
+loop_
+_space_group_symop_operation_xyz
+'x, y, z'
+'-x, -y, -z'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Ca1 Ca 0.5 0.4999 0
+O1 O 0.2501 0.3332 0.5001
+O2 O 0.25 0.6667 0.1251
+"""
+
+
+class FractionsOnlyForFixedCoordinates(unittest.TestCase):
+    def test_a_value_near_a_fraction_is_printed_as_written(self):
+        for s in ('0.2501', '0.2499', '0.3332', '0.3335', '0.5001', '0.1251', '1.2501', '0.6666'):
+            self.assertEqual(T.coord(s), s)                                # no esd (a riding H, a held coordinate) is not a special position
+        for s, want in (('0.25', '¼'), ('0.2500', '¼'), ('0.3333', '⅓'), ('0.33333', '⅓'), ('0.6667', '⅔'), ('0.125', '⅛'), ('0.1667', '⅙'), ('.5', '½')):
+            self.assertEqual(T.coord(s), want, s)                          # the fraction itself, to the decimals written
+        self.assertEqual(T.coord('0.6666', True), '⅔')                     # a coordinate the site symmetry fixes, truncated
+        self.assertEqual(T.coord('0.2501(3)', True), '0.2501(3)')
+
+    def test_table_1_asks_the_site_symmetry(self):
+        tmp = tempfile.mkdtemp(prefix='tbl9_')
+        try:
+            st, tabs = T.build(_write(tmp, 'n.cif', NEAR_FRACTIONS))
+            rows = {T.plain(r[0]): [T.plain(c) for c in r[2:5]] for r in dict(tabs)['coords']['rows']}
+            self.assertEqual(rows['Ca1'], ['½', '½', '0'])                 # on the inversion centre: fixed, however it was rounded
+            self.assertEqual(rows['O1'], ['0.2501', '0.3332', '0.5001'])   # a general position
+            self.assertEqual(rows['O2'], ['¼', '⅔', '0.1251'])
+            self.assertEqual(T._fixed_coords(st, [0.5, 0.4999, 0.0]), [True, True, True])
+            self.assertEqual(T._fixed_coords(st, [0.2501, 0.3332, 0.5001]), [False, False, False])
+            rst, _t = T.build(_write(tmp, 'r.cif', RUTILE), params='bo')
+            self.assertEqual(T._fixed_coords(rst, [0.30479, 0.30479, 0.0]), [False, False, True])   # (x, x, 0): x and y tied, not fixed
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -171,13 +171,14 @@ def read_text(text, name='spectrum'):
     text = text.replace('−', '-')                           # a typographic minus is a minus
     lines = [ln for ln in text.replace('\r\n', '\n').replace('\r', '\n').split('\n')]
     meta = {'format': 'text', 'source': name, 'notes': []}
-    body = []; heading = None
+    body = []; headings = []; numbers_seen = False
     for ln in lines:
         s = ln.strip()
         if not s:
             continue
-        if not body and not s.startswith('#') and not re.match(r'^"?[+-]?[\d.,]', s):
-            heading = s                                          # the last line of words before the numbers: the column names
+        worded = not s.startswith('#') and not re.match(r'^"?[+-]?[\d.,]', s)
+        if worded and not numbers_seen:
+            headings.append(s)                                   # the lines of words before the numbers: a title, then the column names
         m = re.match(r'^#{1,2}\s*([^=:\t]+?)\s*[=:]\s*(.*)$', s)       # '##NAMES=…' (RRUFF), '#Acq. time (s)=\t10' (LabSpec)
         if m:
             key = m.group(1).strip().lower(); val = m.group(2).strip()
@@ -193,6 +194,7 @@ def read_text(text, name='spectrum'):
                 meta['format'] = 'labspec'
             continue
         body.append(s)
+        numbers_seen = numbers_seen or not worded                # a title line is a body line too: only a line of numbers ends the heading
     if not body:
         raise ValueError('%s: no data lines' % name)
     joined = '\n'.join(body[:4000])
@@ -236,9 +238,8 @@ def read_text(text, name='spectrum'):
     if lost > 0:
         meta['notes'].append('%d line%s that begin%s with a number could not be read as %d columns and %s left out — look at the file: a thousands separator, a missing value?'
                              % (lost, '' if lost == 1 else 's', 's' if lost == 1 else '', ncol, 'was' if lost == 1 else 'were'))
-    heads = [c.strip().strip('"') for c in _cells(heading, _delim)] if heading else []
-    if len(heads) != ncol:
-        heads = [''] * ncol
+    # the column names: the LAST line of words before the numbers that has a cell a column (a title stands above it)
+    heads = next((h for h in ([c.strip().strip('"') for c in _cells(hl, _delim)] for hl in reversed(headings)) if len(h) == ncol), [''] * ncol)
     cols = [[r[k] for r in rows] for k in range(ncol)]
     whole = [k for k in range(ncol) if all(v is not None for v in cols[k])]
     # --- the axis
@@ -262,7 +263,9 @@ def read_text(text, name='spectrum'):
     if xk != 0:
         meta['notes'].append('the axis is column %d%s, not the first column' % (xk + 1, ' (%s)' % heads[xk] if heads[xk] else ''))
     hx = heads[xk].lower()
-    if re.search(r'\bnm\b|nanomet', hx):
+    if re.search(r'cm\s*[-−–^]?\s*[-−–]?\s*[1¹]|wave\s*numb|shift', hx):
+        pass                                                     # 'Raman shift (cm-1), 532 nm': the axis is in wavenumbers, the nm is the laser line
+    elif re.search(r'\bnm\b|nanomet', hx):
         meta['x_unit'] = 'nm'
     elif re.search(r'µm|μm|\bum\b|micron|micromet', hx):
         meta['x_unit'] = 'um'
@@ -373,7 +376,27 @@ def _blocks(rows, name, _depth=0):
                     pass
         return v
     cols = [[cell(r[c] if c < len(r) else None) for r in rows] for c in range(ncol)]
-    runs = [_numeric_run(col) for col in cols]
+    apart = {}
+    def run_of(c):
+        # one title or blank row between two spectra does not end a run of numbers — but where the run starts again (a
+        # step back of more than half its range, or any step back across a row that holds no number; each stretch
+        # running one way) it holds several spectra, one under another: the run is cut to the longest of them, and the
+        # rows above and below are read as blocks of their own (a stretch of under twenty rows is no spectrum, and is
+        # said to have been left out)
+        col = cols[c]
+        a, b = _numeric_run(col)
+        at = [i for i in range(a, b + 1) if _isnum(col[i])]; v = [col[i] for i in at]
+        parts = []
+        if len(at) >= 10:
+            up = sum(1 for p, q in zip(v, v[1:]) if q > p) >= sum(1 for p, q in zip(v, v[1:]) if q < p)
+            cuts = sorted(set([p for p, _q in _stretches(v)] + [i + 1 for i in range(len(at) - 1) if at[i + 1] - at[i] > 1 and (v[i + 1] < v[i] if up else v[i + 1] > v[i])] + [len(at)]))
+            parts = list(zip(cuts, cuts[1:]))
+        if len(parts) > 1 and len(parts) <= len(at) // 5 and all(_one_way([col[i] for i in at[p:q]]) for p, q in parts if q - p >= 5):
+            p, q = max(parts, key=lambda t: t[1] - t[0])
+            apart[c] = sum(q2 - p2 for p2, q2 in parts if q2 - p2 < 20)
+            return at[p], at[q - 1]
+        return a, b
+    runs = [run_of(c) for c in range(ncol)]
     def is_x(c):
         a, b = runs[c]
         if b - a + 1 < 20:
@@ -381,7 +404,7 @@ def _blocks(rows, name, _depth=0):
         v = [q for q in cols[c][a: b + 1] if _isnum(q)]
         up = sum(1 for p, q in zip(v, v[1:]) if q > p); down = sum(1 for p, q in zip(v, v[1:]) if q < p)
         return len(v) >= 20 and max(up, down) >= 0.98 * (len(v) - 1) and -5000 <= min(v) and max(v) <= 20000 and max(v) - min(v) >= 20
-    out = []; c = 0; used = []
+    out = []; c = 0; used = []; assumed = {}
     while c < ncol:
         if not is_x(c):
             c += 1; continue
@@ -391,15 +414,35 @@ def _blocks(rows, name, _depth=0):
         # its intensities: the columns right of it that hold numbers on nine in ten of its rows, up to a blank column or
         # the next axis — or, with none there, the one column left of it (intensity first, wavenumber second)
         full = lambda k: sum(1 for q in cols[k][a: b + 1] if _isnum(q)) >= 0.9 * (b - a + 1)
-        ys = []; k = c + 1
-        while k < ncol and full(k) and not (is_x(k) and ys):
+        # a later column that runs one way may be the next spectrum's axis — or an intensity that happens to (a straight
+        # baseline, a running sum). Its heading says which; with nothing right of it, it is no axis; a copy of this axis
+        # is one. Failing all that it is taken as an axis, and the spectra read against it say that this was assumed
+        named = lambda k: cols[k][a - 1].strip() if a > 0 and isinstance(cols[k][a - 1], str) else ''
+        names_axis = lambda k: bool(_X_NAME.search(named(k))) and not re.search(r'intens|count|base\s*line|backgr', named(k), re.I)
+        def copy_of_axis(k):
+            both = [(cols[c][i], cols[k][i]) for i in range(max(a, runs[k][0]), min(b, runs[k][1]) + 1)]
+            return len(both) >= 20 and all(p == q for p, q in both)
+        ys = []; k = c + 1; one_way = {}
+        while k < ncol and full(k):
+            if ys and is_x(k):
+                if names_axis(k) or copy_of_axis(k):
+                    break
+                alone = not (k + 1 < ncol and full(k + 1))
+                if not (alone or (named(k) and names_axis(c))):
+                    assumed[k] = ('column %s is taken as the axis here (it runs one way, with intensities right of it), but no heading names it as one: '
+                                  'were it an intensity of the axis in column %s (a baseline, say), this would be read against the wrong values' % (_col_letter(k), _col_letter(c)))
+                    break
+                one_way[k] = 'column %s runs one way like an axis, but %s: it is read as an intensity against column %s' % (
+                    _col_letter(k), 'no column of intensities stands right of it' if alone else 'its heading (%s) names no axis' % named(k), _col_letter(c))
             ys.append(k); k += 1
         if not ys and c > 0 and full(c - 1) and not is_x(c - 1):
             ys = [c - 1]
         first = None
         for yc in ys:
             pairs = list(zip(cols[c][a: b + 1], cols[yc][a: b + 1]))
-            notes = []; offset = False
+            notes = [n for n in (assumed.get(c), one_way.get(yc)) if n]; offset = False
+            if apart.get(c):
+                notes.append('%d row%s standing apart from the spectrum (the axis starts again there) left out' % (apart[c], '' if apart[c] == 1 else 's'))
             gaps = sum(1 for p, q in pairs if not (_isnum(p) and _isnum(q)))
             if gaps:
                 notes.append('%d row%s with a cell that is no number left out' % (gaps, '' if gaps == 1 else 's'))
@@ -500,6 +543,14 @@ def read_jcamp(text, name='spectrum'):
                 cur = {'lines': None}; blocks.append(cur)
             if key in ('XYDATA', 'XYPOINTS'):
                 cur['form'] = key; cur['lines'] = []; data = cur['lines']
+                # the variable list says how the lines are laid out: ##XYDATA=(XY..XY) is x, y pairs (the form for unevenly
+                # spaced data), read as ##XYPOINTS is; (X++(Y..Y)) — or R, I for Y — is one x and a run of ordinates
+                form = re.sub(r'\s', '', val).upper()
+                ordinates = re.search(r'X\+\+\(([A-Z])\.\.\1\)', form)
+                if key == 'XYDATA' and 'XY..XY' in form and not ordinates:
+                    cur['form'] = 'XYPOINTS'
+                elif key == 'XYDATA' and form and not ordinates:
+                    cur['unread'] = val
             elif key in ('END', 'PEAKTABLE', 'PEAKASSIGNMENTS'):
                 data = None
             else:
@@ -512,6 +563,8 @@ def read_jcamp(text, name='spectrum'):
         if not b.get('lines'):
             continue
         title = b.get('TITLE') or name
+        if b.get('unread'):
+            raise ValueError('%s: ##XYDATA=%s is a form of data this reader does not know (it reads (X++(Y..Y)) and (XY..XY)) — export the spectrum as text' % (title, b['unread']))
         notes = []
         def num(key, default=None):
             try:
@@ -754,7 +807,7 @@ def read_opus(path):
             break
         btype, length, offset = struct.unpack('<iii', raw[p: p + 12])
         blocks.append((btype & 0xff, (btype >> 8) & 0xff, 4 * length, offset))
-    out = []
+    out = []; damaged = 0
     for low, kind, length, offset in blocks:
         if low not in _OPUS_DATA or kind in (8, 12):                    # an interferogram or a phase is not a spectrum
             continue
@@ -762,6 +815,10 @@ def read_opus(path):
         if not par or 'NPT' not in par or 'FXV' not in par or 'LXV' not in par:
             continue
         npts = par['NPT']
+        # a parameter is decoded by the type code stored beside it: a damaged code makes a count or an axis end a string
+        number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        if not isinstance(npts, int) or not number(par['FXV']) or not number(par['LXV']) or not number(par.get('CSF', 1.0)):
+            damaged += 1; continue
         if not (5 <= npts <= 5000000) or offset + 4 * npts > len(raw):
             continue
         csf = par.get('CSF', 1.0) or 1.0
@@ -771,6 +828,8 @@ def read_opus(path):
         out.append(_series(label, [par['FXV'] + step * i for i in range(npts)], y, format='opus', source=base, y_unit=_OPUS_KIND.get(kind, ''),
                            x_unit='cm-1' if str(par.get('DXU', 'WN')).upper().startswith(('WN', 'RS')) else str(par.get('DXU', '')).lower(),
                            unverified=_UNVERIFIED % 'Bruker OPUS'))
+    if not out and damaged:
+        raise ValueError('%s is damaged: the parameters of its spectrum block (NPT, FXV, LXV, CSF) do not read as numbers — export the spectrum again, or as a data point table or JCAMP-DX from OPUS' % base)
     if not out:
         raise ValueError('%s: no spectrum block with its parameters (NPT, FXV, LXV) was found in this OPUS file — export the spectrum as a data point table or JCAMP-DX from OPUS' % base)
     out.sort(key=lambda s: 0 if 'absorbance' in s.name or 'Raman' in s.name or 'transmittance' in s.name else 1)
@@ -799,6 +858,8 @@ def guess_kind(series):
     transmittance spectrum sits near its top (100 % or 1) and dips; counts stand on a floor and rise."""
     if series.meta.get('kind') in ('raman', 'ir-absorbance', 'ir-transmittance'):
         return series.meta['kind']                                   # stated by the source (a RRUFF infrared file is infrared whatever its shape)
+    if series.meta.get('format') == 'figure':
+        return ''                                                    # a curve read off a figure: fractions of the frame's height, whose shape says nothing of a unit
     yu = (series.meta.get('y_unit') or '').lower()
     if 'transmit' in yu:
         return 'ir-transmittance'

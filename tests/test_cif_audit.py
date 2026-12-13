@@ -151,6 +151,92 @@ class Audit(unittest.TestCase):
         recs = CA.check_labels(self.st, CA.docx_lines(d))
         self.assertEqual([re.search(r'site (\w+)', r['text']).group(1) for r in recs], ['Mg2'], recs)
 
+    def test_a_caption_number_is_not_a_site(self):
+        path = os.path.join(self.tmp, 's.cif')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(CIF.replace('O1 O 0.25 0 0 0.015\n', 'O1 O 0.25 0 0 0.015\nS1 S 0.5 0.5 0.5 0.010\n'))
+        st = B.Structure(path)
+        lines = [('p', 'Bond-valence sums are given in Table S2 and the infrared spectrum in Fig. S3; see also Tables S4 and S5, '
+                       'Figs. S6–S8, Figure S9, Scheme S10, Appendix S11 and Supplementary Data S12.'),
+                 ('p', 'The S1 tetrahedron shares corners with the S13 tetrahedron (Fig. 3) and S14 is disordered.')]
+        recs = CA.check_labels(st, lines)
+        self.assertEqual([re.search(r'site (\w+)', r['text']).group(1) for r in recs], ['S13', 'S14'], recs)
+
+    def test_the_anchor_of_a_prose_value_is_its_own_sentence(self):
+        num = lambda lines: [r for r in CA.check_numbers(self.st, lines) if r['kind'] == 'number']
+        # an earlier stage and the final value in one paragraph: the first is history (a note), the second the finding
+        recs = num([('p', 'Refinement with isotropic displacement parameters converged at R1 = 0.0410. '
+                          'The final anisotropic refinement gave R1 = 0.0420 for 450 observed reflections.')])
+        self.assertEqual([(r['severity'], 'gives 0.0410' in r['text']) for r in recs], [('note', True), ('flag', False)], recs)
+        self.assertIn("'The final anisotropic refinement", recs[1]['text'])                       # the sentence quoted is the value's own
+        # a data form's 'Crystal structure:' item states the structure as it stands — unless it gives the quantity twice
+        recs = num([('p', 'Crystal structure: solved by direct methods. All atoms were refined anisotropically. R1 = 0.0420.')])
+        self.assertEqual([r['severity'] for r in recs], ['flag'], recs)
+        recs = num([('p', 'Crystal structure: the isotropic model gave R1 = 0.0410. The anisotropic model gave R1 = 0.0396.')])
+        self.assertEqual([r['severity'] for r in recs], ['note'], recs)
+
+    def test_parameters_and_restraints_by_position(self):
+        def run(*rows):
+            d = _docx(os.path.join(self.tmp, 'm.docx'), list(rows))
+            recs = CA.check_numbers(self.st, CA.docx_lines(d))
+            return [r['text'] for r in recs if r['kind'] == 'number'], (recs[0]['text'] if recs else '')
+        flags, summary = run(('table', ['Data / restraints / parameters', '500 / 2 / 30']))
+        self.assertEqual(flags, []); self.assertIn('parameters, restraints', summary)             # both read, both right
+        flags, _s = run(('table', ['Data / restraints / parameters', '500 / 3 / 31']))
+        self.assertEqual(len(flags), 2, flags)
+        self.assertTrue(any(t.startswith('parameters: the table gives 31,') for t in flags), flags)
+        self.assertTrue(any(t.startswith('restraints: the table gives 3,') for t in flags), flags)
+        for row in (['Reflections / parameters', '500 / 30'], ['Data / parameters / restraints', '500 / 30 / 2'], ['No. of parameters', '30'], ['Restraints', '2']):
+            self.assertEqual(run(('table', row))[0], [], row)
+        self.assertEqual(len(run(('table', ['No. of parameters', '31']))[0]), 1)
+        # prose: 'parameters' followed by a number is not a count of them
+        flags, _s = run(('p', 'The H atoms were refined with isotropic displacement parameters 1.5 times those of the donor O atoms, with O–H restraints 0.82(2) Å. The final R1 = 0.0396.'))
+        self.assertEqual(flags, [])
+
+    def test_theta_max_and_the_rounding_of_mu(self):
+        def flags(row):
+            d = _docx(os.path.join(self.tmp, 'm.docx'), [('table', row)])
+            return [r['text'] for r in CA.check_numbers(self.st, CA.docx_lines(d)) if r['kind'] == 'number']
+        self.assertEqual(flags(['2θ range for data collection', '4.90 to 55.00°']), [])           # a 2θ range is not θmax
+        self.assertEqual(flags(['2θmax', '55.00°']), []); self.assertEqual(flags(['2-theta max', '55.00°']), [])
+        self.assertEqual(flags(['θ range', '2.45° to 27.50°']), [])                               # the upper bound, whichever number carries the degree sign
+        self.assertEqual(flags(['θ range for data collection', '2.45 to 27.50°']), [])
+        f = flags(['θ range', '2.45° to 26.50°']); self.assertEqual(len(f), 1, f); self.assertIn('gives 26.50', f[0])
+        self.assertEqual(flags(['μ', '1.2 mm−1']), [])                                            # 1.234 printed to one decimal
+        self.assertEqual(len(flags(['μ', '1.3 mm−1'])), 1)
+        self.assertEqual(len(flags(['μ', '1.25 mm−1'])), 1)
+
+    def test_ideal_formula_typed_with_spaces(self):
+        got = lambda t: CA.ideal_formula([('p', t)])
+        for t in ('Ideal formula: CaSO4·2H2O', 'Ideal formula: CaSO4 · 2H2O', 'The ideal formula is CaSO4 • 2 H2O.', 'The ideal formula is CaSO4 . 2H2O',
+                  'The ideal formula is Ca(SO4) (H2O)2.', 'The ideal formula is Ca(SO4)·2H2O (Z = 4).'):
+            r = got(t)
+            self.assertIsNotNone(r, t); self.assertEqual(r[1], {'Ca': 1.0, 'S': 1.0, 'O': 6.0, 'H': 4.0}, t)
+        self.assertEqual(got('The ideal formula is Cu3(AsO4)(OH)3, which requires CuO 62.')[0], 'Cu3(AsO4)(OH)3')
+        # a formula that is not one composition, or that was not read whole, is not read at all
+        for t in ('The simplified formula is (Ca,Na)2Si4O10.', 'Ideal formula: CaSO4·nH2O', 'Ideal formula: Fe1–xS', 'Ideal formula: Mg3Si4 O10(OH)2',
+                  'Ideal formula: Ca(UO2)2(PO4)2·10–12H2O'):
+            self.assertIsNone(got(t), t)
+        r = got('Ideal formula: MgSO4·7(H2O)')                                                      # every water counted, or not read
+        self.assertTrue(r is None or r[1].get('H') == 14.0, r)
+
+    def test_density_only_of_the_ideal_formula_read_whole(self):
+        dens = lambda *paras: CA.check_density(self.st, [('p', t) for t in paras])
+        # CaSO4·2H2O, M = 172.17, Z = 1 in 512 Å³: 0.558 g/cm³ — the waters after a spaced dot count
+        self.assertEqual(dens('Its ideal formula is CaSO4 · 2H2O.', 'The calculated density is Dcalc = 0.558 g/cm3.'), [])
+        recs = dens('Its ideal formula is CaSO4 · 2H2O.', 'The calculated density is Dcalc = 0.442 g/cm3.')     # CaSO4 alone would give this
+        self.assertEqual([r['severity'] for r in recs], ['flag'], recs); self.assertIn('CaSO4·2H2O (M = 172.1', recs[0]['text'])
+        # Mg(OH)2: 0.189 — a measured density and one calculated for the empirical formula are not this check's
+        self.assertEqual(dens('Ideal formula: Mg(OH)2', 'The measured density = 0.25 g/cm3; Dcalc = 0.189 g/cm3 for the ideal formula.'), [])
+        self.assertEqual(dens('Ideal formula: Mg(OH)2', 'The density 0.25 g/cm3 was determined by flotation in heavy liquids.'), [])
+        self.assertEqual(dens('Ideal formula: Mg(OH)2', 'On the basis of the empirical formula and the single-crystal cell, Dcalc = 0.210 g/cm3.'), [])
+        self.assertEqual(dens('Ideal formula: Mg(OH)2', 'Dcalc = 0.210 g/cm3 for the empirical formula and 0.189 g/cm3 for the ideal formula.'), [])
+        self.assertEqual(len([r for r in dens('Ideal formula: Mg(OH)2', 'For the empirical formula Dcalc is lower; Dcalc = 0.210 g/cm3 for the ideal formula.') if 'stated, but' in r['text']]), 1)
+        # a mixed site has no one formula mass; a formula not read whole gives no density to compare
+        for f in ('Ideal formula: Ba3(Mg,Fe)Si2O8', 'The ideal formula is (Ca,Na)2Si4O10.'):
+            recs = dens(f, 'Dcalc = 4.100 g/cm3.')
+            self.assertEqual([r['severity'] for r in recs], ['note'], recs)
+
     def test_audit_lines_and_checkcif(self):
         rep = os.path.join(self.tmp, 'r.txt')
         with open(rep, 'w', encoding='utf-8') as f:
@@ -382,6 +468,15 @@ class TwinLaw(unittest.TestCase):
         st = self._st('TWIN 0 1 0 1 0 0 0 0 -1 2\nBASF 0.30')
         recs = CA.check_refinement(st, [('p', 'Morphology. Habit: prismatic. Twinning: not observed.')])
         self.assertTrue(any('refines a twin' in r['text'] and r['severity'] == 'flag' for r in recs), [r['text'] for r in recs])
+        # 'inversion' in a twin sentence is not the twin being called one, and a negative TWIN n is the law AND racemic twinning
+        tw = 'TWIN ' + ' '.join('%.5f' % x for r in Mcs for x in r)
+        called = lambda st_, t: any('calls it an inversion twin' in r['text'] for r in CA.check_twin(st_, [('p', t)]))
+        st = self._st(tw + ' 2')
+        self.assertFalse(called(st, 'The crystal was refined as a twin by twofold rotation about (001), with the Ca1 atom close to an inversion centre.'))
+        self.assertFalse(called(st, 'The crystal is twinned by a twofold rotation about (001); no inversion twinning is possible in this group.'))
+        self.assertTrue(called(st, 'The crystal was treated as twinned by inversion.'))
+        self.assertTrue(called(st, 'The crystal was refined as a racemic twin.'))
+        self.assertFalse(called(self._st(tw + ' -4'), 'The crystal was refined as a four-component twin: a twofold rotation about (001) combined with racemic twinning.'))
         # a twin fraction that refined to nothing
         recs = CA.check_twin(self._st('TWIN -1 0 0 0 -1 0 0.41680 0 1 2\nBASF 0.004'), None)
         self.assertTrue(any('second component is absent' in r['text'] for r in recs), [r['text'] for r in recs])

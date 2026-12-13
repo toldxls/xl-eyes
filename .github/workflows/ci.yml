@@ -10,7 +10,8 @@ on:
 # against a PRIVATE ICDD review batch that is deliberately not in this repo, so it cannot run
 # here — it stays a local / pre-commit gate (see CLAUDE.md and README "Behavioral contract").
 # CI covers everything that does NOT need the private fixtures: the package compiles and imports,
-# the security invariants hold, and the wheel builds cleanly with no secrets or corpus in it.
+# the security invariants hold, the unit tests (tests/, synthetic throughout) pass on every Python
+# of the matrix, and the wheel builds cleanly with no secrets or corpus in it.
 
 jobs:
   build:
@@ -67,6 +68,26 @@ jobs:
           assert _zip_bomb_blocked(), 'zip-bomb read cap regressed';
           assert w(), 'PDF-text worker isolation regressed';
           print('security invariants OK')"
+
+      # tests/ needs nothing private: its fixtures are written by the tests themselves, the Mindat
+      # lookups are served by the snapshot bundled in the package (no key, no cache), and the jsdom
+      # flows skip themselves where tests/js/node_modules is absent. The data home is a scratch folder,
+      # so nothing a test remembers lands in the checkout the wheel is built from, and the version
+      # check is off, so no test waits on the network. A run that collects no test at all fails.
+      # `python -c`, not a heredoc, for the reason given above: some tests start a spawned worker.
+      - name: Unit tests — synthetic, fixture-free
+        env:
+          PXRD_NO_UPDATE_CHECK: '1'
+          PXRD_REVIEW_HOME: ${{ runner.temp }}/pxrd-home
+        run: |
+          mkdir -p "$PXRD_REVIEW_HOME"
+          python -c "
+          import sys, unittest
+          r = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover('tests', top_level_dir='.'))
+          assert r.testsRun > 0, 'no test ran'
+          print('%d tests ran' % r.testsRun)
+          sys.exit(0 if r.wasSuccessful() else 1)
+          "
 
       - name: Build wheel — packaging + no-leak check
         run: |

@@ -49,8 +49,14 @@ from pxrd_review.gui import _pdf_worker as PW   # MuPDF ops run in a subprocess 
 # processes sidestep its thread-unsafety with no in-process lock. The CLI keeps the faster
 # in-process reader (C._pdf_text_pymupdf) — a crash there just fails that one run, with no server to
 # protect. PW.text is a byte-identical join, so a valid PDF's analysis is unchanged.
+_PDF_READ_FAILED = set()            # .pdf paths whose last text read crashed or stalled: '' from those is not 'a scanned paper'
 def _worker_pdf_reader(path):
-    return PW.run(PW.text, path, default='')
+    t = PW.run(PW.text, path, default=None)
+    if t is None:
+        _PDF_READ_FAILED.add(path)
+        return ''
+    _PDF_READ_FAILED.discard(path)
+    return t
 C.set_pdf_reader(_worker_pdf_reader)
 X.set_powder_reader(lambda path: PW.run(PW.powder, path, default=None))   # check34 reads the paper's table: same isolation
 
@@ -533,8 +539,8 @@ def _serialize(key):
         # an mtime changes. Report it as unreadable instead, and let the next open try again.
         pdfinfo = {'name': os.path.basename(pdf), 'pages': npages,
                    'evidence_page': evp, 'terms': terms}
-        if not npages:
-            pdfinfo['unreadable'] = True
+        if not npages or pdf in _PDF_READ_FAILED:       # the text read failed too: its '' was analysed as 'no text layer',
+            pdfinfo['unreadable'] = True                # and cached unmarked that verdict stayed until a file changed
 
     clean = A._is_clean(res)
     severe = A._is_severe(res)
@@ -576,7 +582,7 @@ def _serialize(key):
     fixes = len(out['params'])
     if status in ('investigate', 'nocell', 'nopdf', 'notext'):
         fixes += 1
-    if out['lam'] and out['lam'][0] == 'flag':
+    if out['lam'] and out['lam'][0] == 'flag' and status == 'match':      # the writer comments the anode only beside a matched cell
         fixes += 1
     fixes += sum(1 for f in findings if f['written'] and f['major'])
     out['fixes'] = fixes
@@ -656,6 +662,18 @@ def _attention(badges):
 # old manual 'bump CACHE_VERSION on every change' ritual (easy to forget → stale cache).
 def _code_fingerprint():
     files = [getattr(mod, '__file__', None) for mod in (C, X, A, sys.modules[__name__])]
+    # … and every other module and data file of the package: the checks compute through the paper readers, the lattice /
+    # symmetry tables, the reductions and their constants, and a change to any of those changes the findings as well
+    pkg = os.path.dirname(os.path.abspath(C.__file__)); listed = set(files)
+    for sub in ('', 'data'):
+        try:
+            names = sorted(os.listdir(os.path.join(pkg, sub)))
+        except OSError:
+            names = []
+        for fn in names:
+            f = os.path.join(pkg, sub, fn)
+            if (sub or fn.endswith('.py')) and not fn.startswith('.') and os.path.isfile(f) and f not in listed:
+                files.append(f); listed.add(f)
     try:
         from pxrd_review import mindat as _mindat
         # the Mindat module + its two offline caches: a --refresh (new cell/SG/
@@ -1433,6 +1451,9 @@ def api_set_folder():
     # review_out is exactly this folder, so their triage loads.
     if not found and os.path.basename(folder) == 'review_out':
         parent = os.path.dirname(folder)
+        ask = _ask_first(parent, data) if parent else None      # the folder that would be opened is the parent: it is the one
+        if ask:                                                 # to survey (a review_out's own contents never count as broad)
+            return ask
         pfound = C.discover(parent) if parent else {}
         if pfound:
             folder, found = parent, pfound
@@ -1602,8 +1623,14 @@ def _annotate_cmd(extra):
     """annotate_review invocation that feeds the triage sidecar (comment-only:
     suppress dismissed, fold notes, override Accept). No --force, so manual edits
     in an existing output are preserved (refresh-in-place)."""
-    return [sys.executable, '-m', 'pxrd_review.annotate_review', STATE['folder'],
-            '--triage', _triage_path()] + extra
+    cmd = [sys.executable, '-m', 'pxrd_review.annotate_review', STATE['folder'], '--triage', _triage_path()]
+    # the rerun is a fresh process that indexes on its own: it must read the papers this index paired from (a source pool
+    # above a docx-only folder, or --pdf-root) and write where the GUI reads — else every entry is annotated 'no .pdf'
+    if STATE.get('pdf_root'):
+        cmd += ['--pdf-root', STATE['pdf_root']]
+    if STATE.get('out_dir') and os.path.abspath(STATE['out_dir']) != os.path.abspath(os.path.join(STATE['folder'], 'review_out')):
+        cmd += ['--out', STATE['out_dir']]
+    return cmd + extra
 
 # one rerun at a time — Flask serves requests on threads, and two concurrent
 # annotate_review subprocesses would race on the same output docx / logs
@@ -1654,7 +1681,8 @@ def api_rerun_all():
 # this version no longer raises is kept on the entry as a note, so nothing the other reviewer decided
 # is lost. An existing verdict of the local reviewer is never overwritten.
 _RPT_ENTRY = re.compile(r'^(?P<name>\S.*?)\s+\((?P<eid>[A-Z]\d{5,7}|\?)\)(?P<rev>\s+\[REVIEWED\])?\s*$')
-_RPT_VERDICT = re.compile(r'^  \[(?P<v>CONFIRMED|dismissed|NEEDS A LOOK)\s*\] (?P<label>.*)$')
+_RPT_VERDICT = re.compile(r'^  \[(?P<v>[^\]]{1,24}?)\s*\] (?P<label>.*)$')    # ANY bracket: '[?' is a finding with a note and no verdict,
+                                                                                # and its note line must not fall to the finding above it
 _RPT_NOTE = re.compile(r'^\s{5,}note: (?P<note>.*)$')
 _RPT_ACCEPT = re.compile(r'^  Accept decision : (?P<a>.+?)\s*$')
 _RPT_ENTRY_NOTE = re.compile(r'^  entry note: (?P<n>.*)$')
@@ -1689,25 +1717,53 @@ def _parse_triage_report(text):
             cur['verdicts'][-1]['label'] += '\n' + line.strip()
     return blocks
 
-def _match_report_label(label, rows):
+def _same_report_msg(msg, m):
+    """A report label's message (the first 80 characters the GUI labelled the finding with) against a current message."""
+    m = (m or '').strip()
+    return (len(msg) >= 80 and m[:len(msg)] == msg) or (len(msg) < 80 and m == msg) or (bool(msg) and m[:80].strip() == msg)
+
+# the CELL row's message as the page words it -> the status it was worded for (an unknown wording is the status itself)
+_RPT_CELL = (('value match', 'match'), ('no exact cell match', 'investigate'), ('no cell parsed', 'nocell'),
+             ("the entry has no Author's Cell row", 'nopdf'), ('no .pdf paired', 'nopdf'), ('.pdf has no text layer', 'notext'))
+
+def _report_lam_class(msg):
+    """What a RADIATION message says, and of which docx anode: ('mismatch' | 'verify' | 'unrec' | 'calc', anode) or None."""
+    for kind, rx in (('unrec', r'anode not recognised \((.+?)\)?$'), ('calc', r'anode (.+?) appears in the \.pdf; the pattern is CALC'),
+                     ('mismatch', r'^docx anode (.+?) (?:but |NOT found)'), ('verify', r'anode (.+?) appears in')):
+        m = re.search(rx, msg or '')
+        if m:
+            return kind, m.group(1)
+    return None
+
+def _match_report_label(label, rows, fallback=True, skip=()):
     """The current finding a report label names, or None. `rows` = [(fkey, code, msg)] as the GUI
     renders them (the synthesised CELL / CELL β / RADIATION rows included). The label is
-    'code: message[:80]'; a CELL / RADIATION / per-parameter row is unique by its code, an
-    extra-check finding is matched on its code and message prefix, else — when the entry has
-    exactly one current finding of that code — on the code alone (a reworded message)."""
+    'code: message[:80]'. Every row is matched on WHAT WAS JUDGED: the CELL row on the status its
+    message was worded for (a dismissed 'value match' says nothing about a cell that now reads
+    INVESTIGATE), a RADIATION row on its message or its kind and anode, a per-parameter row on its
+    message or its kind of issue, an extra-check finding on its code and message prefix, else —
+    when `fallback` and the entry has exactly one current finding of that code — on the code alone
+    (a reworded message). `skip` = the findings other report lines have taken."""
     head = label.split('\n')[0]
     if ': ' not in head:
         return None
     code, msg = head.split(': ', 1)
     code = code.strip(); msg = msg.strip()
-    same = [r for r in rows if r[1] == code]
-    if code in ('CELL', 'RADIATION') or code.startswith('CELL '):
-        return same[0][0] if same else None
+    every = [r for r in rows if r[1] == code]
+    same = [r for r in every if r[0] not in skip]
+    if code == 'CELL':
+        status = next((st for words, st in _RPT_CELL if msg.startswith(words)), msg)
+        return same[0][0] if same and (same[0][2] or '') == status else None
     for fkey, _c, m in same:
-        m = (m or '').strip()
-        if (len(msg) >= 80 and m[:len(msg)] == msg) or (len(msg) < 80 and m == msg):
+        if _same_report_msg(msg, m):
             return fkey
-    if len(same) == 1:
+    if code == 'RADIATION':
+        want = _report_lam_class(msg)
+        return next((fkey for fkey, _c, m in same if want and _report_lam_class((m or '')[:80].strip()) == want), None)
+    if code.startswith('CELL '):
+        kind = msg.split(': ', 1)[0]
+        return next((fkey for fkey, _c, m in same if ': ' in msg and (m or '').split(': ', 1)[0] == kind), None)
+    if fallback and len(every) == 1 and same:
         return same[0][0]
     return None
 
@@ -1762,18 +1818,42 @@ def import_triage_text(text, tag):
         t = STATE['triage'].setdefault(key, {})
         t.setdefault('findings', {})
         # re-importing the same report is idempotent: what an earlier import of it wrote is replaced,
-        # what the local reviewer decided is kept
+        # what the local reviewer decided is kept — and that includes a decision made ON an imported
+        # finding: the page changes the record in place, so the tag alone does not say it is still the
+        # import's. Only a record that still reads as the import left it is replaced.
+        mine = set()
         for fk in list(t['findings']):
-            if t['findings'][fk].get('imported') == tag:
+            rec = t['findings'][fk]
+            if not isinstance(rec, dict) or rec.get('imported') != tag:
+                continue
+            if rec.get('imported_as') == [rec.get('verdict'), rec.get('note') or None]:
                 del t['findings'][fk]
+            else:                                                  # changed since (or written before the import recorded
+                rec.pop('imported', None); rec.pop('imported_as', None); mine.add(fk)   # what it left): the local reviewer's now
         t['note'] = _without_import_notes(t.get('note') or '', tag) or None
         leftovers = []
-        for v in b['verdicts']:
+        # which finding each line names: first the lines that name theirs by its message, then — for a reworded one —
+        # the code alone, and only where neither side leaves a choice (the report names the code once, the entry raises
+        # it once, and no other line has taken it). In report order the first line of a code took the finding whatever
+        # it said, and the line that did name it was then dropped as 'decided locally'.
+        vs = b['verdicts']; claimed = {}
+        codes = [v['label'].split('\n')[0].split(': ', 1)[0].strip() for v in vs]
+        for i, v in enumerate(vs):
+            fk = _match_report_label(v['label'], rows, fallback=False, skip=set(claimed.values()))
+            if fk:
+                claimed[i] = fk
+        for i, v in enumerate(vs):
+            if i not in claimed and codes.count(codes[i]) == 1:
+                fk = _match_report_label(v['label'], rows, skip=set(claimed.values()))
+                if fk:
+                    claimed[i] = fk
+        for i, v in enumerate(vs):
             verdict = _RPT_VERDICTS.get(v['verdict'])
-            fkey = _match_report_label(v['label'], rows)
-            if fkey and verdict:
+            fkey = claimed.get(i)
+            noted = bool(v['note']) and not verdict and v['verdict'] != 'NEEDS A LOOK'    # a note on a finding left undecided
+            if fkey and (verdict or noted):
                 rec = t['findings'].setdefault(fkey, {})
-                if rec.get('verdict'):
+                if rec.get('verdict') or fkey in mine or (noted and rec.get('note')):
                     summary['kept_local'] += 1                     # the local reviewer decided already
                     if v['note'] and not rec.get('note'):
                         rec['note'] = v['note']
@@ -1781,8 +1861,9 @@ def import_triage_text(text, tag):
                 rec['verdict'] = verdict; rec['label'] = v['label'].split('\n')[0][:100]; rec['imported'] = tag
                 if v['note']:
                     rec['note'] = v['note']
+                rec['imported_as'] = [verdict, rec.get('note') or None]
                 summary['matched'] += 1
-            else:
+            elif verdict or v['note'] or v['verdict'] == 'NEEDS A LOOK':
                 leftovers.append('[%s] %s%s' % (v['verdict'], v['label'].split('\n')[0][:90],
                                                 (' — ' + v['note']) if v['note'] else ''))
         added = []
@@ -2307,7 +2388,7 @@ def api_tb_extract():
     stem = os.path.splitext(os.path.basename(path))[0]
     try:
         name0 = PE.mineral_name(PE.text_of(path)) or stem
-        cif_key = next((k for k in MS['cifs'] if name0 and name0.split('-')[0][:6].lower() in k.lower()), None)
+        cif_key = _ms_cif_key(stem, name0 if name0 != stem else '', only=False)[1]   # the mineral's name or a shared word of the file name, as whole words
         r = PE.check_paper(path, MS['cifs'][cif_key] if cif_key else None, MS['out_dir'])   # the readings and what vouches for them
     except Exception as e:
         return jsonify({'ok': False, 'error': E.explain(e, path)}), 500
@@ -2643,7 +2724,9 @@ def api_tb_open():
         return jsonify({'ok': False, 'error': str(ex)}), 500
     return jsonify({'ok': True})
 
-_COMPANION_NAME = re.compile(r'(^|[^a-z])(table|tables|supp|supplement|supplementary|appendix|si|esm)([^a-z]|$)', re.I)
+# 'SI' (supplementary information) only in capitals and only as the name's first or last word ('paper_SI', 'SI_tables',
+# 'Testite SI 2'): silicon is 'Si' ('Si-rich betaite manuscript', 'Fe-Si alloy'), and such a paper is nobody's companion
+_COMPANION_NAME = re.compile(r'(?i:(^|[^a-z])(table|tables|supp|supplement|supplementary|appendix|esm)([^a-z]|$))|(?:(?<=[ _.-])|^)SI(?=[ _.-]*\d*$)|^SI(?=[ _.-])')
 
 def _ms_default_companions(key):
     """Until the reviewer decides, the other docx whose NAMES say they hold tables or supplementary
@@ -2673,6 +2756,14 @@ def _ms_fingerprint(key):
 def _ms_outputs(key):
     od = MS['out_dir'] or ''
     return {'annotated': os.path.join(od, key + '_refs.docx'), 'report': os.path.join(od, key + '_refs_report.txt')}
+
+def _ms_annotated(key):
+    """The annotated copy of a manuscript, when it is a copy of the manuscript AS IT IS NOW: a copy older than its source
+    was made from an earlier draft — its text, its comments and the paragraphs the findings point at are that draft's."""
+    try:
+        return os.path.getmtime(_ms_outputs(key)['annotated']) >= os.path.getmtime(MS['files'][key])
+    except (OSError, KeyError):
+        return False
 
 def ms_analysis(key):
     """The refs_check analysis of one manuscript (cached by file fingerprint), serialized."""
@@ -2719,8 +2810,10 @@ def _calc_kind(s, head=False):
     information. The line's own wording decides — the checker says what is a difference and what
     is not (a blank cell for a contact under bv_check.BLANK_INFO is 'not a difference' in its
     text), so no number is re-read here and the CLI and the GUI cannot disagree. A line marked
-    '(information)' is information whatever else it carries: the paper sentence it quotes can hold ' vs '."""
-    if head or not _CALC_FLAG.search(s) or '[unverified]' in s or '(information)' in s or s.startswith('not verifiable'):
+    '(information)' is information whatever else it carries: the paper sentence it quotes can hold ' vs '.
+    The marks are `paper_extract.note_grade`'s — one list, the same one `proposal.is_flag` asks."""
+    from pxrd_review.paper_extract import note_grade
+    if head or not _CALC_FLAG.search(s) or note_grade(s):
         return 'calcinfo'
     return 'calc'
 
@@ -2950,16 +3043,47 @@ def _ms_pdf_pages(path, findings):
             f['page'] = best + 1                                       # 1-based, as every page here is
             f['find'] = '|'.join(t for t in terms if pages(t).get(best)) or None
 
-def _ms_cif_for(key, name=''):
-    """The .cif of the same mineral in the folder: the same stem, the mineral's name, or the only one."""
+_CIF_FILLER = {'manuscript', 'paper', 'draft', 'final', 'revised', 'revision', 'version', 'proposal', 'submission', 'structure', 'crystal',
+               'table', 'tables', 'supplementary', 'supplement', 'mineral', 'minerals', 'checkcif', 'publication', 'shelx', 'shelxl', 'copy',
+               'unknown', 'unnamed', 'synthetic', 'natural', 'sample', 'compound', 'phase', 'holotype', 'cotype', 'refinement'}
+
+def _cif_names_mineral(path):
+    """The words of the .cif's own `_chemical_name_mineral`, or [] when it gives none ('?')."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            m = re.search(r"^_chemical_name_mineral[ \t]+['\"]?([^'\"\n]+)", fh.read(200000), re.M)
+    except OSError:
+        return []
+    return re.findall(r'[^\W\d_]{4,}', m.group(1).lower()) if m else []
+
+def _ms_cif_key(stem, name='', text='', only=True):
+    """The key of the .cif of the same mineral in the folder, and how it was paired: ('name' | 'stem' | 'only', key) or
+    (None, None). In order: the same stem; the mineral's name as WORDS of the .cif's file name or of its
+    `_chemical_name_mineral`; a word the two file names share; the only .cif — unless that one names something the paper
+    never mentions. Whole words only: the first letters of a name are shared by its relatives ('metaurano…'), and a .cif
+    paired on them gave another structure's numbers as this paper's."""
     cifs = MS.get('cifs') or {}
-    if key in cifs:
-        return cifs[key]
-    stem = key.lower(); nm = (name or '').split('-')[0].lower()[:6]
-    for k, p in cifs.items():
-        if k.lower() in stem or stem in k.lower() or (nm and nm in k.lower()):
-            return p
-    return next(iter(cifs.values())) if len(cifs) == 1 else None
+    if stem in cifs:
+        return 'stem', stem
+    words = lambda t: re.findall(r'[^\W\d_]{4,}', re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', t or '').lower())    # 'TestiteFinal' is two words
+    nm = words(name); own = {w for w in words(stem) if len(w) >= 5 and w not in _CIF_FILLER}
+    said = {k: _cif_names_mineral(p) for k, p in cifs.items()}
+    for k in cifs:
+        if nm and (set(nm) <= set(words(k)) or nm == said[k]):
+            return 'name', k
+    for k in cifs:
+        if own & set(words(k)):
+            return 'stem', k
+    if only and len(cifs) == 1:
+        k = next(iter(cifs)); low = (text or '').lower()
+        theirs = [w for w in words(k) + said[k] if len(w) >= 5 and w not in _CIF_FILLER]
+        if not low or not theirs or any(w in low for w in theirs):
+            return 'only', k
+    return None, None
+
+def _ms_cif_for(key, name='', text=''):
+    """The .cif of the same mineral in the folder (`_ms_cif_key`), or None."""
+    return (MS.get('cifs') or {}).get(_ms_cif_key(key, name, text)[1])
 
 def _ms_paper_findings(key, path):
     """Composition and bond-valence checks of a paper .pdf against its own numbers (and the
@@ -2968,14 +3092,16 @@ def _ms_paper_findings(key, path):
     from pxrd_review import paper_extract as PE
     out = []
     try:
-        chk = PE.check_paper(path, _ms_cif_for(key, PE.mineral_name(PE.text_of(path))), out_dir=None)
+        text = PE.text_of(path)
+        chk = PE.check_paper(path, _ms_cif_for(key, PE.mineral_name(text), text), out_dir=None)
     except Exception as ex:
         return [{'kind': 'calcinfo', 'fkey': 'calc:error', 'label': 'paper checks', 'msg': 'could not run (%s: %s)' % (type(ex).__name__, ex),
                  'para': None, 'start': None, 'end': None, 'text': ''}]
     epma = (chk.get('extract') or {}).get('epma') or {}
     if chk['composition'] is None and not epma and chk.get('bv_status') in (None, 'none') and chk.get('powder_status') in (None, 'none') \
             and not any(ln.startswith('spectroscopy') for ln in chk['lines']):
-        return []                                                   # nothing to check: no analytical, bond-valence or powder table (a manuscript without tables) — a failed or foreign check still reports
+        chk = dict(chk, lines=[])                                   # nothing to check: no analytical, bond-valence or powder table (a manuscript without tables) — a failed or foreign check still reports.
+                                                                    # Its paper lines only: the .cif audit, the anion assignment and the lints below need no table
     from pxrd_review import epma as EP
     def constituents_of(el):                                        # 'Si' -> ['SiO2']: the element's constituents as the paper's table writes them
         out_ = []
@@ -3033,7 +3159,9 @@ def _ms_structure_findings(key, path):
     modules are called directly, never `proposal.review` (which writes a report and a copy)."""
     from pxrd_review import paper_extract as PE, proposal as PR
     is_docx = path.lower().endswith('.docx')                   # a .pdf gets every check but the docx-table ones (symmetry codes)
-    cif = _ms_cif_for(key, PE.mineral_name(PE.text_of(path)))
+    text = PE.text_of(path)
+    how, cif_key = _ms_cif_key(key, PE.mineral_name(text), text)
+    cif = (MS.get('cifs') or {}).get(cif_key)
     out = []
     def add(label, lines, flag_of=None):
         for ln in lines:
@@ -3046,6 +3174,8 @@ def _ms_structure_findings(key, path):
                         'para': None, 'start': None, 'end': None, 'text': '', 'page': None, 'pdf': None, 'find': None})
     if cif:
         from pxrd_review import bv_check as B
+        add('.cif', ['the structure checks read %s%s' % (os.path.basename(cif), ' — the only .cif in the folder' if how == 'only' else '')],
+            flag_of=lambda s_: False)                              # which file 'the .cif' is, in every line below
         try:
             st = B.Structure(cif)
         except Exception as ex:
@@ -3075,6 +3205,9 @@ def _ms_structure_findings(key, path):
             add('powder table', res['lines'][1:], flag_of=lambda s_: any(r['text'] == s_ and r['severity'] == 'flag' for r in res['records']))
         except Exception as ex:
             add('powder table', ['could not run (%s)' % str(ex)[:80]])
+    elif len(MS.get('cifs') or {}) == 1 and is_docx:              # said, not silent: the one .cif there is was left unread on purpose
+        add('.cif', ['%s is in the folder but names nothing this manuscript mentions — not read for the structure checks'
+                     % os.path.basename(next(iter(MS['cifs'].values())))], flag_of=lambda s_: False)
     try:
         from pxrd_review import lints as LI
         li = LI.lint(path); fl = {m for m, _a in li['flags']}
@@ -3112,14 +3245,13 @@ def _ms_analyze_all(gen):
 def _ms_row(key):
     c = MS['cache'].get(key)
     t = MS['triage'].get(key) or {}
-    outs = _ms_outputs(key)
     pdf = next((k for k in (MS.get('pdfs') or {}) if os.path.splitext(k)[0] == key), None) or (key if _tb_docx_path(key) else None)   # what the Tables mode can be filled from
     try:
         st_ = os.stat(MS['files'][key]); mtime, size = int(st_.st_mtime), st_.st_size
     except OSError:
         mtime, size = 0, 0
     row = {'key': key, 'name': os.path.basename(MS['files'][key]), 'reviewed': bool(t.get('reviewed')),
-           'has_annotated': os.path.exists(outs['annotated']), 'pending': True, 'summary': None, 'error': None, 'pdf': pdf,
+           'has_annotated': _ms_annotated(key), 'pending': True, 'summary': None, 'error': None, 'pdf': pdf,
            'mtime': mtime, 'size': size, 'kind': os.path.splitext(MS['files'][key])[1].lower().lstrip('.')}   # what the list can be sorted by
     if c and c['fp'] == _ms_fingerprint(key):
         d = c['data']
@@ -3173,7 +3305,7 @@ def api_ms_doc(key):
     return jsonify({'analysis': d, 'triage': MS['triage'].get(key, {}),
                     'companions': _ms_companions(key),
                     'others': [k for k in MS['order'] if k != key],
-                    'has_annotated': os.path.exists(outs['annotated']),
+                    'has_annotated': _ms_annotated(key),
                     'has_report': os.path.exists(outs['report'])})
 
 @app.route('/api/ms/triage/<key>', methods=['POST'])
@@ -3208,8 +3340,7 @@ def api_ms_run(key):
         _ms_save_triage()
         path = MS['files'][key]; outs = _ms_outputs(key)
         force = request.args.get('force') == '1'
-        if os.path.exists(outs['annotated']) and not force and (A._has_foreign_comment(outs['annotated'])
-                                                                or A._has_tracked_changes(outs['annotated'])):
+        if os.path.exists(outs['annotated']) and not force and RC.copy_was_edited(path, outs['annotated']):
             return jsonify({'ok': False, 'needs_force': True,
                             'error': 'the annotated copy carries someone\'s comments or tracked changes — '
                                      'overwrite it?'})
@@ -3221,8 +3352,16 @@ def api_ms_run(key):
         except Exception as ex:
             return jsonify({'ok': False, 'error': E.explain(ex, path)}), 500
         MS['cache'].pop(key, None)
-        return jsonify({'ok': True, 'annotated': os.path.exists(outs['annotated']),
-                        'findings': bool(res['orphans'] or res['uncited'] or res['pairs'] or res.get('form'))})
+        found = bool(res['orphans'] or res['uncited'] or res['pairs'] or res.get('form'))
+        # a run with nothing to write leaves no copy, and the copy of an earlier run would stand as this one's: it is retired,
+        # as a run with findings would have replaced it (a copy carrying a person's comments or tracked changes got here
+        # only through the 'overwrite it?' answer above)
+        if not (found and res.get('list') is not None) and os.path.exists(outs['annotated']):
+            try:
+                os.remove(outs['annotated'])
+            except OSError:
+                pass
+        return jsonify({'ok': True, 'annotated': _ms_annotated(key), 'findings': found})
     finally:
         _ms_run_lock.release()
 
@@ -3233,7 +3372,7 @@ def api_ms_docx_html(key):
         abort(404)
     which = request.args.get('which') or 'annotated'
     path = _ms_outputs(key)['annotated'] if which == 'annotated' else MS['files'][key]
-    if not os.path.exists(path):
+    if not os.path.exists(path) or (which == 'annotated' and not _ms_annotated(key)):      # no copy, or the copy of an earlier draft
         if which == 'annotated':
             path = MS['files'][key]; which = 'source'
         else:
@@ -4281,6 +4420,16 @@ def api_sp_d2():
     return jsonify({'ok': True, 'x': _sp_r(xs), 'd2': [round(t / top, 5) for t in v], 'width': width})
 
 
+def _sp_session_of(stem):
+    """The spectrum file the session review_out/<stem>_sp.json was written for, or None (no session there, or it names none)."""
+    try:
+        with open(os.path.join(MS['out_dir'], stem + '_sp.json'), encoding='utf-8') as fh:
+            sess = json.load(fh)
+        return str((sess.get('options') or {}).get('name') or '') or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 @app.route('/api/sp/export', methods=['POST'])
 def api_sp_export():
     """Write the band table, the figure and the session of the regions the page has fitted into review_out."""
@@ -4307,9 +4456,15 @@ def api_sp_export():
         if not fits:
             raise ValueError('nothing fitted yet: fit a region first')
         ticks, _stated, _notes = _sp_context(d)
-        stem = re.sub(r'[^\w.-]+', '_', os.path.splitext(str(d.get('name') or 'spectrum'))[0]).strip('_')[:80] or 'spectrum'
-        if len(prep['all']) > 1:                                # a file of several spectra: each one's table under its own name
-            stem += '_%d' % (o['series'] + 1)
+        name = str(d.get('name') or 'spectrum')
+        base, ext = os.path.splitext(name)
+        if _OPUS_NAME.search(name):                             # numbered, not named: 'sample.0' and 'sample.1' are two spectra,
+            base, ext = base + '_' + ext[1:], ''                # and each one's table goes under its own number
+        clean = lambda t: re.sub(r'[^\w.-]+', '_', t).strip('_')[:80] or 'spectrum'
+        tail = '_%d' % (o['series'] + 1) if len(prep['all']) > 1 else ''      # a file of several spectra: each one's table under its own name
+        stem = clean(base) + tail
+        if ext and _sp_session_of(stem) not in (None, name):    # 'run.txt' and 'run.csv': the files under this name are another
+            stem = clean(base + '_' + ext[1:]) + tail           # spectrum's — its bands and session are not written over
         fmt = d.get('fmt')
         sess = dict(o, name=str(d.get('name') or ''), regions=kept, cif=str(d.get('cif') or ''), ms=str(d.get('ms') or ''), resolution=o.get('resolution'),
                     formula=_sp_formula(d)[0], formula_typed=str(d.get('formula') or '').strip()[:300], groups=_sp_groups(d))

@@ -223,5 +223,285 @@ class Splitter(unittest.TestCase):
         self.assertEqual(R._fold("O'Neill"), 'oneill')
 
 
+def _analyze(paras):
+    P = [R.Para(i, t, None, 'body') for i, t in enumerate(paras)]
+    return P, R.analyze(P)
+
+
+class EntryYear(unittest.TestCase):
+    """Which of an entry's numbers is its year, when none is bracketed."""
+    def _year(self, text):
+        return R.parse_entry(text, 0, 0, 0, len(text)).year
+
+    def test_a_doi_is_not_the_year(self):
+        for text, year in (
+                ('Author, A. B. and Writer, C.: Testite, a new mineral, Mineral. Mag., 83, 123-130, https://doi.org/10.1180/mgm.2018.112, 2019.', '2019'),
+                ('Author, A. B.: Otherite and its compounds, Can. Mineral., 43, 1839-1894, https://doi.org/10.2113/gscanmin.43.6.1839, 2005.', '2005'),
+                ('Author, A. B.: A title, Geochim. Cosmochim. Acta, 70, 1-10, doi:10.1016/j.gca.2015.12.010, 2016.', '2016'),
+                # the address wrapped across a line: its tail still belongs to it
+                ('Author, A. B.: Otherite, Can. Mineral., 43, 1839-1894, https://doi.org/10.2113/ gscanmin.43.6.1839, 2005.', '2005'),
+                ('Author, A. B.: Otherite, Can. Mineral., 43, 1839-1894, https://doi.org/10.2113/gscanmin. 43.6.1839, 2005.', '2005'),
+                ('Author, A.B., Writer, C., and Third, D.E. (in press) Testite, a new mineral. Mineralogical Magazine, https://doi.org/10.1180/mgm.2026.14', 'in press')):
+            self.assertEqual(self._year(text), year, text)
+
+    def test_the_year_in_its_place_not_the_first_number(self):
+        for text, year in (
+                ('Author, A. B. and Writer, C.: The 1887 find of testite, Mineral. Mag., 83, 123-130, 2019.', '2019'),      # closes the entry
+                ('Author, A.B.; Writer, C. A computing system JANA2006: general features. Z. Kristallogr. 2014, 229, 345–352.', '2014'),   # journal year, volume
+                ('Author AB, Writer C. The 1887 find. Mineral Mag. 2019;83:123-30.', '2019'),
+                ('Author, A.B.; Writer, C. Title. Minerals 2019, 9, 1987.', '2019'),               # a year-like article number after it
+                ('Author, A.B., 2019. The 1887 find. Mineral. Mag. 83, 1987.', '2019'),            # right after the authors
+                ('Author AB, Writer C. Testite. Mineral Mag. 2019 Jan;83(1):1987.', '2019'),
+                ('Author, A. A book, 2nd ed.; Press: City, 1982; Volume 2, p. 1960.', '1982'),
+                ('Author, A. A book; Press: City, 1998. Available online: https://www.example.org (accessed on 5 May 2021).', '1998'),
+                # the words for unpublished work are ordinary words too: a year the entry states stands
+                ('Author A. Thesis submitted to the University of Testing, 1987.', '1987'),
+                ('Author A. Title. J. Min. 2019, 83, 1 (accepted).', '2019'),
+                ('Author, A., and Writer, K. (submitted) Another new mineral. American Mineralogist.', 'in press'),
+                ('Author, A.B. Single-crystal structure validation. J. Appl. Cryst. 2003, 36, 7-11.', '2003')):
+            self.assertEqual(self._year(text), year, text)
+
+    def test_a_year_at_end_list_with_dois_is_clean(self):
+        _, res = _analyze([
+            'Introduction',
+            'Author and Writer (2019) described it; see also Second (2005) and Third et al. (2017).',
+            'References',
+            'Author, A. R. and Writer, J.: Testite, a new mineral, Mineral. Mag., 83, 123-130, https://doi.org/10.1180/mgm.2018.112, 2019.',
+            'Second, P. C.: Otherite and its compounds, Can. Mineral., 43, 1839-1894, https://doi.org/10.2113/gscanmin.43.6.1839, 2005.',
+            'Third, T. A., Writer, J., and Author, A. R.: Anotherite, Am. Mineral., 103, 143-150, https://doi.org/10.2138/am-2018-6083, 2017.'])
+        self.assertEqual((res['orphans'], res['uncited'], res['pairs']), ([], [], []))
+
+
+class ListEnd(unittest.TestCase):
+    LIST = ['Introduction', 'First (2015) and Fourth (2019) described it (Second 2005; Third et al. 2017).', 'References',
+            'Second, P.C. (2005) Otherite and its compounds. Canadian Mineralogist, 43, 1839-1894.',
+            'First, A.R. (2015) A title. Journal 6, 7–8.',
+            'Third, T.A., Writer, J., and First, A.R. (2017) Anotherite. American Mineralogist, 103, 143-150.',
+            'Fourth, J. (2019) A title. Journal 7, 9–10.']
+
+    def test_a_caption_with_a_year_closes_the_list(self):
+        for tail in (['Figure 1. Crystals of testite on quartz; field of view 2 mm (modified after Fifth et al. 2020).',
+                      'Figure 2. The structure of testite compared with that of otherite (Sixth 1985).'],
+                     ['Table 1. Chemical data for testite compared with otherite (Sixth 1985).'],
+                     ['Fig. 1: Crystals of testite (Sixth 1985).'],
+                     ['Appendix A. Data of Sixth (1985), recalculated.']):
+            _, res = _analyze(self.LIST + tail)
+            self.assertEqual(len(res['entries']), 4, tail)
+            self.assertEqual(res['uncited'], [], tail)                      # no caption written up as an uncited entry
+            self.assertIn('Sixth', [c.who for c in res['orphans']], tail)   # and its own citation is seen
+
+    def test_an_entry_is_not_a_caption(self):
+        # a corporate or title-first entry that merely opens with a capitalised noun stays in the list
+        _, res = _analyze(self.LIST + ['Tables of Something Committee (2006) International tables, volume A. Publisher, City.'])
+        self.assertEqual(len(res['entries']), 5)
+
+
+class CitationForms(unittest.TestCase):
+    REFS = ['References',
+            'Testco AXS Inc. (2016) PROGRAM3. Testco AXS Inc., Madison, Wisconsin, USA.',
+            'Second, P.C. (2005) Otherite and its compounds. Canadian Mineralogist, 43, 1839-1894.',
+            'First, A.R. (2019) Testite, a new mineral. Mineralogical Magazine, 83, 1-10.',
+            'Example Diffraction Ltd. (2006) PROGRAM PRO. Example Diffraction Ltd., Abingdon, England.']
+
+    def test_a_company_keeps_its_abbreviation_period(self):
+        for body in ('Data were integrated with PROGRAM3 (Testco AXS Inc., 2016) and reduced (Example Diffraction Ltd., 2006); Second (2005) and First (2019) agree.',
+                     'Data were integrated with PROGRAM3 of Testco AXS Inc. (2016) and of Example Diffraction Ltd. (2006); Second (2005) and First (2019) agree.'):
+            _, res = _analyze(['Introduction', body] + self.REFS)
+            self.assertEqual((res['orphans'], res['uncited']), ([], []), body)
+
+    def test_one_vocabulary_for_unpublished_work(self):
+        refs = ['References',
+                'Second, P.C. (2005) Otherite and its compounds. Canadian Mineralogist, 43, 1839-1894.',
+                'First, A.R., Writer, J., and Third, T.A. (in press) Testite, a new mineral. Mineralogical Magazine.',
+                'Fourth, J., and Fifth, K. (submitted) Another new mineral. American Mineralogist.',
+                'Sixth, B. (in review) Yet another new mineral. American Mineralogist.',
+                'Seventh, Z. (2001) A title. Journal 8, 11-12.']
+        _, res = _analyze(['Introduction', 'Second (2005) described it; see also (Fourth and Fifth, submitted) and Sixth (in review) '
+                           'and Seventh (2001) and First et al. (in press).'] + refs)
+        self.assertEqual((res['orphans'], res['uncited']), ([], []))
+        # the same words in plain prose raise nothing: no entry of that name, nothing reported; a year beside the word is the year
+        _, res = _analyze(['Introduction', 'Manuscript (submitted) and the version Sixth submitted; Proposal (accepted). (Seventh 2001, accepted '
+                           'for publication) and (Second 2005, submitted) and First et al. (in press) and Sixth (in review) and (Fourth and Fifth, submitted).'] + refs)
+        self.assertEqual((res['orphans'], res['uncited']), ([], []))
+
+    def test_a_sentence_opener_does_not_hide_a_missing_reference(self):
+        refs = ['References', 'Second, P.C. (2005) Otherite and its compounds. Canadian Mineralogist, 43, 1839-1894.',
+                'First, A.R. (2015) A title. Journal 6, 7–8.', 'Sen Gupta, P.K. (1992) A title. Journal 7, 9–10.',
+                'Example Diffraction (2018) PROGRAM. Yarnton, England.']
+        _, res = _analyze(['Introduction',
+                           'In Missing et al. (2020), the structure was solved. Following Absent (1999) this setting is used. (See Gone et al., 2011) '
+                           'for details. Subsequently Lost (2014) refined it. Second (2005) and First (2015) agree; so do Sen Gupta (1992) and '
+                           'Example Diffraction (2018). He won the Meritorious (1981) Service Award.'] + refs)
+        self.assertEqual(sorted(R._fmt_cite(c) for c in res['orphans']),
+                         ['Absent (1999)', 'Gone et al. (2011)', 'Lost (2014)', 'Missing et al. (2020)'])
+        self.assertEqual(res['uncited'], [])                # the two-word author and the company still find their entries
+
+    def test_year_letter(self):
+        refs = ['References',
+                'First, M.A., Second, F.C. and Third, A.R. (2019a) A determination. Journal 10, 1–2.',
+                'First, M.A., Fourth, Y. and Fifth, N. (2019b) Another one. Journal 11, 1–2.',
+                'Sixth, J. and Seventh, A. (2018a) A title. Journal 5, 5–6.',
+                'Sixth, J. and Eighth, B. (2018b) A title. Journal 5, 7–8.']
+        _, res = _analyze(['Introduction', 'First et al. (2019) determined the ratios; Sixth and Seventh (2018) agree, as do Sixth and Eighth (2018b).'] + refs)
+        msgs = {R._fmt_cite(f.cite): f.msg for f in res['form']}
+        # the citation fits both lettered entries: said once, and said as that
+        self.assertEqual(msgs['First et al. (2019)'], 'the list has 2 entries this citation fits (2019a, 2019b) — it needs the letter')
+        # co-authors single one out: the twins are the first author's, not 'Sixth and Seventh' entries
+        self.assertIn('2 Sixth entries of 2018 (2018a, 2018b)', msgs['Sixth and Seventh (2018)'])
+        self.assertIn('fits the 2018a one', msgs['Sixth and Seventh (2018)'])
+        self.assertNotIn('Sixth and Seventh (2018) entries', msgs['Sixth and Seventh (2018)'])
+        self.assertEqual(len(res['form']), 2)
+        self.assertEqual(res['uncited'], [])
+
+
+def _docx_runs(path, body_runs, refs):
+    """A docx whose second paragraph is built run by run: (text, 'sup' | 'sub' | None)."""
+    doc = Document()
+    doc.add_paragraph('Introduction')
+    p = doc.add_paragraph()
+    for text, how in body_runs:
+        r = p.add_run(text)
+        if how == 'sup':
+            r.font.superscript = True
+        elif how == 'sub':
+            r.font.subscript = True
+    doc.add_paragraph('References')
+    for t in refs:
+        doc.add_paragraph(t)
+    doc.save(path)
+    return path
+
+
+class NumericNoise(unittest.TestCase):
+    REFS = ['[1] Author, A.R.; Writer, J. Testite, a new mineral. Mineral. Mag. 2019, 83, 123-130.',
+            '[2] Second, P.C. Otherite and its compounds. Can. Mineral. 2005, 43, 1839-1894.',
+            '[3] Third, T.A.; Writer, J. Anotherite. Am. Mineral. 2018, 103, 143-150.',
+            '[4] Fourth, F.C.; Fifth, J. A title on things. Geochim. Cosmochim. Acta 2016, 70, 1-10.',
+            '[5] Sixth, U. A last title. J. Nothing 2001, 8, 11-12.']
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='refs_'); self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _res(self, runs):
+        _, paras = R.load_docx(_docx_runs(os.path.join(self.tmp, 'n.docx'), runs, self.REFS))
+        return paras, R.analyze(paras)
+
+    def test_zone_axes_and_index_text_are_not_citations(self):
+        _, res = self._res([('Testite was described earlier [1, 2]. Crystals are elongated along [201] and flattened on {010}; twinning about '
+                             '[310] is common [3]. The chains run along [102] as in related phases [4]; also [012], [021], [-201], [2-10] '
+                             'and [112].', None)])
+        self.assertEqual(res['style'], 'numeric')
+        self.assertEqual(res['orphans'], [])
+
+    def test_a_number_just_past_the_list_is_still_an_orphan(self):
+        _, res = self._res([('Testite was described earlier [1, 2], then [3–5] and [6]; see [4, 7] and [1, 30].', None)])
+        self.assertEqual([n for n, *_ in res['orphans']], [6, 7])
+        self.assertEqual(res['uncited'], [])
+
+    def test_mass_numbers_and_exponents(self):
+        paras, res = self._res([('Testite was described earlier [1, 2]. The ', None), ('57', 'sup'), ('Fe Mössbauer spectrum, δ', None),
+                                ('18', 'sup'), ('O and the ', None), ('238', 'sup'), ('U/', None), ('235', 'sup'),
+                                ('U ratio were measured [3]; the density is 3.2 g cm', None), ('-3', 'sup'), (', the volume 512 Å', None),
+                                ('3', 'sup'), (' at 100 K', None), ('4', 'sup'), ('. Bands at 3400 cm', None), ('–1', 'sup'),
+                                (' are O–H, R', None), ('2', 'sup'), (' = 0.99.', None), ('5 ', 'sup'), ('In the cell there is UO', None),
+                                ('2', 'sub'), ('2+', 'sup'), ('.', None)])
+        self.assertEqual(res['style'], 'numeric')
+        self.assertEqual(res['orphans'], [])                # no [57], [18], [238], [235]
+        self.assertEqual(res['uncited'], [])                # 'K' + 4 cites entry 4; '5 ' before 'In …' cites entry 5 (not indium)
+        self.assertIn('57Fe', paras[1].text); self.assertIn('K[4]', paras[1].text); self.assertIn('Å3', paras[1].text)
+
+
+class Annotation(unittest.TestCase):
+    REFS = ['Second, P.C. (2005) Otherite and its compounds. Canadian Mineralogist, 43, 1839-1894.',
+            'First, A.R. (2015) A title. Journal 6, 7–8.',
+            'Third, T.A., Writer, J., and First, A.R. (2017) Anotherite. American Mineralogist, 103, 143-150.',
+            'Fourth, J. (2019) A title. Journal 7, 9–10.']
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='refs_'); self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _build(self, name, tracked=False, extra=''):
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        doc = Document()
+        doc.add_paragraph('Introduction')
+        doc.add_paragraph()._p.append(parse_xml(
+            '<w:r %s><w:t xml:space="preserve">It was described by Missing (2020) and First (2015) earlier</w:t>'
+            '<w:footnoteReference w:id="2"/></w:r>' % nsdecls('w')))
+        doc.add_paragraph()._p.append(parse_xml(
+            '<w:r %s><w:lastRenderedPageBreak/><w:t xml:space="preserve">As Second (2005) showed, and Absent (1999) too at 25</w:t>'
+            '<w:sym w:font="Symbol" w:char="F0B0"/></w:r>' % nsdecls('w')))
+        p = doc.add_paragraph()
+        if tracked:
+            p._p.append(parse_xml('<w:ins %s w:id="901" w:author="A. Coauthor" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">'
+                                  'Also Third et al. (2017) and Fourth (2019) agree.</w:t></w:r></w:ins>' % nsdecls('w')))
+        else:
+            p.add_run('Also Third et al. (2017) and Fourth (2019) agree.')
+        if extra:
+            doc.add_paragraph(extra)
+        doc.add_paragraph('References')
+        for t in self.REFS:
+            doc.add_paragraph(t)
+        path = os.path.join(self.tmp, name); doc.save(path)
+        return path
+
+    def test_a_split_run_keeps_its_other_children_once(self):
+        src = self._build('ms.docx')
+        out = os.path.join(self.tmp, 'out')
+        R.check_file(src, out_dir=out, quiet=True)
+        xs = zipfile.ZipFile(src).read('word/document.xml').decode('utf-8')
+        xc = zipfile.ZipFile(os.path.join(out, 'ms_refs.docx')).read('word/document.xml').decode('utf-8')
+        for tag in ('<w:footnoteReference', '<w:sym ', '<w:lastRenderedPageBreak'):
+            self.assertEqual((xs.count(tag), xc.count(tag)), (1, 1), tag)
+        # each on the side of the text it stood on: the footnote mark still ends its sentence, the page break still opens its run
+        self.assertRegex(xc, r'earlier</w:t><w:footnoteReference')
+        self.assertRegex(xc, r'<w:r><w:lastRenderedPageBreak/><w:t[^>]*>As Second')
+        self.assertRegex(xc, r'too at 25</w:t><w:sym ')
+        _, before = R.load_docx(src); _, after = R.load_docx(os.path.join(out, 'ms_refs.docx'))
+        self.assertEqual([p.text for p in before], [p.text for p in after])
+
+    def test_marks_the_manuscript_already_had_do_not_block_a_rerun(self):
+        import io, contextlib
+        src = self._build('ms.docx', tracked=True)
+        out = os.path.join(self.tmp, 'out'); copy = os.path.join(out, 'ms_refs.docx')
+        R.check_file(src, out_dir=out, quiet=True)
+        self.assertFalse(R.copy_was_edited(src, copy))          # the co-author's insertion came with the manuscript
+        os.remove(copy)
+        src2 = self._build('ms.docx', tracked=True, extra='A paragraph added since.')   # same manuscript, moved on
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            R.check_file(src2, out_dir=out, quiet=True)
+        self.assertTrue(os.path.exists(copy)); self.assertNotIn('NOT overwriting', buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            R.check_file(src2, out_dir=out, quiet=True)             # the rerun: nobody touched the copy
+        self.assertNotIn('NOT overwriting', buf.getvalue())
+        self.assertIn('A paragraph added since.', zipfile.ZipFile(copy).read('word/document.xml').decode('utf-8'))
+
+    def test_a_mark_made_in_the_copy_still_blocks(self):
+        import io, contextlib
+        src = self._build('ms.docx', tracked=True)
+        out = os.path.join(self.tmp, 'out'); copy = os.path.join(out, 'ms_refs.docx')
+        R.check_file(src, out_dir=out, quiet=True)
+        # somebody answers in the copy: a comment of their own, and a tracked deletion
+        zin = zipfile.ZipFile(copy); parts = {n: zin.read(n) for n in zin.namelist()}; zin.close()
+        cx = parts['word/comments.xml'].decode('utf-8')
+        first = re.search(r'<w:comment .*?</w:comment>', cx, re.S).group(0)
+        mine = re.sub(r'w:author="[^"]*"', 'w:author="A. Reviewer"', re.sub(r'w:id="\d+"', 'w:id="77"', first, 1), 1)
+        parts['word/comments.xml'] = cx.replace(first, first + mine, 1).encode('utf-8')
+        with zipfile.ZipFile(copy, 'w', zipfile.ZIP_DEFLATED) as z:
+            for n, b in parts.items():
+                z.writestr(n, b)
+        self.assertTrue(R.copy_was_edited(src, copy))
+        with open(copy, 'rb') as f:
+            stamp = f.read()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            R.check_file(src, out_dir=out, quiet=True)
+        self.assertIn('NOT overwriting', buf.getvalue())
+        with open(copy, 'rb') as f:
+            self.assertEqual(f.read(), stamp)
+
+
 if __name__ == '__main__':
     unittest.main()

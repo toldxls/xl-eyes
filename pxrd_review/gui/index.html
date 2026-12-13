@@ -179,7 +179,7 @@
             </label>
             <span id="ms-preview" class="preview" title="what Run will write after your triage"></span>
             <button id="ms-to-tables" class="hidden" title="Fill the Tables mode from this paper: its analytical table, basis and method, optics, bond-valence set and powder table">Tables ▸</button>
-            <button id="ms-run" title="Write review_out/<name>_refs.docx — a copy with a comment and highlight on every finding you have not dismissed (your notes go into the comments). The source is never edited.&#10;&#10;Runs:  pxrd refs &quot;<name>.docx&quot; [--with companion.docx]">Run ▸</button>
+            <button id="ms-run" title="Write review_out/<name>_refs.docx — a copy with a comment and highlight on every citation finding not dismissed (the notes typed here go into the comments). The calculation lines get no comment; a .pdf paper gets the report only. The source is never edited.&#10;&#10;Runs:  pxrd refs &quot;<name>.docx&quot; [--with companion.docx]">Run ▸</button>
           </div>
         </section>
         <div class="ebody">
@@ -287,8 +287,9 @@
             <label class="chk mini" title="leave hydrogen out"><input type="checkbox" data-opt="noh"> no H</label>
             <label class="chk mini" title="Table 2: one row per bond with its multiplicity (Ti1–O1³ ×2) instead of a row per equivalent bond"><input type="checkbox" data-opt="xn"> ×n rows</label>
             <span class="spacer"></span>
+            <button data-export="xlsx" title="Write review_out/<name>_bv.xlsx — the calculation as a workbook with live formulas: every bond with R0, b and s, the sums, the hydrogen bonds, the parameters; the chosen paper's table on its check sheet.&#10;&#10;Runs:  pxrd bv <name>.cif --xlsx">Write .xlsx ▸</button>
             <button data-export="word" title="Write review_out/<name>_tables.docx — all four tables.&#10;&#10;Runs:  pxrd tables <name>.cif --word --params gh">Write .docx ▸</button>
-            <button data-open class="ghost" title="open the written .docx in Word">open ↗</button>
+            <button data-open class="ghost" title="open the last written file">open ↗</button>
           </div>
 
           <div class="head-meta tb-opts tb-pane hidden" data-pane="gd">
@@ -310,7 +311,6 @@
             <span class="spacer"></span>
             <button data-export="xlsx" title="Write review_out/<name>_gd.xlsx with live formulas (K_C, K_P, compatibility).&#10;&#10;Runs:  pxrd gd --formula … --n … --xlsx">Write .xlsx ▸</button>
             <button data-export="word" title="Write review_out/<name>_gd.docx (the constants table with the compatibility note)">Write .docx ▸</button>
-            <button class="ghost mini" data-export="xlsx" title="the calculation as a workbook with live formulas: every bond with R0, b and s, the sums, the hydrogen bonds, the parameters">Write .xlsx</button>
             <button data-open class="ghost" title="open the last written file">open ↗</button>
           </div>
 

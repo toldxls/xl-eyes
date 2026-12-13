@@ -172,7 +172,7 @@ def prepare(formula=None, wt=None, oxide=None, n=None, density=None, cif=None, z
         raise ValueError('the mean refractive index n is needed')
     fw = None
     if formula and formula.strip():
-        ox_ = dict(kv.split('=', 1) for kv in (oxide or '').split(',') if '=' in kv)
+        ox_ = dict((x.strip() for x in kv.split('=', 1)) for kv in (oxide or '').split(',') if '=' in kv)   # 'Zn=Zn, S=S': a pair typed after a space is still that element's
         wt_, fw = formula_to_wt(_parse_pairs(formula), ox_)
         by_key = formula_to_wt(_parse_pairs(formula), ox_, apfu_by_key=True)
     elif wt and wt.strip():
@@ -318,8 +318,12 @@ def _write_gd_check(wb, res, paper, A, cat):
         if ci_p is not None:
             # the paper's word against the paper's own number: no constant and no density enters into that
             own = cat('C%d' % (best or r_ci['paper']))[1:]
-            wc.cell(row, 5, '=IF(%s="%s","ok — the paper\'s word is the category of its own number","PROBLEM — the paper calls "&TEXT(%s,"+0.000;-0.000")&" a ‘%s’ compatibility; Mandarino\'s category for that number is "&%s)' % (
-                own, paper['category'], c_ci, paper['category'], own))
+            # a number printed ON a limit (0.02, 0.04 …) is a rounded one — 0.018 and 0.023 both print as 0.02 — so the word
+            # of the category that ends there fits it as well as the one that begins there: not arithmetic, no red
+            edge = {'superior': '0.02', 'excellent': '0.04', 'good': '0.06', 'fair': '0.08'}.get(paper['category'])
+            at_edge = 'ABS(ABS(%s)-%s)<0.0000005' % (c_ci, edge) if edge else 'FALSE'
+            wc.cell(row, 5, '=IF(%s="%s","ok — the paper\'s word is the category of its own number",IF(%s,"ok — the paper\'s number is printed on the limit of ‘%s’: as a rounded value it fits that word too","PROBLEM — the paper calls "&TEXT(%s,"+0.000;-0.000")&" a ‘%s’ compatibility; Mandarino\'s category for that number is "&%s))' % (
+                own, paper['category'], at_edge, paper['category'], c_ci, paper['category'], own))
     if paper.get('D_calc') and 'calc' in A:
         row += 1
         wc.cell(row, 1, 'D calculated = Z·FW/(V·0.602214)'); wc.cell(row, 2, '=' + g(A['calc']['D'])); wc.cell(row, 3, paper['D_calc']); wc.cell(row, 4, '=B%d-C%d' % (row, row))

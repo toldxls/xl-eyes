@@ -102,12 +102,43 @@ def reduced(cell, centring='P'):
 
 def same_lattice(cell1, cell2, centring1='P', centring2='P', tol=0.01, angle_tol=1.0):
     """Whether two conventional cells describe one lattice: their reduced cells agree on every
-    length within `tol` (relative) and every angle within `angle_tol` degrees."""
+    length within `tol` (relative) and every angle within `angle_tol` degrees. The reduced LENGTHS
+    are continuous in the lattice, the choice of axes is not: where two reduced axes are nearly
+    equal (or an angle term sits on a reduction boundary) a second measurement of one lattice
+    reduces to the axes in another order, and takes unlike angles with them — so when the lengths
+    agree and the angles do not, the second cell is looked for among the other bases of the first
+    (`_has_basis`)."""
     try:
         r1, r2 = reduced(cell1, centring1), reduced(cell2, centring2)
     except (ValueError, ZeroDivisionError):
         return False
-    return all(abs(x - y) <= tol * max(x, y) for x, y in zip(r1[:3], r2[:3])) and all(abs(x - y) <= angle_tol for x, y in zip(r1[3:], r2[3:]))
+    if not all(abs(x - y) <= tol * max(x, y) for x, y in zip(r1[:3], r2[:3])):
+        return False
+    return all(abs(x - y) <= angle_tol for x, y in zip(r1[3:], r2[3:])) or _has_basis(r1, r2, tol, angle_tol)
+
+
+def _has_basis(r1, r2, tol, angle_tol):
+    """Whether the lattice of reduced cell r1 has a basis with the lengths and angles of r2: three
+    of its shortest vectors (coefficients −1, 0, 1 on a reduced basis reach every vector no longer
+    than its axes) that span the whole lattice (determinant ±1), each as long as an axis of r2
+    within `tol`, the angles between them r2's within `angle_tol`."""
+    G = _metric(r1)
+    dot = lambda u, v: sum(u[i] * G[i][j] * v[j] for i in range(3) for j in range(3))
+    vecs = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+    cand = []
+    for L in r2[:3]:
+        cand.append([(v, n) for v, n in ((v, math.sqrt(max(dot(v, v), 0.0))) for v in vecs) if n > 0 and abs(n - L) <= tol * max(n, L)])
+    def ang(u, nu, v, nv):
+        return math.degrees(math.acos(max(-1.0, min(1.0, dot(u, v) / (nu * nv)))))
+    for u, nu in cand[0]:
+        for v, nv in cand[1]:
+            if abs(ang(u, nu, v, nv) - r2[5]) > angle_tol:
+                continue
+            for w, nw in cand[2]:
+                det = (u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0]))
+                if abs(det) == 1 and abs(ang(v, nv, w, nw) - r2[3]) <= angle_tol and abs(ang(u, nu, w, nw) - r2[4]) <= angle_tol:
+                    return True
+    return False
 
 
 def centring_of(symbol):

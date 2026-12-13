@@ -11,11 +11,14 @@ edits — a review made independently of the tool, most of them before the tool 
   PERSISTS   the flag stands on AFTER — the reviewer did not act on it. NOT a false positive by
              itself: most of these reviews predate the rule (IMA numbers, Dx, hkl groups …).
              The per-code PERSISTS samples in the .txt are the worklist to read by hand.
+             A flag is the same flag by its check and the place it anchors on, not by its message
+             (a message quotes the cell, so an edit that leaves the fault rewords it): such a
+             reworded flag PERSISTS, and is counted under CHANGED as well.
   and for a flag that PRINTS a value ("add it (IMA 2019-036)", "should be 'Diffractometer'",
   "enter it (Dx = 3.30)", "add Filter = Beta-Filter, FilterType = Ni"):
   CONFIRMED  the reviewer wrote that value into a cell they changed
   OTHER      the flag went away, but the reviewer wrote something else — a hint to read by hand
-  LEFT       the cell was not changed
+  LEFT       the flag still stands: the cell was not changed, or not to that value
 
 Copies of one document (the same document.xml) are read once; the old two-column template (label and
 value in one cell, which `parse_entry` reads as blank fields) is left out unless --old-template. An
@@ -140,9 +143,31 @@ def _jobs(root, old_template):
     return jobs
 
 
+def still_flagged(before, after):
+    """For each BEFORE flag, what stands on AFTER: 'same' (the very message), 'changed' (the same check
+    still flags the same place, in other words) or None (gone) -> a list in step with `before`.
+    A message quotes the cell it is about (a suggested title, the value as written), so any edit to
+    that cell rewords it: matched on the message alone, a flag the reviewer left standing while
+    touching the cell would read as resolved. What identifies a flag across the two states is its
+    check and the place it anchors on; each AFTER finding answers for one BEFORE flag only, the
+    exact messages first."""
+    rest = list(after); out = [None] * len(before)
+    for i, f in enumerate(before):
+        j = next((j for j, g in enumerate(rest) if g['code'] == f['code'] and g['msg'] == f['msg']), None)
+        if j is not None:
+            out[i] = 'same'; del rest[j]
+    for i, f in enumerate(before):
+        if out[i] is None:
+            j = next((j for j, g in enumerate(rest) if g['sev'] == 'flag' and g['code'] == f['code'] and g.get('anchor') == f.get('anchor')), None)
+            if j is not None:
+                out[i] = 'changed'; del rest[j]
+    return out
+
+
 def score(recs):
-    """Per code: flags on BEFORE, resolved / persists, hinted / confirmed / other / left; and the
-    samples to read (the OTHER cases in full, three PERSISTS per code)."""
+    """Per code: flags on BEFORE, resolved / persists (of which `changed`: the message differs, the
+    flag stands), hinted / confirmed / other / left; and the samples to read (the OTHER cases in
+    full, three PERSISTS per code)."""
     per = collections.defaultdict(collections.Counter)
     other, persist = [], collections.defaultdict(list)
     seen = set()
@@ -150,17 +175,18 @@ def score(recs):
         if r.get('content') in seen:
             continue
         seen.add(r.get('content'))
-        after = {(f['code'], f['msg']) for f in r['after']}
+        flags = [f for f in r['before'] if f['sev'] == 'flag']
+        stands = still_flagged(flags, r['after'])
         chg = [(c['label'], c['before'], c['after']) for c in r['changed'] if c['label'] != 'Accept']
-        for f in r['before']:
-            if f['sev'] != 'flag':
-                continue
+        for f, how in zip(flags, stands):
             c = f['code']
             per[c]['flags'] += 1
-            gone = (c, f['msg']) not in after
+            gone = how is None
             per[c]['resolved' if gone else 'persists'] += 1
+            if how == 'changed':
+                per[c]['changed'] += 1
             if not gone and len(persist[c]) < 3:
-                persist[c].append((r['docx'], f['msg']))
+                persist[c].append((r['docx'], ('(reworded on AFTER) ' if how == 'changed' else '') + f['msg']))
             hv = hints(f['msg'])
             if not hv:
                 continue
@@ -183,12 +209,13 @@ def report(recs, skipped, fails, tag, njobs):
             ', '.join('%s %d' % kv for kv in collections.Counter(skipped).most_common()), len(fails)),
          'BEFORE = the submission (tracked insertions dropped, deletions kept); AFTER = what the reviewer left.',
          'RESOLVED = the flag is gone on AFTER. PERSISTS = not acted on (most reviews predate the rule: a worklist, not a verdict).',
+         'CHANGED = of the PERSISTS, those whose message differs on AFTER: the cell was edited and the same check still flags the same place.',
          'CONFIRMED = the value the flag printed is in a cell the reviewer changed to it; OTHER = the flag went away, the reviewer wrote something else.',
          '',
-         '  %-18s %5s %8s %8s | %6s %9s %5s %5s' % ('code', 'flags', 'resolved', 'persists', 'hinted', 'confirmed', 'other', 'left')]
+         '  %-18s %5s %8s %8s %7s | %6s %9s %5s %5s' % ('code', 'flags', 'resolved', 'persists', 'changed', 'hinted', 'confirmed', 'other', 'left')]
     for c, k in sorted(per.items(), key=lambda kv: -kv[1]['flags']):
-        L.append('  %-18s %5d %7d%% %8d | %6d %9d %5d %5d'
-                 % (c, k['flags'], 100 * k['resolved'] / k['flags'], k['persists'], k['hinted'], k['confirmed'], k['other'], k['left']))
+        L.append('  %-18s %5d %7d%% %8d %7d | %6d %9d %5d %5d'
+                 % (c, k['flags'], 100 * k['resolved'] / k['flags'], k['persists'], k['changed'], k['hinted'], k['confirmed'], k['other'], k['left']))
     L += ['', 'OTHER — the reviewer resolved the flag with another value (read each: is the hint wrong?)']
     for docx, msg, hv, chg in other:
         L += ['', '  %s' % os.path.basename(docx), '    %s' % msg[:220], '    hint: %s' % hv]

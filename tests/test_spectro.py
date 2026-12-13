@@ -331,6 +331,31 @@ class Absent(unittest.TestCase):
         t = 'There are no hydroxyl bands, but stretches of molecular H2O are seen as a broad band at 3310 cm–1. A band at 1640 cm–1, which is not split, is assigned to H2O bending.'
         self.assertEqual(sorted(b.pos for b in S.bands(t)), [1640.0, 3310.0]); self.assertEqual(S.absent_bands(t), [])
 
+    def test_the_negation_governs_the_band(self):
+        # a 'no' of something else in the clause leaves the band standing
+        for t, pos in (('There is no doubt that the band at 1630 cm–1 corresponds to the H–O–H bending vibration of H2O.', [1630.0]),
+                       ('No splitting of the H2O bending band at 1630 cm–1 was observed.', [1630.0]),
+                       ('The structure contains no hydroxyl groups, and the band at 1630 cm–1 is assigned to the H–O–H bending vibration of H2O.', [1630.0]),
+                       ('With no carbonate present, the band at 1635 cm–1 is assigned to the H–O–H bending vibration.', [1635.0]),
+                       ('With no carbonate present the band at 1635 cm–1 is assigned to the H–O–H bending vibration.', [1635.0]),
+                       ('No shift of the band at 1630 cm–1 was observed on heating.', [1630.0]),
+                       ('There is no water in the structure and the band at 1630 cm–1 is assigned to an overtone.', [1630.0]),
+                       ('No other phases were found, and the Raman bands at 985 and 1105 cm–1 belong to SO4.', [985.0, 1105.0])):
+            self.assertEqual(S.absent_bands(t), [], t)
+            self.assertEqual([b.pos for b in S.bands(t)], pos, t)
+        # the band noun within a few adjectives of the negation, the number right after it, or the group whose band it would be
+        for t, lo, hi in (('No band attributable to H2O bending was observed near 1630 cm–1.', 1630, 1630),
+                          ('The spectrum lacks the H2O bending band at 1630 cm–1.', 1630, 1630),
+                          ('The spectrum shows no 1630 cm–1 band.', 1630, 1630),
+                          ('There are no indications of the presence of H2O molecules (bands near 1630 cm–1).', 1630, 1630),
+                          ('No H2O was detected by infrared spectroscopy (1630 cm–1).', 1630, 1630),
+                          ('The lack of any absorption in the region 1500–1700 cm–1 excludes water.', 1500, 1700),
+                          ('The spectrum is devoid of bands in the range 3000–3600 cm–1.', 3000, 3600)):
+            self.assertEqual([(a, b) for a, b, _s in S.absent_bands(t)], [(lo, hi)], t)
+            self.assertEqual(S.bands(t), [], t)
+        said = ' '.join(S.species_lines(HEAD % 'Ca2(UO2)3(SO4)2(OH)6·4H2O' + RAMAN + OHS + 'There is no doubt that the band at 1630 cm–1 corresponds to the H–O–H bending vibration of H2O. ', name='testite'))
+        self.assertNotIn('shows no band', said); self.assertNotIn('no H–O–H bending band', said)
+
     def test_a_region_is_no_band(self):
         for t in ('Bands below 320 cm–1 are assigned to lattice modes.', 'No significant Raman bands were observed above 1700 cm–1.', 'Bands at wavenumbers lower than 500 cm–1 are lattice modes.'):
             self.assertEqual(S.bands(t), [], t)
@@ -464,6 +489,34 @@ class Table(unittest.TestCase):
                                (1150.0, 'CO3', 4, ''), (189.0, 'lattice', 'lattice', '')])     # its own column; the ν Word keeps as a symbol; a ν lost altogether; two things in one row left open
         self.assertEqual(len(S.table_bands(self.path, '')), 14)                                   # no name to choose by: both minerals' columns, never the calculated one
         self.assertEqual(S.table_bands(os.path.join(self.tmp, 'nothing.pdf')), [])
+
+    def test_a_column_headed_by_a_cited_source_is_not_the_paper_s(self):
+        for head in ('IR (Éxample 1999)', 'Éxample (1999)', 'A. Reviewer and B. Reader (2004)', 'Lit.', 'Free ion', 'Published data', 'Previous work', 'Otherite, 2004b'):
+            self.assertTrue(S._other_species_column(head, 'testite'), head)
+        for head in ('Raman (this work)', 'This study', 'Raman (1064 nm)', 'IR 4000–400 cm–1', 'Raman 1800-100', 'Raman shift (cm-1)', 'IR'):
+            self.assertFalse(S._other_species_column(head, 'testite'), head)
+        import docx
+        d = docx.Document()
+        d.add_paragraph('Testite, a new mineral. The ideal formula is Ca2(UO2)3(SO4)2(OH)6·4H2O.')
+        d.add_paragraph('Broad Raman bands at 3250 and 3480 cm–1 are assigned to O–H stretching vibrations.')
+        rows = [('3480', '3555', 'ν O–H stretching'), ('3250', '3410', 'ν O–H stretching'), ('', '1642', 'δ bending'),
+                ('1105', '1140', 'ν3 (SO4)2– antisymmetric stretching'), ('1010', '1001', 'ν1 (SO4)2– symmetric stretching'),
+                ('', '921', 'ν3 (UO2)2+ antisymmetric stretching'), ('832', '846', 'ν1 (UO2)2+ symmetric stretching'),
+                ('620', '615', 'ν4 (SO4)2– bending'), ('455', '460', 'ν2 (SO4)2– bending')]
+        t = d.add_table(rows=1 + len(rows), cols=3)
+        for k, h in enumerate(('Raman (this work)', 'IR (Éxample 1999)', 'Assignment')):
+            t.rows[0].cells[k].text = h
+        for i, r in enumerate(rows):
+            for k, v in enumerate(r):
+                t.rows[i + 1].cells[k].text = v
+        path = os.path.join(self.tmp, 'cited.docx'); d.save(path)
+        tb = S.table_bands(path, 'testite')
+        self.assertEqual(sorted(b.pos for b in tb if b.own), [455.0, 620.0, 832.0, 1010.0, 1105.0, 3250.0, 3480.0])
+        self.assertEqual(sorted(b.pos for b in tb if not b.own), [460.0, 615.0, 846.0, 921.0, 1001.0, 1140.0, 1642.0, 3410.0, 3555.0])
+        from pxrd_review import paper_extract as PE
+        got = S.check_lines(PE.text_of(path), {'name': 'testite'}, path=path)
+        self.assertTrue(any(ln.startswith('water:') and 'no H–O–H bending band' in ln for ln in got), got)   # the cited 1642 is not the paper's bending band
+        self.assertFalse(any('1642' in ln or '921' in ln for ln in got if ln.startswith('expected:')), got)
 
     def test_beside_the_text_and_against_itself(self):
         from pxrd_review import paper_extract as PE
@@ -639,6 +692,15 @@ class Wording(unittest.TestCase):
         flags += [ln for ln in S.assignment_lines([mk(1105.0, 'SO4', 1, 'The band at 1105 cm-1 is the ν1 of SO4.'),
                                                    mk(990.0, 'SO4', 3, 'The band at 990 cm-1 is the ν3 of SO4.')]) if ln.startswith('mode order')]
         infos += S.assignment_lines([mk(1100.0, 'SO4', 1, 'The strong band at 1100 cm-1 is attributable to ν1 symmetric stretching of SO4.')])
+        # the same inversion read from a sentence of two assignments, and a distance paired by count with a band of the sentence before
+        two = 'The ν3 antisymmetric stretching vibration is observed at 915 cm-1 and the ν1 (PO4)3- symmetric stretching vibration at 1004 cm-1.'
+        loose = S.assignment_lines([mk(915.0, 'PO4', 3, two), mk(1004.0, 'PO4', 1, two)])
+        assert len(loose) == 1 and loose[0].startswith('mode order'), loose
+        infos += loose
+        before = [r['line'] for r in S.check_claims('The infrared spectrum shows O–H stretching bands at 3500, 3400 and 3250 cm–1. According to Libowitzky (1999), '
+                                                    'the hydrogen bonds have O···O distances of 2.90, 2.79 and 2.64 Å.') if r['line']]
+        assert len(before) == 1, before
+        infos += before
         infos += S.assignment_lines([mk(435.0, 'AsO4', 4, 'The bands at 449 and 435 cm-1 are related to the ν4 AsO4 vibrations.'),
                                      mk(435.0, 'AsO4', 2, 'Weak bands at 435 cm-1 belong to ν2 bending of arsenate in this mineral.')])
         return flags, infos
@@ -677,6 +739,83 @@ class Assignments(unittest.TestCase):
         self.assertEqual(self._lines('The bands at 1110 and 1080 cm-1 correspond to the antisymmetric stretching of SO4. Two bands (at 1110 and 1080 cm-1) are related to SO4 stretching.'), [])
         # a water molecule's rocking is a libration, not a bend
         self.assertEqual([(b.family, b.mode) for b in S.bands('The band at 852 cm-1 is attributed to water rocking vibrations.')], [('H2O', 'lib')])
+
+
+class OwnWords(unittest.TestCase):
+    """A pairing that rests on position or count, not on the sentence's own words, ends as information at most."""
+    def _b(self, text):
+        return [(b.pos, b.family, b.mode) for b in S.bands(text)]
+
+    def _flags(self, lines):
+        from pxrd_review import proposal as PR
+        return [ln for ln in lines if PR.is_flag(ln)]
+
+    def test_a_mode_in_parentheses_names_the_band_before_it(self):
+        t = 'In the Raman spectrum, the strong band at 833 cm–1 (ν1) and the weak band at 915 cm–1 (ν3) are assigned to the uranyl ion.'
+        self.assertEqual(self._b(t), [(833.0, 'UO2', 1), (915.0, 'UO2', 3)])
+        self.assertEqual(self._b('The very strong band at 1008 cm–1 (ν1) and the weak band at 1135 cm–1 (ν3) are assigned to the SO4 tetrahedra.'), [(1008.0, 'SO4', 1), (1135.0, 'SO4', 3)])
+        self.assertEqual(self._b('The band at 1008 cm–1 (ν1) and bands at 1100 and 1135 cm–1 (ν3) are assigned to (SO4)2–.'), [(1008.0, 'SO4', 1), (1100.0, 'SO4', 3), (1135.0, 'SO4', 3)])
+        self.assertEqual(self._b('The band at 985 cm–1 (ν1 SO4) and the band at 1105 cm–1 (ν3 SO4) are strong.'), [(985.0, 'SO4', 1), (1105.0, 'SO4', 3)])
+        self.assertEqual(self._b('Bands at 833 cm–1 (ν1) and 915 cm–1 (ν3) are assigned to (UO2)2+.'), [(833.0, 'UO2', 1), (915.0, 'UO2', 3)])
+        # a mode in front of its band is still that band's, with or without parentheses around the mode symbol
+        self.assertEqual(self._b('The ν1 band at 833 cm–1 and the ν3 band at 915 cm–1 of the uranyl ion are strong.'), [(833.0, 'UO2', 1), (915.0, 'UO2', 3)])
+        ir = 'Testite, a new mineral. The infrared spectrum shows the ν3 (UO2)2+ band at 905 cm–1. '
+        self.assertEqual(self._flags(S.check_lines(ir + t, {'name': 'testite'})), [])
+        bc = ' Using the relations of Bartlett and Cooney (1989), U–O bond lengths of 1.78 Å (833 cm–1) and 1.79 Å (915 cm–1) were obtained.'
+        got = S.check_lines(ir + t + bc, {'name': 'testite'})
+        self.assertEqual(self._flags(got), [])
+        self.assertTrue(any('1.79 Å stated for the band at 915 cm⁻¹' in ln and '(ν3) gives 1.77 Å' in ln and '(information)' in ln for ln in got), got)
+
+    def test_a_mode_read_from_elsewhere_makes_no_finding_the_other_relation_explains(self):
+        pre = 'The ν1 (UO2)2+ band is at 833 cm–1. A second ν1 (UO2)2+ band is at 915 cm–1. Using the relations of Bartlett and Cooney (1989), U–O bond lengths of 1.78 Å (833 cm–1) and %s Å (915 cm–1) were obtained.'
+        near = S.check_claims(pre % '1.79')[1]                       # 0.016 Å from what the ν3 relation gives: the mode beside 915 is not the sentence's own
+        self.assertEqual((near['status'], near['grade']), ('off', 'info')); self.assertIn('(information)', near['line'])
+        far = S.check_claims(pre % '1.74')[1]                        # neither relation gives it
+        self.assertEqual((far['status'], far['grade']), ('off', 'flag')); self.assertIn(' vs ', far['line'])
+
+    def test_bands_of_the_sentence_before_are_never_an_outlier_finding(self):
+        t = ('The infrared spectrum shows sharp O–H stretching bands at 3500 and 3400 cm–1 and a C–H band of the embedding resin at 2930 cm–1. '
+             'According to Libowitzky (1999), the hydrogen bonds have O···O distances of 2.90, 2.79 and 2.72 Å.')
+        r = S.check_claims(t)
+        self.assertEqual([(x['claim'].paired, x['status'], x['grade']) for x in r], [('ctx', 'reproduced', None), ('ctx', 'reproduced', None), ('ctx', 'off', 'info')])
+        self.assertIn('(information)', r[2]['line']); self.assertNotIn(' vs ', r[2]['line'])
+        self.assertEqual(self._flags(S.check_lines('Testite, a new mineral. ' + t, {'name': 'testite'})), [])
+
+    def test_a_later_distance_with_its_own_band_is_no_list(self):
+        t = ('According to Libowitzky (1999), the bands at 3500 and 3400 cm–1, with a shoulder at 3250 cm–1, correspond to O···O distances of 2.90 and 2.79 Å, '
+             'whereas the broad band at 2950 cm–1 gives 2.64 Å.')
+        self.assertEqual([k[1:] for k in _kinds(t)], [('', 'reproduced', None)] * 3)
+        self.assertEqual(self._flags(S.check_lines('Testite, a new mineral. ' + t, {'name': 'testite'})), [])
+        plain = 'According to Libowitzky (1999), the bands at 3500, 3400 and 3250 cm–1 correspond to O···O distances of 2.90, 2.79 and 2.64 Å.'
+        self.assertEqual([k[1:] for k in _kinds(plain)], [('list', 'reproduced', None), ('list', 'reproduced', None), ('list', 'outlier', 'flag')])   # the sentence's own list still is one
+
+    def test_a_band_beside_a_distance_that_is_not_read(self):
+        # the band in parentheses belongs to a distance outside the relation's range or of its other form: no pairing, no error
+        for t in ('Using the correlation of Libowitzky (1999), the H···O distance is 1.85 Å and the O···O distance 2.80 Å (3400 cm–1).',
+                  'According to Libowitzky (1999), the weak band corresponds to an O···O distance >3.0 Å (3550 cm–1), whereas the strong hydrogen bond has an O···O distance of 2.65 Å.',
+                  'According to Libowitzky (1999), O···O distances of 3.50 Å (3590 cm–1) are free hydroxyls, and the hydrogen bond of 2.75 Å is of medium strength.'):
+            r = S.check_claims(t)
+            self.assertEqual([(x['claim'].paired, x['claim'].band, x['status'], x['line']) for x in r], [('', None, 'unpaired', None)], t)
+            got = S.check_lines('Testite, a new mineral. ' + t, {'name': 'testite'})
+            self.assertTrue(got and got[0].startswith('spectroscopy: 1 distance credited to Libowitzky (1999)'), got)
+
+    def test_mode_order_from_a_group_taken_across_a_band_is_information(self):
+        t = ('Testite, a new mineral. The Raman spectrum is dominated by the uranyl ν1 band at 833 cm–1. The ν3 antisymmetric stretching vibration is observed at 915 cm–1 '
+             'and the ν1 (PO4)3– symmetric stretching vibration at 1004 cm–1.')
+        got = [ln for ln in S.check_lines(t, {'name': 'testite'}) if ln.startswith('mode order')]
+        self.assertEqual(len(got), 1, got); self.assertIn('(information)', got[0]); self.assertEqual(self._flags(got), [])
+        # each mode named with its group in a sentence of its own: the finding, quoting the sentence as the paper prints it
+        own = [ln for ln in S.check_lines('Testite, a new mineral. The band at 1105 cm–1 is assigned to the ν1 symmetric stretching of SO4. The band at 995 cm–1 is assigned to the ν3 of SO4.',
+                                          {'name': 'testite'}) if ln.startswith('mode order')]
+        self.assertEqual(len(own), 1, own); self.assertEqual(self._flags(own), own); self.assertIn('1105 cm–1', own[0])
+        # … or listed in order for one group: the paper's own pairing as well
+        both = [ln for ln in S.check_lines('Testite, a new mineral. Bands at 1105 and 1010 cm–1 are assigned to ν1 and ν3 of (SO4)2–, respectively.', {'name': 'testite'})
+                if ln.startswith('mode order')]
+        self.assertEqual(len(both), 1, both); self.assertEqual(self._flags(both), both)
+        # a mode with a comma for its parentheses is paired by the reader: whatever it reads, no finding
+        loose = S.check_lines('Testite, a new mineral. The infrared spectrum shows the ν3 (UO2)2+ band at 905 cm–1. In the Raman spectrum the band at 833 cm–1, ν1, '
+                              'and the band at 915 cm–1, ν3, are assigned to the uranyl ion.', {'name': 'testite'})
+        self.assertEqual(self._flags(loose), [])
 
 
 class Windows(unittest.TestCase):

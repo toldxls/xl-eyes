@@ -304,12 +304,14 @@ class SecondAudit(unittest.TestCase):
         m = msgs(X.check24_optical_2v(e))
         self.assertEqual(len(m), 1, m)
         self.assertIn('optically positive', m[0])
-        # 2Vz= and '2V(calc) 100°' (no '=') read for the gross-gap rule
-        for od in ('A=1.500(2), B=1.510(2), Q=1.540(2), Sign=+, 2Vz=100',
-                   'A=1.500(2), B=1.510(2), Q=1.540(2), Sign=+, 2V(calc) 100°'):
+        # 2Vz= and '2V(calc) 25°' (no '=') read for the gross-gap rule
+        for od, want in (('A=1.500(2), B=1.510(2), Q=1.540(2), Sign=+, 2Vz=100', '2V=100°'),
+                         ('A=1.500(2), B=1.510(2), Q=1.540(2), Sign=+, 2V(calc) 25°', '2V=25°')):
             m = msgs(X.check24_optical_2v(entry(optical=od)))
             self.assertEqual(len(m), 1, (od, m))
-            self.assertIn('2V=100°', m[0])
+            self.assertIn(want, m[0])
+        # a bare obtuse 2V is the angle about the other bisectrix (2Vx=100 is 2Vz=80): within the variance of 61°
+        self.assertEqual(msgs(X.check24_optical_2v(entry(optical='A=1.500(2), B=1.510(2), Q=1.540(2), Sign=+, 2V(calc) 100°'))), [])
 
     def test_a_plus_minus_esd_has_not_collapsed(self):
         e = entry(optical='A=1.695(1), B=1.7012±0.0005, Q=1.712(2), Sign=+, 2V=60')

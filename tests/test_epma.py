@@ -703,5 +703,142 @@ class WorkedUpSheets(unittest.TestCase):
         self.assertAlmostEqual(E.prepare(ds, basis='O=8')[1].rows['CaO'].apfu, 1.0, places=2)
 
 
+def _ds(wt):
+    return E.Dataset([E.parse_constituent(k) for k in wt], [list(wt.values())], ['m'], {}, 'p', None)
+
+
+class HydrateCounts(unittest.TestCase):
+    def test_the_count_before_a_hydrate_multiplies_its_unit_however_it_is_written(self):
+        want = {'Ca': 1.0, 'U': 1.0, 'C': 2.0, 'O': 13.0, 'H': 10.0}
+        for f in ('Ca(UO2)(CO3)2·5H2O', 'Ca(UO2)(CO3)2·5(H2O)', 'Ca(UO2)(CO3)2(H2O)5', 'Ca(UO2)(CO3)2· 5H2O', 'Ca(UO2)(CO3)2 · 5 (H2O)',
+                  'Ca(UO2)(CO3)2•5(H2O)', 'Ca(UO2)(CO3)2·(H2O)5', 'Ca(UO2)(CO3)2 !5 ( H2 O )', 'Ca[(UO2)(CO3)2·5(H2O)]'):
+            counts, _ox, issues = E.parse_icdd_formula(f)
+            self.assertEqual({k: round(v, 6) for k, v in counts.items()}, want, f); self.assertEqual(issues, [], f)
+        half = E.parse_icdd_formula('CaSO4·0.5(H2O)')[0]
+        self.assertEqual((half['H'], half['O']), (1.0, 4.5))
+        # any unit, not only water — up to the next dot
+        self.assertEqual(E.parse_icdd_formula('Na2Ca(CO3)2·2CaCO3')[0], {'Na': 2.0, 'Ca': 3.0, 'C': 4.0, 'O': 12.0})
+        self.assertEqual(E.parse_icdd_formula('Na2SO4·2CaSO4·3(H2O)')[0], {'Na': 2.0, 'S': 3.0, 'O': 15.0, 'Ca': 2.0, 'H': 6.0})
+        # inside a Σ group the bracketed water is one item ×n, as the bare one is: the sum still closes
+        for f in ('[(OH)1.25F0.06·0.69(H2O)]Σ2.00', '[(OH)1.25F0.06·0.69H2O]Σ2.00'):
+            counts, _ox, issues = E.parse_icdd_formula(f)
+            self.assertAlmostEqual(counts['H'], 1.25 + 2 * 0.69); self.assertEqual(issues, [], f)
+
+    def test_a_decimal_hydrate_count_in_the_ideal_formula(self):
+        for f, n in (('CaSO4·0.5H2O', 0.5), ('CaSO4.0.5H2O', 0.5), ('CaSO4·1.5H2O', 1.5), ('CaSO4*2.5(H2O)', 2.5), ('CaSO4·2H2O', 2.0), ('Ca3(PO4)2.10H2O', 10.0)):
+            c = E.template_counts(E.parse_template(f))
+            self.assertAlmostEqual(c['H'], 2 * n, msg=f); self.assertAlmostEqual(c['Ca'], 3.0 if 'PO4' in f else 1.0, msg=f)
+        ds, red, table, text = E.prepare(_ds({'CaO': 38.6, 'SO3': 55.2, 'H2O': 6.2}), basis='O=4.5', ideal='CaSO4·0.5H2O')
+        self.assertIn('Ca1.00S1.00O4·0.50H2O', text)
+        ideal = {r[0]: float(r[-1]) for r in table['rows'] if r[0] in ('CaO', 'SO3', 'H2O')}
+        self.assertAlmostEqual(ideal['H2O'], 6.21, places=2); self.assertAlmostEqual(ideal['CaO'], 38.63, delta=0.02)
+
+
+class StructureAdditions(unittest.TestCase):
+    setUp, tearDown, _sheet_matches = Reduction.setUp, Reduction.tearDown, Reduction._sheet_matches
+
+    def test_the_apfu_asked_for_is_the_apfu_given(self):
+        # MgSO4·7H2O with the water by structure: 7 of the 11 O are added, and the factor still has to close
+        ds = _ds({'MgO': 16.35, 'SO3': 32.48})
+        r = E.reduce(ds, ('O', 11), adds=[('H2O', 'structure', 14.0)])
+        self.assertAlmostEqual(r.rows['H2O'].apfu, 14.0, places=8)
+        self.assertAlmostEqual(sum(x.o_apfu for x in r.rows.values()), 11.0, places=8)
+        self.assertAlmostEqual(r.rows['MgO'].apfu, 4.0 * (16.35 / 40.304) / (16.35 / 40.304 + 3 * 32.48 / 80.06), delta=2e-4)   # Mg + 3 S = 4 O
+        # most of the basis by structure, two constituents at once
+        r = E.reduce(_ds({'UO3': 70.0, 'CaO': 3.0}), ('O', 292), adds=[('CO2', 'structure', 30.0), ('H2O', 'structure', 288.0)])
+        self.assertAlmostEqual(r.rows['H2O'].apfu, 288.0, places=6); self.assertAlmostEqual(r.rows['CO2'].apfu, 30.0, places=6)
+        self.assertAlmostEqual(sum(x.o_apfu for x in r.rows.values()), 292.0, places=6)
+        # with another constituent by difference, on a cation basis, and in the sheet (the wt% it holds is the converged one)
+        r = E.reduce(ds, ('O', 11), adds=[('CO2', 'difference', None), ('H2O', 'structure', 10.0)])
+        self.assertAlmostEqual(r.rows['H2O'].apfu, 10.0, places=8); self.assertAlmostEqual(r.total, 100.0, places=6)
+        self.assertAlmostEqual(E.reduce(ds, ('cations', 2), adds=[('H2O', 'structure', 14.0)]).rows['H2O'].apfu, 14.0, places=8)
+        self._sheet_matches(E.reduce(ds, ('O', 11), adds=[('H2O', 'structure', 14.0)]), ds, 'st.xlsx')
+        # more O by structure than the basis holds: no wt% gives it — said, not a number
+        for n in (22.0, 24.0, 2e7):
+            with self.assertRaises(ValueError):
+                E.reduce(ds, ('O', 11), adds=[('H2O', 'structure', n)])
+
+    def test_a_conversion_onto_a_row_of_the_table_adds_to_it(self):
+        p = _csv(self.tmp, 'fe.csv', ['FeO', 'Fe2O3', 'SiO2'], [[10.0, 20.0, 60.0], [12.0, 19.0, 59.0]])
+        ds = E.load_probe(p)
+        r = E.reduce(ds, ('O', 8), converts=[('FeO', 'Fe2O3')])
+        k = 159.687 / (2 * 71.844)
+        self.assertEqual(list(r.rows), ['Fe2O3', 'SiO2'])
+        self.assertAlmostEqual(r.rows['Fe2O3'].wt, 19.5 + 11.0 * k, places=2)          # the ferrous iron is still in the analysis
+        self.assertAlmostEqual(r.rows['Fe2O3'].lo, 20.0 + 10.0 * k, places=2); self.assertAlmostEqual(r.rows['Fe2O3'].hi, 19.0 + 12.0 * k, places=2)   # of the points' own sums
+        self.assertEqual(r.rows['Fe2O3'].source, 'measured + converted from FeO')
+        b, ws, label = self._sheet_matches(r, ds, 'conv.xlsx')
+        self.assertTrue(str(ws['B2'].value).startswith('=raw!C5+raw!B5*'), ws['B2'].value)   # live: the two raw means
+        # a target that is not in the table: renamed, as before
+        self.assertEqual(list(E.reduce(ds, ('O', 8), converts=[('FeO', 'FeO')]).rows), ['FeO', 'Fe2O3', 'SiO2'])
+
+    def test_an_element_on_one_side_only_is_a_note_on_the_check_sheet(self):
+        from tests.xl_eval import Book
+        red = E.reduce(_ds({'CaO': 54.6, 'P2O5': 41.9, 'SiO2': 0.7}), ('O', 12.5))
+        pub = {'Ca': round(red.rows['CaO'].apfu, 2), 'P': round(red.rows['P2O5'].apfu, 2), 'Sr': 0.02, 'O': 12.5}
+        for hold in (None, 'every coefficient is within the check’s tolerance (0.03 apfu or 5 %)'):
+            out = os.path.join(self.tmp, 'one_side.xlsx')
+            E.write_xlsx(red, None, out, published=pub, single=True, hold=hold)
+            wc = Book(out).wb['check']
+            lines = {str(c.value): c.fill.start_color.rgb for c in wc['A'] if isinstance(c.value, str) and ('not in the formula read' in c.value or 'not in the table read' in c.value)}
+            self.assertEqual(len(lines), 2, lines)
+            for text, fill in lines.items():
+                self.assertTrue(text.startswith('note — '), text); self.assertTrue(fill.endswith('FFEB9C'), fill)   # amber, never red
+            self.assertTrue(any(': Si —' in t for t in lines) and any(': Sr —' in t for t in lines), lines)
+            self.assertFalse(any(str(c.value).startswith('PROBLEM') for c in wc['A']), [c.value for c in wc['A']])
+
+
+class RowsUnderThePoints(unittest.TestCase):
+    PTS = [[45.1, 30.2, 20.3], [45.5, 30.0, 20.1], [44.9, 30.4, 20.5]]
+    HEAD = ['Point', 'SiO2', 'CaO', 'MgO', 'Total']
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='epma_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _read(self, name, rows):
+        import openpyxl
+        wb = openpyxl.Workbook(); ws = wb.active
+        for r in rows:
+            ws.append(r)
+        p = os.path.join(self.tmp, name); wb.save(p)
+        bl = E.probe_blocks(p); b = bl[E.default_block(bl)]
+        return b, {h: sum(pt[i] for pt in b['points']) / len(b['points']) for i, h in enumerate(b['heads'])}
+
+    def test_the_formula_worked_out_under_the_points_is_not_an_analysis(self):
+        P = [['pt%d' % (i + 1)] + p + [sum(p)] for i, p in enumerate(self.PTS)]
+        apfu = ['apfu (O = 6)', 1.99, 1.43, 1.34, 4.76]
+        for name, rows in (('a.xlsx', [self.HEAD] + P + [['Average', 45.17, 30.2, 20.3, 95.67], [], apfu, ['Mol. prop.', 0.752, 0.539, 0.504, None]]),
+                           ('b.xlsx', [self.HEAD] + P + [apfu]),
+                           ('c.xlsx', [self.HEAD] + P + [[], ['Cations per 6 O'], ['pt1', 1.99, 1.43, 1.34, 4.76], ['pt2', 1.98, 1.44, 1.33, 4.75], ['pt3', 1.97, 1.45, 1.35, 4.77]])):
+            b, mean = self._read(name, rows)
+            self.assertEqual(b['labels'], ['pt1', 'pt2', 'pt3'], name); self.assertAlmostEqual(mean['SiO2'], 45.1667, places=3, msg=name)
+        # a point whose name only begins like one of those words is a point
+        b, mean = self._read('d.xlsx', [self.HEAD] + P + [['molybdenite-rim 4', 45.3, 30.1, 20.2, 95.6], ['cation-rich zone', 45.0, 30.3, 20.4, 95.7]])
+        self.assertEqual(len(b['points']), 5)
+
+    def test_statistics_labelled_right_of_the_block(self):
+        rows = [['SiO2', 'CaO', 'MgO', 'Total', 'Comment']] + [p + [sum(p), 'pt%d' % (i + 1)] for i, p in enumerate(self.PTS)] + \
+               [[45.17, 30.2, 20.3, 95.67, 'Average'], [0.31, 0.2, 0.2, 0.1, 'Std Dev'], [44.9, 30.0, 20.1, 95.0, 'Minimum'], [45.5, 30.4, 20.5, 96.4, 'Maximum']]
+        b, mean = self._read('e.xlsx', rows)
+        self.assertEqual(len(b['points']), 3); self.assertAlmostEqual(mean['SiO2'], 45.1667, places=3)
+        # a comment on a real point that only mentions a statistic is still a point
+        rows = [['SiO2', 'CaO', 'MgO', 'Total', 'Comment']] + [p + [sum(p), 'average of 3 spots, grain %d' % (i + 1)] for i, p in enumerate(self.PTS)]
+        self.assertEqual(len(self._read('f.xlsx', rows)[0]['points']), 3)
+
+    def test_a_point_number_column_headed_by_a_symbol(self):
+        for head in ('Pt', 'In'):
+            b, mean = self._read('g.xlsx', [[head, 'SiO2', 'CaO', 'MgO', 'Total']] + [[i + 1] + p + [sum(p)] for i, p in enumerate(self.PTS)])
+            self.assertEqual(b['heads'], ['SiO2', 'CaO', 'MgO'], head); self.assertEqual(b['labels'], ['1', '2', '3'], head)
+            self.assertAlmostEqual(mean['SiO2'], 45.1667, places=3)
+        # platinum measured: its wt% carry decimals, or do not count upward — the column stays
+        b, mean = self._read('h.xlsx', [['Pt', 'Fe', 'S', 'Total']] + [[56.2, 12.1, 30.9, 99.2], [57.0, 11.8, 30.6, 99.4], [58.1, 11.5, 30.2, 99.8]])
+        self.assertEqual(b['heads'], ['Pt', 'Fe', 'S'])
+        b, mean = self._read('i.xlsx', [['Pt', 'SiO2', 'CaO', 'MgO']] + [[2, 45.1, 30.2, 20.3], [2, 45.5, 30.0, 20.1], [1, 44.9, 30.4, 20.5]])
+        self.assertEqual(b['heads'], ['Pt', 'SiO2', 'CaO', 'MgO'])
+
+
 if __name__ == '__main__':
     unittest.main()

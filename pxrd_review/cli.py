@@ -213,9 +213,11 @@ def _has_entry_docx(folder):
     # instead, without a word. The tool's own output folders do not count.
     # One level down the file must be NAMED as an entry ('I003448(…).docx'): any 'I*.docx' there
     # ('ICDD commitment statement.docx' in a Desktop subfolder) made the Desktop an entries folder.
+    # the folder's own name is escaped: 'Part 2 [reviewed]' is a path, not a character class — unescaped it matched
+    # nothing, and the command typed inside that batch went on to the remembered folder
     for depth in ('', '*'):
         for pat in ('I*.docx', 'O*.docx'):
-            for p in glob.glob(os.path.join(folder, depth, pat)):
+            for p in glob.glob(os.path.join(glob.escape(folder), depth, pat)):
                 if depth and not _ENTRY_FILE.match(os.path.basename(p)):
                     continue
                 parts = os.path.relpath(p, folder).lower().split(os.sep)[:-1]

@@ -25,6 +25,13 @@ class HasEntryDocx(unittest.TestCase):
         self.assertFalse(cli._has_entry_docx(self._tree('review_out/I003448(Testite).docx',
                                                         'review_out_ours/I003448(Testite)_edited.docx')))
 
+    def test_a_folder_named_with_brackets_is_a_folder(self):
+        # '[reviewed]' in the path is part of its name, not a character class of the search
+        root = self._tree('Part 2 [reviewed]/I003448(Testite).docx', 'Part [3]/sub/O12345(Testite).docx', 'Part [4]/notes/Outline.docx')
+        self.assertTrue(cli._has_entry_docx(os.path.join(root, 'Part 2 [reviewed]')))
+        self.assertTrue(cli._has_entry_docx(os.path.join(root, 'Part [3]')))
+        self.assertFalse(cli._has_entry_docx(os.path.join(root, 'Part [4]')))
+
 
 class FolderMemory(unittest.TestCase):
     """What the launcher remembers, and what `pxrd gui` does with nothing to open."""
@@ -46,6 +53,17 @@ class FolderMemory(unittest.TestCase):
         d = cli._load()
         self.assertEqual({k for k in d if k.startswith('sub')}, {'sub%d' % k for k in range(8)})
         self.assertFalse([f for f in os.listdir(self.t.name) if f.endswith('.tmp')])
+
+    def test_a_command_typed_in_a_bracketed_batch_runs_there(self):
+        other = os.path.join(self.t.name, 'Part 1'); os.makedirs(other)
+        open(os.path.join(other, 'I000001(Otherite).docx'), 'w').close()
+        cli._save('review', other)
+        here = os.path.join(self.t.name, 'Part 2 [reviewed]'); os.makedirs(here)
+        open(os.path.join(here, 'I003448(Testite).docx'), 'w').close()
+        cwd = os.getcwd(); self.addCleanup(os.chdir, cwd)
+        os.chdir(here)
+        folder, rest = cli._resolve_folder('review', [])
+        self.assertEqual(os.path.realpath(folder), os.path.realpath(here))
 
     def test_a_home_folder_or_a_drive_is_never_remembered(self):
         self.assertTrue(cli.is_broad_path(os.path.expanduser('~')))

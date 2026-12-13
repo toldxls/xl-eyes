@@ -197,6 +197,33 @@ class Trace(unittest.TestCase):
         self.assertGreater(r['filled'], 50)                                 # where the curve is hidden in the axis line it is at zero, not missing
         self.assertGreater(len(r['x']), 0.97 * (box[2] - box[0])); self.assertLess(max(offsets(r)[1:]), 1.5)
 
+    def test_axes_drawn_as_one_path_are_not_the_curve(self):
+        # two axes as one open L, three sides of a frame, the axes and their ticks in one path: strokes along the axes
+        # only, spanning every column of the frame — with no click to say which, the curve is still the curve
+        X = lambda v: X0 + (v - LO) / (HI - LO) * (X1 - X0); Y = lambda u: Y1 - u / 1.15 * (Y1 - Y0)
+        for axes in ('L', 'U', 'ticks'):
+            for colour in ((0, 0, 0), (0, 0, 0.8)):
+                p = os.path.join(self.tmp, 'axes.pdf')
+                doc = fitz.open(); page = doc.new_page(width=595, height=842)
+                sh = page.new_shape()
+                if axes == 'ticks':
+                    sh.draw_line((X0, Y0), (X0, Y1)); sh.draw_line((X0, Y1), (X1, Y1))
+                    for v in range(200, 1300, 200):
+                        sh.draw_line((X(v), Y1), (X(v), Y1 + 4))
+                else:
+                    sh.draw_polyline([(X0, Y0), (X0, Y1), (X1, Y1)] + ([(X1, Y0)] if axes == 'U' else []))
+                sh.finish(color=(0, 0, 0), width=0.8, closePath=False); sh.commit()
+                sh = page.new_shape(); sh.draw_polyline([(X(LO + k * (HI - LO) / 900.0), Y(spec(LO + k * (HI - LO) / 900.0))) for k in range(901)])
+                sh.finish(color=colour, width=0.9, closePath=False); sh.commit()
+                for v in range(200, 1300, 200):
+                    page.insert_text((X(v) - 8, Y1 + 15), str(v), fontsize=8)
+                doc.save(p); doc.close()
+                fig = FT.figure(p, 0); box = FT.frames(fig)[0]; z = fig.w / 595.0
+                r = FT.digitize(fig, box, X(200) * z, 200, X(1200) * z, 1200)
+                self.assertEqual(r['how'], 'vector', (axes, colour)); self.assertGreater(r['coverage'], 0.98)
+                self.assertLess(max(r['y']), 0.95, (axes, colour))             # the curve's own top, not the frame's corner
+                self.assertLess(max(offsets(r)), 2.0, (axes, colour))
+
     def test_the_picture_s_own_border_is_no_plot(self):
         img, _X = self._image(150, second=False)
         import fitz as _f

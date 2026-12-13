@@ -84,7 +84,7 @@ class UploadRoute(unittest.TestCase):
         G.get_analysis = lambda key: {'findings': []}      # truthy: an analysed entry
         G._entry_rows_orig = G._entry_rows
         G._entry_rows = lambda d: [('f:int', 'intensity_type', 'the powder pattern intensities were visually estimated'),
-                                   ('cell', 'CELL', 'value match')]
+                                   ('cell', 'CELL', 'match')]      # the cell row carries the status word, as _entry_rows gives it
         G._save_triage = lambda: None
 
     def tearDown(self):
@@ -144,3 +144,132 @@ class UploadRoute(unittest.TestCase):
                        content_type='multipart/form-data')
         self.assertEqual(r.status_code, 400)
         self.assertIn('not a triage report', r.get_json()['error'])
+
+
+class WhatWasJudged(unittest.TestCase):
+    """A CELL / RADIATION / per-parameter verdict lands only on a row that still says what was judged."""
+
+    def test_a_cell_verdict_needs_the_same_status(self):
+        label = 'CELL: value match to a reported cell — 3/3 axes, direct, Σ|Δ|=0.0000 Å\n↳ matches the p'
+        self.assertEqual(G._match_report_label(label, [('cell', 'CELL', 'match')]), 'cell')
+        self.assertIsNone(G._match_report_label(label, [('cell', 'CELL', 'investigate')]))
+        label = 'CELL: no exact cell match — closest off by Σ|Δ|=0.0560 Å over 3 axes — INVESTIGATE'
+        self.assertEqual(G._match_report_label(label, [('cell', 'CELL', 'investigate')]), 'cell')
+        self.assertIsNone(G._match_report_label(label, [('cell', 'CELL', 'nocell')]))
+        self.assertEqual(G._match_report_label('CELL: no .pdf paired — the cell cannot be validated', [('cell', 'CELL', 'nopdf')]), 'cell')
+
+    def test_a_radiation_verdict_needs_the_same_kind_and_anode(self):
+        verify = 'RADIATION: anode MoKa appears in .pdf but no clear powder-context radiation found'
+        flag = [('lam', 'RADIATION', 'docx anode MoKa but .pdf POWDER radiation is CuKα')]
+        self.assertIsNone(G._match_report_label(verify, flag))                        # a soft 'verify' is not the anode mismatch
+        self.assertEqual(G._match_report_label('RADIATION: docx anode MoKa but the .pdf collected the powder pattern with CuKα', flag), 'lam')   # reworded
+        self.assertIsNone(G._match_report_label('RADIATION: docx anode FeKa but .pdf POWDER radiation is CuKα (λ docx=1.9373 pdf=1.5418)', flag))  # another anode
+
+    def test_a_parameter_verdict_needs_the_same_kind_of_issue(self):
+        rows = [('param:a', 'CELL a', 'precision: docx 3 dp  vs  pdf 4 dp')]
+        self.assertEqual(G._match_report_label('CELL a: precision: docx 3 dp  vs  pdf 4 dp', rows), 'param:a')
+        self.assertEqual(G._match_report_label('CELL a: precision: docx 2 dp  vs  pdf 4 dp', rows), 'param:a')
+        self.assertIsNone(G._match_report_label('CELL a: esd: docx (5)  vs  pdf (3)', rows))
+        self.assertIsNone(G._match_report_label('CELL b: precision: docx 3 dp  vs  pdf 4 dp', rows))
+
+
+class Merge(unittest.TestCase):
+    """import_triage_text over one stubbed entry: which finding each report line reaches, and what a re-import leaves."""
+    KEY = 'I012345(Testite)'
+    M1 = 'Intensity Type is Peak but the paper describes an area detector'
+    M2 = 'the strongest line d = 4.144 is not in the paper powder table'
+    HEAD = 'PXRD review — triage report\n' + '=' * 78 + '\n\nTESTITE   (I012345)   [REVIEWED]\n' + '-' * 78 + '\n'
+
+    def setUp(self):
+        self.saved = {k: G.STATE.get(k) for k in ('docx', 'order', 'triage', 'out_dir', 'folder')}
+        self.patched = (G.C.entry_id, G.get_analysis, G._save_triage, G._entry_rows)
+        G.STATE.update(docx={self.KEY: '/nowhere/%s.docx' % self.KEY}, order=[self.KEY], triage={})
+        G.C.entry_id = lambda p: 'I012345'
+        G.get_analysis = lambda key, **k: {'name': 'Testite', 'eid': 'I012345', 'findings': []}
+        G._save_triage = lambda: None
+        self.rows([('cell', 'CELL', 'match'), ('f:int', 'intensity_type', self.M1), ('f:refl', 'refl_missing', self.M2)])
+
+    def rows(self, rows):
+        G._entry_rows = lambda d: rows
+
+    def tearDown(self):
+        G.C.entry_id, G.get_analysis, G._save_triage, G._entry_rows = self.patched
+        G.STATE.update(self.saved)
+
+    def findings(self):
+        return G.STATE['triage'][self.KEY]['findings']
+
+    def test_a_note_without_a_verdict_stays_with_its_own_finding(self):
+        import shutil, tempfile
+        tmp = tempfile.mkdtemp(prefix='triage_rt_')
+        try:
+            G.STATE.update(folder=tmp, out_dir=tmp)
+            G.STATE['triage'] = {self.KEY: {'findings': {
+                'f:int': {'verdict': 'confirm', 'label': 'intensity_type: ' + self.M1[:80], 'note': 'agreed, change to Integrated'},
+                'f:refl': {'verdict': None, 'label': 'refl_missing: ' + self.M2[:80], 'note': 'the line is in Table 2'}}}}
+            with open(G._export_report(), encoding='utf-8') as fh:           # the report the tool itself writes for these two
+                text = fh.read()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertIn('  [?           ] refl_missing: ', text)
+        b = G._parse_triage_report(text)[0]
+        self.assertEqual([(v['verdict'], v['note']) for v in b['verdicts']], [('CONFIRMED', 'agreed, change to Integrated'), ('?', 'the line is in Table 2')])
+        G.STATE['triage'] = {}
+        G.import_triage_text(text, 'triage_report.txt')
+        f = self.findings()
+        self.assertEqual((f['f:int']['verdict'], f['f:int']['note']), ('confirm', 'agreed, change to Integrated'))
+        self.assertEqual((f['f:refl'].get('verdict'), f['f:refl']['note']), (None, 'the line is in Table 2'))
+
+    def test_a_note_on_a_finding_no_longer_raised_is_kept_on_the_entry(self):
+        self.rows([('cell', 'CELL', 'match'), ('f:int', 'intensity_type', self.M1)])
+        text = self.HEAD + '  [CONFIRMED   ] intensity_type: %s\n       note: agreed\n  [?           ] refl_missing: %s\n       note: the line is in Table 2\n' % (self.M1[:80], self.M2[:80])
+        s = G.import_triage_text(text, 'r.txt')
+        self.assertEqual(self.findings()['f:int']['note'], 'agreed')
+        self.assertEqual(s['kept_as_note'], 1)
+        self.assertIn('the line is in Table 2', G.STATE['triage'][self.KEY]['note'])
+
+    def test_a_reimport_leaves_a_decision_made_since_alone(self):
+        text = self.HEAD + '  [CONFIRMED   ] refl_missing: %s\n       note: MR- agreed\n' % self.M2[:80]
+        G.import_triage_text(text, 'icdd_report.txt')
+        self.assertEqual(self.findings()['f:refl']['verdict'], 'confirm')
+        s = G.import_triage_text(text, 'icdd_report.txt')                    # untouched in between: replaced by itself
+        self.assertEqual((s['matched'], s['kept_local']), (1, 0))
+        rec = self.findings()['f:refl']                                      # the page changes the record in place: the tag stays on it
+        rec['verdict'] = 'dismiss'; rec['note'] = 'the line is there'
+        s = G.import_triage_text(text, 'icdd_report.txt')
+        self.assertEqual((s['matched'], s['kept_local']), (0, 1))
+        rec = self.findings()['f:refl']
+        self.assertEqual((rec['verdict'], rec['note']), ('dismiss', 'the line is there'))
+        self.assertNotIn('imported', rec)                                    # it is the local reviewer's record now
+        rec['verdict'] = None                                                # … and a verdict cleared by hand is not set again either
+        rec['imported'] = 'icdd_report.txt'; rec['imported_as'] = ['confirm', 'MR- agreed']
+        G.import_triage_text(text, 'icdd_report.txt')
+        self.assertIsNone(self.findings()['f:refl']['verdict'])
+
+    def test_the_line_that_names_the_finding_takes_it_whatever_the_order(self):
+        self.rows([('cell', 'CELL', 'match'), ('f:refl', 'refl_missing', self.M2)])
+        text = self.HEAD + ('  [dismissed   ] refl_missing: weak line d = 1.502 (I = 2) is not in the paper powder table\n'
+                            '  [CONFIRMED   ] refl_missing: %s\n' % self.M2[:80])
+        s = G.import_triage_text(text, 'r.txt')
+        self.assertEqual(self.findings()['f:refl']['verdict'], 'confirm')
+        self.assertEqual((s['matched'], s['kept_as_note'], s['kept_local']), (1, 1, 0))
+        self.assertIn('[dismissed] refl_missing: weak line d = 1.502', G.STATE['triage'][self.KEY]['note'])
+
+    def test_two_lines_of_a_code_and_one_finding_that_neither_names_is_nobodys(self):
+        self.rows([('cell', 'CELL', 'match'), ('f:refl', 'refl_missing', self.M2)])
+        text = self.HEAD + ('  [dismissed   ] refl_missing: weak line d = 1.502 (I = 2) is not in the paper powder table\n'
+                            '  [CONFIRMED   ] refl_missing: weak line d = 1.321 (I = 1) is not in the paper powder table\n')
+        s = G.import_triage_text(text, 'r.txt')
+        self.assertEqual(self.findings(), {})
+        self.assertEqual(s['kept_as_note'], 2)
+        text = self.HEAD + '  [dismissed   ] refl_missing: the strongest line, reworded\n'       # one line, one finding: the reworded message still lands
+        G.import_triage_text(text, 'r2.txt')
+        self.assertEqual(self.findings()['f:refl']['verdict'], 'dismiss')
+
+    def test_a_dismissed_match_does_not_silence_an_investigate(self):
+        self.rows([('cell', 'CELL', 'investigate'), ('lam', 'RADIATION', 'docx anode CuKa but .pdf POWDER radiation is MoKα')])
+        text = self.HEAD + ('  [dismissed   ] CELL: value match to a reported cell — 3/3 axes, direct, Σ|Δ|=0.0000 Å\n↳ matches the p\n'
+                            '  [dismissed   ] RADIATION: anode CuKa appears in .pdf but no clear powder-context radiation found\n')
+        s = G.import_triage_text(text, 'r.txt')
+        self.assertEqual(self.findings(), {})
+        self.assertEqual((s['matched'], s['kept_as_note']), (0, 2))

@@ -48,7 +48,7 @@ def _q(tag): return W + tag
 PARAM_COL = {'a': 1, 'b': 2, 'c': 3, 'α': 4, 'β': 5, 'γ': 6,
              'SG': 7, 'Z': 8}                                  # Author's-Cell column per parameter
 KIND_LABEL = {'value': 'VALUE MISMATCH', 'precision': 'significant figures differ',
-              'esd': 'uncertainty (esd) differs'}
+              'esd': 'uncertainty (esd) differs', 'order': 'AXES EXCHANGED'}
 
 def _tidy(s):
     """Cosmetic clean-up of comment text: collapse the double spaces inherited
@@ -237,6 +237,22 @@ def cif_vouches(docx_val, cif_val):
     return norm(docx_val) == norm(cif_val)
 
 
+def _exchanged_axes(docx_abc, cd):
+    """For a cell matched on SORTED lengths: [j for docx a, b, c] = the index of the .pdf axis each docx axis was matched
+    to, or None when that is the identity (equal lengths keep their own label: both sorts are stable) or a length is missing."""
+    dv = [C.num_val(x) for x in docx_abc]
+    pv = [C.num_val(cd.a), C.num_val(cd.b), C.num_val(cd.c)]
+    if pv[1] is None:
+        pv[1] = pv[0]                                # a uniaxial .pdf cell omits b
+    if None in dv or None in pv or len(dv) != 3:
+        return None
+    od = sorted(range(3), key=lambda i: (dv[i], i)); op = sorted(range(3), key=lambda i: (pv[i], i))
+    perm = [0, 0, 0]
+    for k in range(3):
+        perm[od[k]] = op[k]
+    return None if perm == [0, 1, 2] else perm
+
+
 def analyze(docx_path, pdf_path, cif_path=None, dft_path=None):
     """Return a structured verdict mirroring cell_lambda_check.report()."""
     d = C.parse_docx(docx_path)
@@ -287,6 +303,17 @@ def analyze(docx_path, pdf_path, cif_path=None, dft_path=None):
             keys = ['a', 'b', 'c', 'α', 'β', 'γ']
             docx_p = dict(zip(keys, d.authors_cell[:6]))
             pdf_p = dict(zip(keys, [cd.a, cd.b, cd.c, cd.al, cd.be, cd.ga]))
+            # A cell matched only with its axes EXCHANGED (the other setting) is compared axis for axis with the .pdf axis it
+            # was matched to, and reported once as an exchange — zipped a-to-a it read as two unrelated value mismatches.
+            perm = _exchanged_axes(d.authors_cell[:3], cd) if mode == 'reordered' else None
+            if perm:
+                pv = [cd.a, cd.b, cd.c, cd.al, cd.be, cd.ga]
+                was = 'a=%s b=%s c=%s' % (cd.a, cd.b if cd.b is not None else cd.a, cd.c)
+                pdf_p = dict(zip(keys, [pv[j] for j in perm] + [pv[3 + j] for j in perm]))
+                first = keys[[i for i in range(3) if perm[i] != i][0]]
+                res['params'][first] = [('order', 'docx a=%s b=%s c=%s are the .pdf cell\'s lengths under other axis labels '
+                                         '(.pdf: %s) — verify the setting' % (tuple(d.authors_cell[:3]) + (was,)))]
+                res['param_labels'][first] = 'a, b, c'
             # collapse symmetry-equivalent axes (cubic a=b=c, uniaxial a=b) so the same
             # sig-fig/esd error flags ONCE, on the representative axis, under a combined label
             cif_p = (cif_data.get('cell') or {}) if cif_data else {}
@@ -300,19 +327,29 @@ def analyze(docx_path, pdf_path, cif_path=None, dft_path=None):
                         % (label, docx_p.get(rep), pdf_p.get(rep), note), None, 'cell:%s' % rep))
                     continue
                 res['params'].setdefault(rep, []).append((kind, note))
-                res['param_labels'][rep] = label
+                res['param_labels'].setdefault(rep, label)
             # Z (formula units): a/b/c match, so this IS the same cell — a different Z is a
             # real inconsistency. Compare the docx Z to an EXPLICIT 'Z = N' in the matched
             # cell's own sentence (the '=' form, so a digit in the space-group symbol, e.g.
             # P2_12_12_1, isn't misread as Z). The .pdf is ground truth (grokhovskyite: docx
             # Z=2, but the paper states 'Z = 3').
-            zm = re.search(r'\bZ\s*=\s*(\d+)', cd.snippet or '')
-            dz = re.sub(r'\D', '', str(d.authors_cell[7])) if len(d.authors_cell) > 7 else ''
-            if zm and dz and zm.group(1) != dz:
+            # The candidate's OWN Z — read after its 'a =', the window cut at the next cell — else a 'Z = N' that FOLLOWS the
+            # cell in its snippet: the snippet opens before the cell, and a 'Z = N' there belongs to the phase before it.
+            # Compared as numbers: a Z typed '4.00' is 4.
+            pz = cd.Z
+            if not pz:
+                sn = cd.snippet or ''
+                at = sn.find(cd.a) if cd.a else -1
+                own = sn[at:] if at >= 0 else ''
+                nx = re.search(r'\ba\s*=', own[1:])
+                zm = re.search(r'\bZ\s*=\s*(\d+)', own[:1 + nx.start()] if nx else own)
+                pz = zm.group(1) if zm else None
+            dzm = re.search(r'\d+(?:\.\d+)?', str(d.authors_cell[7])) if len(d.authors_cell) > 7 else None
+            if pz and dzm and float(dzm.group(0)) != float(pz):
                 res['params']['Z'] = [('value', 'docx Z=%s but the .pdf states Z=%s — verify'
-                                       % (dz, zm.group(1)))]
+                                       % ('%g' % float(dzm.group(0)), pz))]
             # cell SOURCE: ICDD entries use the powder cell — flag/note an SCXRD cell
-            src = C.cell_source_finding(d.authors_cell, cd, cands)
+            src = C.cell_source_finding(d.authors_cell, cd, cands, C.entry_name(docx_path))
             if src:
                 res.setdefault('extra', []).append(
                     X.Finding('cell_source', src[0], src[1], src[2], 'cell:a'))
@@ -386,6 +423,18 @@ def analyze(docx_path, pdf_path, cif_path=None, dft_path=None):
         # was no powder experiment to name one. check20 asks whether the paper states the λ.
         res['lam'] = ('calc', 'anode %s appears in the .pdf; the pattern is CALCULATED, so no powder '
                       'radiation is expected — this is the modelling wavelength (no action needed)' % d.radiation)
+    # No radiation token read AT ALL is the reader's silence, not the paper's ('Cu radiation' spelt a way the reader does
+    # not know, a line-broken token): the entry's anode is unconfirmed, which is a 'verify' — not a NOT-found flag.
+    # Nor is a token tagged 'powder' only by where it stands, with no powder-collection statement and never called a
+    # radiation (no λ, 'radiation', tube or its settings beside it) — an emission line in the chemistry paragraph that
+    # follows the powder section reads this way: not evidence enough to contradict the entry. (Both after the
+    # calculated-pattern branch, which words a flag its own way.)
+    if res['lam'] and res['lam'][0] == 'flag':
+        if not rads:
+            res['lam'] = ('verify', 'no radiation was read from the .pdf — docx anode %s not confirmed' % d.radiation)
+        elif pk is not None and C.anode_key(pk[0]) != dk and not pk[3] and not pk[4]:
+            res['lam'] = ('verify', 'docx anode %s; the .pdf has %sKα near its powder section, not named as the radiation'
+                          % (d.radiation, pk[0].capitalize()))
     # Structured evidence for the GUI '? look', so it never parses the message prose (which
     # silently broke the zoom twice): the .pdf radiation the verdict concerns — the matched /
     # conflicting POWDER radiation when one was identified (anode element + its λ), else the
@@ -568,6 +617,11 @@ def _find_value(doc, pred):
                     return nxt if (nxt is not None and nxt.text.strip()) else c
     return None
 
+class _Rows(object):
+    """One table row dressed as a document, so _find_value can be asked about that row alone."""
+    def __init__(self, rows):
+        self.tables = [self]; self.rows = rows
+
 def _find_field_value(doc, pred):
     """Like _find_value, but skips the horizontal-merge duplicates of the label cell
     (a merged label repeats its text across row.cells, e.g. 'Spacing Instr. :' at
@@ -652,7 +706,10 @@ def _anchor_cell(doc, ac_row, anchor):
     if anchor == 'name':
         return _find_value(doc, lambda t: t.strip() == 'Mineral')
     if anchor == 'primary':
-        return _find_value(doc, lambda t: t.strip() == 'Primary')
+        # the names block carries two 'Primary' rows, the IMA symbol and the chemical name: the checks read the name
+        rows = [c for c in (_find_value(_Rows([row]), lambda t: t.strip() == 'Primary') for tb in doc.tables for row in tb.rows) if c is not None]
+        name = X._primary_and_symbol([re.sub(r'\s+', ' ', c.text).strip() for c in rows])[0] if rows else None
+        return next((c for c in rows if re.sub(r'\s+', ' ', c.text).strip() == name), rows[0] if rows else None)
     return None
 
 # --- optional triage feedback (review_gui sidecar) ------------------------
@@ -780,7 +837,10 @@ def _mark_accept(doc):
                 continue
             boxes = [cells[idx[k] + 1] for k in ('accept', 'reject', 'replace')
                      if idx[k] + 1 < len(cells)]
-            if any(b.text.strip() for b in boxes):
+            # Read every w:t, tracked or not (cell.text does not see a run inside w:ins), and take ANY tracked change in
+            # the boxes as the decision it is: an 'x' typed into Reject with Track Changes on, or the tool's own 'x'
+            # struck out of Accept, must not have a fresh Accept stamped beside it.
+            if any(_cell_text(b).strip() or _cell_has_revisions(b) for b in boxes):
                 return True                       # already decided — don't touch
             acc = cells[idx['accept'] + 1]
             p = acc.paragraphs[0] if acc.paragraphs else acc.add_paragraph()
@@ -813,8 +873,8 @@ def _clear_accept(doc):
             if idx['accept'] + 1 >= len(cells):
                 return False
             acc = cells[idx['accept'] + 1]
-            if acc.text.strip().lower() != 'x':
-                return False                      # not the tool's mark — don't touch
+            if _cell_has_revisions(acc) or _cell_text(acc).strip().lower() != 'x':
+                return False                      # not the tool's mark (or a tracked one: a person's) — don't touch
             for p in acc.paragraphs:
                 for r in p.runs:
                     r.text = ''
@@ -1095,6 +1155,7 @@ def _strip_tool_annotations(path, expect_fixes=()):
     # tool's edit: drop what it inserted, restore what it struck through. A PERSON's tracked
     # changes (any other author) are never touched — including one that accepted the tool's fix
     # by retyping it, which then simply reads as their own edit.
+    kept_del = set()
     for ins in list(droot.iter(_q('ins'))):
         if (ins.get(_q('author')) or '') != AUTHOR or ins.getparent() is None:
             continue
@@ -1110,10 +1171,15 @@ def _strip_tool_annotations(path, expect_fixes=()):
         txt = ''.join(t.text or '' for t in ins.iter(_q('t'))).strip()
         edited = bool(expect_fixes) and txt and txt not in {t.strip() for t in expect_fixes}
         if foreign or edited or ins.find('.//' + _q('commentReference')) is not None:
+            # A kept insertion keeps the deletion it replaces. The writer puts the w:del directly before its w:ins;
+            # restoring that deletion beside a surviving insertion would leave the cell holding the citation twice.
+            prev = ins.getprevious()
+            if prev is not None and prev.tag == _q('del') and (prev.get(_q('author')) or '') == AUTHOR:
+                kept_del.add(prev)
             continue
         ins.getparent().remove(ins)
     for dl in list(droot.iter(_q('del'))):
-        if (dl.get(_q('author')) or '') != AUTHOR:
+        if (dl.get(_q('author')) or '') != AUTHOR or dl in kept_del:
             continue
         parent = dl.getparent()
         if parent is None:
@@ -1297,6 +1363,9 @@ def main():
                     'notes into the comments, override Accept. Triage never introduces a change of its '
                     'own: it can only suppress what the tool would otherwise write (including a '
                     'dismissed finding\'s applied fix)')
+    ap.add_argument('--pdf-root', metavar='DIR',
+                    help='a folder of papers / .cif / .dft to pair with the entries when the entries folder itself holds '
+                         'no .pdf (a docx-only reviewer folder whose papers live in a shared folder)')
     ap.add_argument('--no-logs', action='store_true',
                     help='skip the folder-level annotation_log.txt / mindat_discrepancies.txt writes '
                          '(used by the GUI single-entry rerun so it does not clobber the batch logs)')
@@ -1306,7 +1375,7 @@ def main():
     # (the GUI opens one to view/resume a review), so without this guard a mistyped path — e.g.
     # tab-completing one level too deep — would re-annotate the outputs: duplicate comments, and
     # with --inplace written straight INTO the reviewer's hand-edited copies.
-    if os.path.basename(os.path.abspath(args.folder)) in ('review_out', '.edit_backup'):
+    if os.path.basename(os.path.abspath(args.folder)).lower() in ('review_out', '.edit_backup'):
         sys.exit("refusing to annotate the tool's own output folder (%s) — run on its parent instead"
                  % args.folder)
 
@@ -1332,6 +1401,13 @@ def main():
     idx = C.pdf_index(args.folder)
     cif_idx = C.cif_index(args.folder)
     dft_idx = C.dft_index(args.folder)
+    # --pdf-root: the same pairing the GUI makes for a docx-only folder — with no .pdf beside the entries, the papers come
+    # from the pool, and the .cif / .dft too unless the folder has its own. The entries are still discovered in `folder` only.
+    if args.pdf_root and not idx and os.path.abspath(args.pdf_root) != os.path.abspath(args.folder):
+        idx = C.pdf_index(args.pdf_root)
+        cif_idx = cif_idx or C.cif_index(args.pdf_root)
+        dft_idx = dft_idx or C.dft_index(args.pdf_root)
+        print('no .pdf beside the entries — papers / .cif / .dft taken from %s (%d found)' % (args.pdf_root, len(idx)))
     try:                                    # keep the Mindat structural cache current (cross-source check)
         from pxrd_review import mindat
         mindat.refresh_struct_if_stale()
@@ -1342,6 +1418,7 @@ def main():
     except Exception:
         pass
     docs = sorted(C.discover(args.folder).values())   # recursive: docx at any depth under the root
+    sources = list(docs)                               # every source, whatever --id / --limit keeps: the output guards need them all
     if args.id:
         # Match the parsed entry id exactly: the corpus mixes 5- and 6-digit ids, so a plain
         # substring test on the filename makes '--id I10126' also select 'I101261…' and rerun
@@ -1365,14 +1442,19 @@ def main():
     # right on top of the sources, and the stale-twin bookkeeping would then read a SOURCE docx as
     # a previous run's output and os.remove() it. Outputs must never share a directory with a
     # source.
-    if args.out and not args.inplace:
-        out_real = os.path.realpath(out_dir)
-        clash = sorted({os.path.dirname(os.path.realpath(d)) for d in docs} & {out_real})
-        if clash:
-            sys.exit("refusing --out '%s': the source .docx live in that folder, and the tool would "
-                     "overwrite or DELETE them (an output is named after its source). Omit --out "
-                     "(writes to <folder>/review_out), point it at an empty folder, or use --inplace "
-                     "to edit the originals deliberately." % args.out)
+    # The DEFAULT output folder is held to the same rule, and the test is on what the paths RESOLVE to: on a
+    # case-insensitive disk '<folder>/review_out' is the same directory as a 'Review_out' that holds sources, and a
+    # link can point the output folder at them — two spellings of one directory compare unequal as strings.
+    if not args.inplace:
+        if any(_same_path(out_dir, sd) for sd in sorted({os.path.dirname(d) for d in sources})):
+            if args.out:
+                sys.exit("refusing --out '%s': the source .docx live in that folder, and the tool would "
+                         "overwrite or DELETE them (an output is named after its source). Omit --out "
+                         "(writes to <folder>/review_out), point it at an empty folder, or use --inplace "
+                         "to edit the originals deliberately." % args.out)
+            sys.exit("refusing to write to '%s': source .docx live in that folder (it is the same directory under "
+                     "another spelling, or a link to it), and the tool would overwrite or DELETE them. Give --out "
+                     "an empty folder, or use --inplace to edit the originals deliberately." % out_dir)
 
     # Single writer per output folder (see _RunLock): the GUI's 'Rerun all' and a terminal run
     # on the same folder would otherwise interleave writes to the same docx and corrupt it
@@ -1393,53 +1475,105 @@ def main():
                      % lk.path)
         locks.append(lk)
     try:
-        _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage)
+        _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage, sources)
     finally:
         for lk in locks:
             lk.release()
 
-def _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage):
+def _same_path(a, b):
+    """Two paths name ONE file or directory: the same inode when both exist (a case-insensitive disk, a symlink, a hard
+    link), else the same resolved spelling."""
+    try:
+        if os.path.exists(a) and os.path.exists(b):
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+def _file_ids(paths):
+    """What identifies each existing file on disk — (device, inode), plus its resolved spelling — for `_is_one_of`."""
+    ids = set()
+    for p in paths:
+        ids.add(os.path.normcase(os.path.realpath(p)))
+        try:
+            st = os.stat(p)
+            if st.st_ino:
+                ids.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+    return ids
+
+def _is_one_of(path, ids):
+    """`path` is one of the files `_file_ids` recorded, under whatever name it is reached."""
+    if os.path.normcase(os.path.realpath(path)) in ids:
+        return True
+    try:
+        st = os.stat(path)
+        return bool(st.st_ino) and (st.st_dev, st.st_ino) in ids
+    except OSError:
+        return False
+
+def _drop_prior(prior):
+    """Remove an --inplace rerun's stripped temp copy and its (then empty) folder."""
+    if not prior:
+        return
+    try:
+        if os.path.exists(prior):
+            os.remove(prior)
+        os.rmdir(os.path.dirname(prior))
+    except OSError:
+        pass
+
+def _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage, sources=None):
     records = []           # (filename, rec) for the log
     skipped = []
+    src_ids = _file_ids(sources if sources is not None else docs)
     for dp in docs:
         eid = C.entry_id(dp)
         pdf = idx.get(eid)
         cif = cif_idx.get(eid)
         dft = dft_idx.get(eid)
+        # --inplace: the source may carry the PREVIOUS run's annotations, its tracked fix included. Read as it stands, the
+        # corrected citation raises no finding, the strip then rejects the correction and nothing writes it again — every
+        # other rerun undid the fix. So the previous run's marks come off a TEMP copy first (same file name: the checks
+        # read the entry's name from it), that copy is what is analysed and annotated, and the source is replaced once,
+        # by the finished document.
+        prior = None
+        if args.inplace and (_has_tool_comment(dp) or _tool_ins_texts(dp)):
+            prior = os.path.join(os.path.dirname(dp), '.edit_backup', '~strip', os.path.basename(dp))
+            try:
+                os.makedirs(os.path.dirname(prior), exist_ok=True)
+                shutil.copy(dp, prior)
+                _strip_tool_annotations(prior)
+            except Exception as e:
+                print('  !! %s: could not strip the previous run\'s annotations — left '
+                      'untouched.\n     %s' % (os.path.basename(dp), E.explain(e, dp)))
+                _drop_prior(prior)
+                continue
         # A file that cannot even be OPENED (an HTML error page named .docx, a truncated .pdf,
         # a docx held open by Word) must cost one entry, not the batch: analyze() -> parse_docx()
         # raises before any check runs, and unguarded that aborted the run and left every
         # remaining entry unreviewed — silently, since the ones already written looked fine.
         try:
-            res = analyze(dp, pdf, cif, dft)
+            res = analyze(prior or dp, pdf, cif, dft)
+            if prior:
+                # an insertion that no longer says what this run would write was retyped by a person: strip again
+                # KEEPING it (and the deletion it replaces), and read the entry as it now stands
+                _exp = [f.fix for f in _writable_extras(res) if getattr(f, 'fix', None)]
+                if _exp and any(t.strip() and t.strip() not in {x.strip() for x in _exp} for t in _tool_ins_texts(dp)):
+                    shutil.copy(dp, prior)
+                    _strip_tool_annotations(prior, _exp)
+                    res = analyze(prior, pdf, cif, dft)
         except Exception as e:
             print('  !! %s: SKIPPED — %s' % (os.path.basename(dp), E.explain(e, dp)))
             skipped.append(os.path.basename(dp))
+            _drop_prior(prior)
             continue
         # Name the output by what the tool found: flagged entries -> '<name>_edited.docx',
         # clean ones keep the source name. Cleanliness is deterministic for a given
         # source, so the path is stable across reruns (refresh below still works).
         if args.inplace:
-            out = dp
-            # An --inplace RERUN would stack a second copy of every comment/highlight on
-            # top of the first: if the source already carries the tool's own comments,
-            # strip them first. Strip a TEMP copy and swap it in atomically (os.replace)
-            # so a crash mid-strip can never leave a half-written source.
-            if _has_tool_comment(dp):
-                bdir = os.path.join(os.path.dirname(dp), '.edit_backup')
-                tmp = os.path.join(bdir, '~strip_' + os.path.basename(dp))
-                try:
-                    os.makedirs(bdir, exist_ok=True)
-                    shutil.copy(dp, tmp)
-                    _strip_tool_annotations(tmp)
-                    os.replace(tmp, dp)
-                except Exception as e:
-                    print('  !! %s: could not strip the previous run\'s annotations — left '
-                          'untouched.\n     %s' % (os.path.basename(dp), E.explain(e, dp)))
-                    continue
-                finally:
-                    if os.path.exists(tmp):
-                        os.remove(tmp)
+            out = dp                                    # annotated onto `prior` (the stripped copy) when there is one
         else:
             edited = not _is_clean(res)
             out = os.path.join(out_dir, output_name(os.path.basename(dp), edited))
@@ -1451,6 +1585,13 @@ def _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage):
             #     the new name, so refresh-in-place (below) carries the edits forward;
             #   * both names already present and the old one edited -> leave it, warn.
             stale = os.path.join(out_dir, output_name(os.path.basename(dp), not edited))
+            # Neither name may BE a source docx (reached through a link, or a folder this run did not recognise as
+            # holding sources): the lines below delete, rename and overwrite what they take for a previous output.
+            if _is_one_of(out, src_ids) or _is_one_of(stale, src_ids):
+                print('  !! %s: SKIPPED — its output path is a source .docx (%s); nothing was written'
+                      % (os.path.basename(dp), out if _is_one_of(out, src_ids) else stale))
+                skipped.append(os.path.basename(dp))
+                continue
             if os.path.exists(stale):
                 _exp = [f.fix for f in _writable_extras(res) if getattr(f, 'fix', None)]
                 if not output_hand_edited(stale, dp, _exp):
@@ -1490,7 +1631,7 @@ def _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage):
                 print('  !! %s: --force rebuilt a HAND-EDITED output from source; your edits were '
                       'saved to .edit_backup/ first' % os.path.basename(dp))
         refresh = hand_edited and not args.force
-        base = None
+        base = prior                                    # --inplace rerun: the copy stripped of the previous run's marks
         if refresh:
             # strip a TEMP copy (never the real output) so a later annotate() failure can't
             # leave it half-done; the timestamped backup above is the durable safeguard.
@@ -1522,6 +1663,7 @@ def _run(args, docs, out_dir, idx, cif_idx, dft_idx, triage):
         finally:
             if base and os.path.exists(base):
                 os.remove(base)
+            _drop_prior(prior)
         if refresh:
             rec['refreshed'] = True
         rec['user_edits'] = user_edits

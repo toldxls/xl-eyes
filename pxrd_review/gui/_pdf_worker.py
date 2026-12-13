@@ -10,7 +10,7 @@ persist (one `pymupdf` import each), so page navigation stays responsive.
 """
 import threading
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor, TimeoutError as _Timeout
+from concurrent.futures import ProcessPoolExecutor, CancelledError, TimeoutError as _Timeout
 from concurrent.futures.process import BrokenProcessPool
 
 _ctx = mp.get_context('spawn')          # spawn is the safe context on macOS (no fork-in-threads)
@@ -29,45 +29,86 @@ def _kill_pool(pool):
     """Tear a pool down HARD. shutdown() alone cannot stop a worker wedged inside
     native MuPDF code (it only stops feeding the queue), so the stuck process would
     leak — and keep the CPU — behind the rebuilt pool. Kill the workers outright."""
-    try:
+    procs = list((getattr(pool, '_processes', None) or {}).values())     # BEFORE shutdown(): it sets _processes to None,
+    try:                                                                 # and a loop over it afterwards killed nothing
         pool.shutdown(wait=False, cancel_futures=True)
     except Exception:
         pass
+    for p in procs:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    for p in procs:                     # SIGKILL lands at once; the wait is so a caller about to os._exit leaves no orphan
+        try:
+            p.join(2)
+        except Exception:
+            pass
+
+
+def _retire(pool):
+    """Kill `pool` and drop it as the shared pool — only if it still IS the shared pool: a second caller whose call died
+    in the same failure must not tear down the fresh pool the first one's successors are already running in."""
+    global _pool
+    with _lock:
+        if _pool is pool:
+            _pool = None
+        _kill_pool(pool)
+
+
+def _run_alone(fn, args, default, timeout):
+    """One call in a worker of its own. A native crash breaks the WHOLE shared pool, so the call in the other worker
+    fails with it and nothing says which of the two crashed; alone, a second failure is this call's own."""
+    solo = ProcessPoolExecutor(max_workers=1, mp_context=_ctx)
+    with _lock:
+        _solo.add(solo)
     try:
-        for p in (getattr(pool, '_processes', None) or {}).values():
-            try:
-                p.kill()
-            except Exception:
-                pass
-    except Exception:
-        pass
+        return solo.submit(fn, *args).result(timeout=timeout)
+    except Exception:                   # crashed again, hung or raised: this call's own failure
+        return default
+    finally:
+        with _lock:
+            _solo.discard(solo)
+            _kill_pool(solo)
+
+
+_solo = set()                           # the pools of _run_alone still at work: shutdown() kills them too
+_gen = 0                                # bumped by shutdown(): a call that dies BECAUSE of it is not tried again
 
 
 def run(fn, *args, default=None, timeout=40):
     """Run `fn(*args)` in the worker pool; return its result, or `default` if the worker
     crashed (native segfault), timed out, or raised. A crash poisons the pool, so it is
-    torn down and rebuilt on the next call."""
-    global _pool
+    torn down and rebuilt on the next call; a call that died with the pool is tried once
+    more in a worker of its own, so another call's crash is never returned as this one's."""
     with _lock:
-        pool = _pool_get()
+        pool = _pool_get(); gen = _gen
     try:
-        return pool.submit(fn, *args).result(timeout=timeout)
-    except (BrokenProcessPool, _Timeout):
-        with _lock:                     # worker died / hung -> the pool is unusable; rebuild
-            if _pool is not None:
-                _kill_pool(_pool)
-            _pool = None
+        try:
+            fut = pool.submit(fn, *args)
+        except RuntimeError:            # the pool broke or was retired between the two lines above (BrokenProcessPool is one)
+            raise BrokenProcessPool()
+        return fut.result(timeout=timeout)
+    except _Timeout:
+        _retire(pool)                   # this call hung: its worker is killed, and the call is not repeated
         return default
+    except (BrokenProcessPool, CancelledError):     # cancelled = still queued when another call's failure retired the pool
+        _retire(pool)
+        if gen != _gen:
+            return default              # the tool is closing
+        return _run_alone(fn, args, default, timeout)
     except Exception:
         return default                  # ordinary PyMuPDF error -> graceful, pool still healthy
 
 
 def shutdown():
-    global _pool
+    global _pool, _gen
     with _lock:
-        if _pool is not None:
-            _kill_pool(_pool)
-            _pool = None
+        _gen += 1
+        for pool in [_pool] + list(_solo):
+            if pool is not None:
+                _kill_pool(pool)
+        _pool = None; _solo.clear()
 
 
 # --- the isolated operations (each (re)imports pymupdf inside the worker) --------------

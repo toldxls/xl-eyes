@@ -342,7 +342,7 @@ class ManuscriptMode(unittest.TestCase):
         self.assertTrue(paper['mtime'] > 0 and paper['size'] > 0 and paper['kind'] in ('docx', 'pdf'), paper)     # what the sidebar sorts by
         self.assertEqual({k: v for k, v in paper['summary'].items() if k in ('orphan', 'uncited', 'pair', 'form')}, {'orphan': 1, 'uncited': 1, 'pair': 0, 'form': 0})
         d = json.loads(self.c.get('/api/ms/doc/paper').data)
-        kinds = sorted(f['kind'] for f in d['analysis']['findings'])
+        kinds = sorted(f['kind'] for f in d['analysis']['findings'] if not f['kind'].startswith('calc'))    # the reference findings (the folder's .cif adds structure lines of its own)
         self.assertEqual(kinds, ['orphan', 'uncited'])
         self.assertEqual(d['others'], ['table'])
         self.assertEqual(self.c.get('/api/ms/doc/nope').status_code, 404)
@@ -353,7 +353,7 @@ class ManuscriptMode(unittest.TestCase):
         r = json.loads(c.post('/api/ms/triage/paper', json={'findings': {}, 'companions': ['table']}).data)
         self.assertTrue(r['ok'] and r['reanalyse'])
         d = json.loads(c.get('/api/ms/doc/paper').data)
-        self.assertEqual([f['kind'] for f in d['analysis']['findings']], ['orphan'])
+        self.assertEqual([f['kind'] for f in d['analysis']['findings'] if not f['kind'].startswith('calc')], ['orphan'])
         orphan = d['analysis']['findings'][0]
         self.assertEqual(orphan['fkey'], 'orphan:kampf:1977')
         # dismiss it with a note -> the run writes no comment for it
@@ -406,6 +406,164 @@ class ManuscriptMode(unittest.TestCase):
             self.assertEqual(r.status_code, 400)
         finally:
             shutil.rmtree(empty, ignore_errors=True)
+
+
+class CifPairing(unittest.TestCase):
+    """Which .cif of the folder is a paper's: its own by name, as whole words — never a relative's that shares the
+    first letters, and never the only one there when that one names another mineral."""
+
+    @classmethod
+    def setUpClass(cls):
+        from pxrd_review.gui import review_gui as G
+        cls.G = G
+        cls.tmp = tempfile.mkdtemp(prefix='ms_cif_')
+        cls.keep = G.MS.get('cifs')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.G.MS['cifs'] = cls.keep
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def cifs(self, **named):
+        out = {}
+        for i, (stem, mineral) in enumerate(named.items()):
+            path = os.path.join(self.tmp, '%d_%s.cif' % (i, stem))
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write('data_x\n_chemical_name_mineral %s\n_cell_length_a 8\n' % mineral)
+            out[stem.replace('__', ' ')] = path
+        self.G.MS['cifs'] = out
+
+    def test_a_relative_sharing_the_first_letters_is_not_the_papers_cif(self):
+        G = self.G
+        self.cifs(metatestocircite='?', metatestospinite='?')
+        self.assertEqual(G._ms_cif_key('Metatestospinite manuscript', 'metatestospinite'), ('name', 'metatestospinite'))
+        self.assertEqual(G._ms_cif_key('Metatestocircite manuscript', 'metatestocircite'), ('name', 'metatestocircite'))
+        self.assertEqual(G._ms_cif_key('paper', 'metatestospinite', only=False), ('name', 'metatestospinite'))      # the Tables mode's Fill: by name too
+        self.assertEqual(G._ms_cif_key('paper', 'metatestite', only=False), (None, None))                           # … and nothing on a shared beginning
+        self.cifs(otherite='?', testite__final='?')
+        self.assertEqual(G._ms_cif_key('MS v3', 'testite-(Ce)'), ('name', 'testite final'))                         # the name as a word of a longer file name
+        self.assertEqual(G._ms_cif_key('Testite revised', ''), ('stem', 'testite final'))                           # a word the two file names share
+        self.assertEqual(G._ms_cif_key('Third manuscript final', ''), (None, None))                                 # 'final' / 'manuscript' pair nothing
+        self.cifs(shelx='otherite', model='testite')
+        self.assertEqual(G._ms_cif_key('MS v3', 'testite'), ('name', 'model'))                                      # the mineral the .cif itself names
+
+    def test_the_only_cif_is_the_papers_unless_it_names_another_mineral(self):
+        G = self.G
+        text = 'Otherite, a new mineral. The structure of otherite was refined; the model converged.'
+        self.cifs(testite='?')
+        self.assertEqual(G._ms_cif_key('Otherite manuscript', 'otherite', text), (None, None))
+        self.assertEqual(G._ms_cif_key('Otherite manuscript', 'otherite', text + ' It is isostructural with testite.'), ('only', 'testite'))
+        self.cifs(final__model='?')
+        self.assertEqual(G._ms_cif_key('Otherite manuscript', 'otherite', text), ('only', 'final model'))         # a name that says nothing against it
+        self.cifs(x1='testite')
+        self.assertEqual(G._ms_cif_key('Otherite manuscript', 'otherite', text), (None, None))                    # … but the .cif says whose it is
+        self.cifs(x1='?', x2='?')
+        self.assertEqual(G._ms_cif_key('Otherite manuscript', 'otherite', text), (None, None))                    # two, and neither named: no guess
+
+
+class StructureChecksWithoutTables(unittest.TestCase):
+    """A manuscript in which no analytical, bond-valence or powder table is read still gets the checks that need none:
+    the .cif against the text, the anion assignment, the lints — and the lines say which .cif was read."""
+
+    @classmethod
+    def setUpClass(cls):
+        from pxrd_review.gui import review_gui as G
+        from tests.test_cif_audit import CIF, _docx as build
+        cls.G = G
+        cls.tmp = tempfile.mkdtemp(prefix='ms_notable_')
+        with open(os.path.join(cls.tmp, 'testite.cif'), 'w', encoding='utf-8') as fh:
+            fh.write(CIF)
+        build(os.path.join(cls.tmp, 'testite.docx'), [
+            ('p', 'Testite, MgO2H2, a new mineral from Somewhere'),
+            ('p', 'Testite is a new mineral. The structure was refined to R1 = 0.0251 for 450 reflections with I > 2σ(I); the final refinement used 112 parameters.'),
+            ('p', 'The crystal structure data are given in Table 1 and the bond lengths in Table 2 (separate file).'),
+            ('table', ['Parameter', 'Value']), ('table', ['Parameters', '112']), ('p', 'References')])
+        build(os.path.join(cls.tmp, 'Otherite manuscript.docx'), [
+            ('p', 'Otherite, Ca2Si3O8, a new mineral from Somewhere'),
+            ('p', 'Otherite is a new mineral. The structure of otherite was refined to R1 = 0.0251 for 2345 reflections.'),
+            ('table', ['Parameter', 'Value']), ('table', ['Parameters', '112']), ('p', 'References')])
+        assert G.ms_set_folder(cls.tmp)
+        G.MS['athread'].join(120)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_cif_audit_runs_and_names_its_file(self):
+        fs = [f for f in self.G.ms_analysis('testite')['findings'] if f['kind'].startswith('calc')]
+        msgs = [f['msg'] for f in fs]
+        self.assertIn('the structure checks read testite.cif', msgs)
+        flags = [f['msg'] for f in fs if f['kind'] == 'calc' and f['label'] == '.cif audit']
+        self.assertTrue(any(m.startswith('parameters: the table gives 112') for m in flags), msgs)
+
+    def test_another_minerals_manuscript_is_not_read_against_it(self):
+        fs = [f for f in self.G.ms_analysis('Otherite manuscript')['findings'] if f['kind'].startswith('calc')]
+        self.assertEqual([f['msg'] for f in fs if f['kind'] == 'calc'], [])
+        self.assertEqual([f['label'] for f in fs if f['label'] == '.cif audit'], [])
+        self.assertTrue(any(f['msg'].startswith('testite.cif is in the folder but names nothing this manuscript mentions') for f in fs))
+
+
+class AnnotatedCopyOfAnEarlierDraft(unittest.TestCase):
+    """The annotated copy is shown only while it is a copy of the manuscript as it is: a newer source, or a run that
+    found nothing to write, leaves no earlier draft standing as the current one."""
+    REFS = ['References', 'Adams, A.B. (2001) On alphaite. Journal 1, 1–10.', 'Baker, C.D. and Clark, E.F. (2005) The structure of alphaite. Journal 2, 11–20.']
+
+    def setUp(self):
+        from pxrd_review.gui import review_gui as G
+        self.G = G; G._ALLOWED_HOSTS = set()
+        self.tmp = tempfile.mkdtemp(prefix='ms_stale_')
+        self.src = os.path.join(self.tmp, 'alphaite.docx')
+        _docx(self.src, ['Alphaite, FIRST DRAFT', 'Alphaite was described (Adams 2001), solved (Baker and Clark 2005) and revised (Zeta 2019).'] + self.REFS)
+        assert G.ms_set_folder(self.tmp)
+        G.MS['athread'].join(60)
+        self.c = G.app.test_client()
+        self.copy = os.path.join(self.tmp, 'review_out', 'alphaite_refs.docx')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _state(self):
+        doc = json.loads(self.c.get('/api/ms/doc/alphaite').data)
+        row = next(f for f in json.loads(self.c.get('/api/ms/state').data)['files'] if f['key'] == 'alphaite')
+        pane = json.loads(self.c.get('/api/ms/docx/alphaite.html').data)
+        return doc['has_annotated'], row['has_annotated'], pane['which'], 'FIRST DRAFT' in pane['html']
+
+    def test_a_corrected_manuscript_is_not_shown_through_its_old_copy(self):
+        r = json.loads(self.c.post('/api/ms/run/alphaite').data)
+        self.assertEqual((r['annotated'], r['findings']), (True, True))
+        self.assertEqual(self._state(), (True, True, 'annotated', True))
+        _docx(self.src, ['Alphaite, REVISED', 'Alphaite was described (Adams 2001) and solved (Baker and Clark 2005).'] + self.REFS)
+        later = os.path.getmtime(self.copy) + 5; os.utime(self.src, (later, later))
+        self.assertEqual(self._state(), (False, False, 'source', False))         # before any rerun: the source, not the first draft
+        r = json.loads(self.c.post('/api/ms/run/alphaite').data)
+        self.assertEqual((r['annotated'], r['findings']), (False, False))
+        self.assertFalse(os.path.exists(self.copy))                              # the clean run retired the copy it would have replaced
+        self.assertEqual(self._state(), (False, False, 'source', False))
+
+    def test_a_copy_someone_commented_on_is_asked_about_first(self):
+        from unittest import mock
+        self.assertTrue(json.loads(self.c.post('/api/ms/run/alphaite').data)['annotated'])
+        _docx(self.src, ['Alphaite, REVISED', 'Alphaite was described (Adams 2001) and solved (Baker and Clark 2005).'] + self.REFS)
+        with mock.patch.object(self.G.RC, 'copy_was_edited', return_value=True):       # marks the copy has and the manuscript lacks
+            r = json.loads(self.c.post('/api/ms/run/alphaite').data)
+            self.assertTrue(r.get('needs_force')); self.assertTrue(os.path.exists(self.copy))
+
+
+class CompanionsByName(unittest.TestCase):
+    def test_silicon_in_a_file_name_is_not_supplementary_information(self):
+        from pxrd_review.gui import review_gui as G
+        rx = G._COMPANION_NAME
+        for name in ('Si-rich betaite manuscript', 'Na2Si2O5 phase', 'Fe-Si alloy (2020)', 'K-Si-Al glass', 'CaSiO3', 'Silicate paper', 'siderite'):
+            self.assertIsNone(rx.search(name), name)
+        for name in ('paper_SI', 'Testite SI 2', 'SI_tables', 'SI', 'Table 1', 'paper_Supp', 'tables', 'Appendix A', 'ESM_1', 'supplementary data'):
+            self.assertIsNotNone(rx.search(name), name)
+        keep = G.MS['order']
+        try:
+            G.MS['order'] = ['Alphaite manuscript', 'Si-rich betaite manuscript', 'Alphaite_SI']
+            self.assertEqual(G._ms_default_companions('Alphaite manuscript'), ['Alphaite_SI'])
+            self.assertEqual(G._ms_default_companions('Si-rich betaite manuscript'), ['Alphaite_SI'])
+        finally:
+            G.MS['order'] = keep
 
 
 if __name__ == '__main__':
