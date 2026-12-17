@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Does a packaged build work, and is it safe to hand out?  Run by the build's own Python against the frozen tool:
 
-    python packaging/smoke.py dist/pxrd-review/pxrd.exe                       (Windows)
-    python packaging/smoke.py dist/pxrd-review.app/Contents/MacOS/pxrd        (macOS)
+    python packaging/smoke.py dist/xl-eyes/xl-eyes.exe                       (Windows)
+    python packaging/smoke.py dist/xl-eyes.app/Contents/MacOS/xl-eyes        (macOS)
 
 Everything is tried on the FROZEN executable, as a reviewer's machine runs it — in a scratch state folder, with the
 version check off, on an invented entry and an invented paper:
@@ -100,7 +100,7 @@ def run(exe, args, env, cwd=None, timeout=600):
 
 def bundle_root(exe):
     d = os.path.dirname(os.path.abspath(exe))
-    if os.path.basename(d) == 'MacOS':                       # …/pxrd-review.app/Contents/MacOS/pxrd
+    if os.path.basename(d) == 'MacOS':                       # …/xl-eyes.app/Contents/MacOS/xl-eyes
         return os.path.dirname(os.path.dirname(d))
     return d
 
@@ -242,7 +242,7 @@ def interpreter_and_hijack(exe, env, tmp):
     for bad in (['-m', 'pip', '--version'], ['-m', 'http.server', '0'], ['-c', 'import os; os.mkdir("made_by_c")'],
                 ['-m', 'pxrd_review.exe', 'selftest'], ['-m']):
         r = run(exe, bad, env, cwd=tmp, timeout=60)
-        line(r.returncode == 2 and not os.path.exists(os.path.join(tmp, 'made_by_c')), 'refused: pxrd %s' % ' '.join(bad),
+        line(r.returncode == 2 and not os.path.exists(os.path.join(tmp, 'made_by_c')), 'refused: xl-eyes %s' % ' '.join(bad),
              'exit %s' % r.returncode if r.returncode != 2 else '')
     # a working folder full of look-alike modules, and every PYTHON* variable pointing at it
     trap = os.path.join(tmp, 'trap'); os.makedirs(os.path.join(trap, 'pxrd_review'))

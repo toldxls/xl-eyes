@@ -1,7 +1,7 @@
-pxrd-review — packaged build: what is inside, and under which licence
+xl-eyes — packaged build: what is inside, and under which licence
 ====================================================================
 
-This folder (pxrd.exe + _internal on Windows, pxrd-review.app on macOS) is the PXRD review tool
+This folder (xl-eyes.exe + _internal on Windows, xl-eyes.app on macOS) is the PXRD review tool
 frozen together with the Python runtime and the libraries it needs, so that it runs without a
 Python installation. The tool's own code is MIT-licensed (see LICENSE); its source, and the
 recipe this build was made with (packaging/pxrd.spec, .github/workflows/packaged-builds.yml),

@@ -141,7 +141,7 @@ function renderVersionChip(r) {
   const chip = $('#version-chip');
   if (!chip || !r) return;
   const v = r.installed || '?', res = r.result || {};
-  // a packaged build (pxrd.exe / the .app) is replaced by a download, never upgraded by a command
+  // a packaged build (xl-eyes.exe / the .app) is replaced by a download, never upgraded by a command
   const upgradeHow = r.frozen
     ? 'This is a packaged build: to upgrade, download the newer one and use it in place of this copy:\n  ' + (res.bundle || res.release_url || r.releases_url)
     : 'To upgrade, in a Command Prompt / terminal run:\n  ' + r.command +

@@ -1,8 +1,8 @@
-; Inno Setup script — the Windows installer, made from the SAME folder the zip is made from (dist\pxrd-review).
+; Inno Setup script — the Windows installer, made from the SAME folder the zip is made from (dist\xl-eyes).
 ;
-;   set PXRD_VERSION=0.22.1 & iscc packaging\windows-installer.iss      -> dist\out\pxrd-review-<version>-windows-x64-setup.exe
+;   set PXRD_VERSION=0.22.1 & iscc packaging\windows-installer.iss      -> dist\out\xl-eyes-<version>-windows-x64-setup.exe
 ;
-; Per-user, no administrator rights: it installs under %LOCALAPPDATA%\Programs\pxrd-review, adds a Start-menu entry
+; Per-user, no administrator rights: it installs under %LOCALAPPDATA%\Programs\xl-eyes, adds a Start-menu entry
 ; (and a desktop shortcut when asked) and registers an uninstaller. It writes nothing outside that folder, changes no
 ; PATH and no file association. The tool's own state (%USERPROFILE%\.pxrd_review) is neither created nor removed here.
 
@@ -13,27 +13,27 @@
 
 [Setup]
 AppId={{FFB1BAE6-2872-4719-A8AB-12FE52E8B996}
-AppName=pxrd-review
+AppName=xl-eyes
 AppVersion={#AppVersion}
-AppVerName=pxrd-review {#AppVersion}
+AppVerName=xl-eyes {#AppVersion}
 AppPublisherURL=https://github.com/toldxls/xl-eyes
 AppSupportURL=https://github.com/toldxls/xl-eyes/issues
 AppUpdatesURL=https://github.com/toldxls/xl-eyes/releases/latest
 VersionInfoVersion={#AppVersion}
 PrivilegesRequired=lowest
-DefaultDirName={autopf}\pxrd-review
+DefaultDirName={autopf}\xl-eyes
 DisableProgramGroupPage=yes
 DisableDirPage=auto
-UninstallDisplayName=pxrd-review {#AppVersion}
-UninstallDisplayIcon={app}\pxrd.exe
+UninstallDisplayName=xl-eyes {#AppVersion}
+UninstallDisplayIcon={app}\xl-eyes.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist\out
-OutputBaseFilename=pxrd-review-{#AppVersion}-windows-x64-setup
+OutputBaseFilename=xl-eyes-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; a running copy holds pxrd.exe open: the installer asks to close it instead of failing half-way
+; a running copy holds xl-eyes.exe open: the installer asks to close it instead of failing half-way
 CloseApplications=yes
 RestartApplications=no
 
@@ -48,11 +48,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\pxrd-review\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\xl-eyes\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{autoprograms}\pxrd-review"; Filename: "{app}\pxrd.exe"; WorkingDir: "{app}"; Comment: "PXRD mineral-review tool"
-Name: "{autodesktop}\pxrd-review"; Filename: "{app}\pxrd.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\xl-eyes"; Filename: "{app}\xl-eyes.exe"; WorkingDir: "{app}"; Comment: "PXRD mineral-review tool"
+Name: "{autodesktop}\xl-eyes"; Filename: "{app}\xl-eyes.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\pxrd.exe"; Description: "Open pxrd-review now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\xl-eyes.exe"; Description: "Open xl-eyes now"; Flags: nowait postinstall skipifsilent

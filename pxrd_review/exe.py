@@ -1,8 +1,8 @@
-"""The front door of the frozen build — the zipped folder holding `pxrd.exe` (packaging/pxrd.spec).
+"""The front door of the frozen build — the zipped folder holding `xl-eyes.exe` (packaging/pxrd.spec).
 
-    pxrd.exe                         double-clicked: the review window (`pxrd gui`), on its folder chooser
-    pxrd.exe "C:\\…\\Part 1"           a folder dragged onto it: the review window on that folder
-    pxrd.exe review "C:\\…\\Part 1"    every `pxrd` sub-command, as the installed launcher takes it
+    xl-eyes.exe                         double-clicked: the review window (`pxrd gui`), on its folder chooser
+    xl-eyes.exe "C:\\…\\Part 1"           a folder dragged onto it: the review window on that folder
+    xl-eyes.exe review "C:\\…\\Part 1"    every `pxrd` sub-command, as the installed launcher takes it
 
 `pxrd selftest` (is this copy whole?) and `pxrd manifest` (what is in it) live here too, and the installed launcher
 answers them the same way: the packaged build and a pip install are ONE tool, and `manifest` is how a build proves it —
@@ -11,7 +11,7 @@ the same commands, modules, window routes and data files, byte for byte (packagi
 A frozen build has no Python beside it: `sys.executable` IS the tool. The code that starts one of its own modules in a
 fresh process — the GUI's Rerun (`annotate_review`), the relaunch after an update — does so as `<python> -m <module>`,
 so the exe answers that one form itself (`run_module`), and ONLY for the modules the launcher can start: it is not a
-Python interpreter, and `pxrd.exe -m pip`, `-m http.server` or `-c "…"` are refused.
+Python interpreter, and `xl-eyes.exe -m pip`, `-m http.server` or `-c "…"` are refused.
 
 Nothing here but `selftest` and `manifest` runs in an ordinary install.
 """
@@ -65,7 +65,7 @@ def _hold(code, log=None):
         try:
             import subprocess
             subprocess.run(['osascript', '-e', 'on run argv', '-e',
-                            'display alert "pxrd-review stopped" message ("What went wrong is written in " & item 1 of argv) as critical',
+                            'display alert "xl-eyes stopped" message ("What went wrong is written in " & item 1 of argv) as critical',
                             '-e', 'end run', log], capture_output=True, timeout=120)
         except Exception:
             pass

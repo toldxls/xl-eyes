@@ -1,20 +1,20 @@
-pxrd-review @VERSION@ — Windows
+xl-eyes @VERSION@ — Windows
 ==============================
 
 This folder IS the tool. Nothing to install, no Python needed.
 
   1. Unzip the WHOLE folder somewhere you can find it (Desktop, Documents). Do not run it from
-     inside the zip preview — pxrd.exe needs the "_internal" folder beside it.
-  2. Double-click  pxrd.exe .  A black window opens (the tool's log) and then your browser, on the
+     inside the zip preview — xl-eyes.exe needs the "_internal" folder beside it.
+  2. Double-click  xl-eyes.exe .  A black window opens (the tool's log) and then your browser, on the
      review window. Choose the folder that holds the entry .docx and the paper .pdf files.
-     You can also drag that folder onto pxrd.exe.
+     You can also drag that folder onto xl-eyes.exe.
   3. To stop: close the browser tab — the tool closes itself a little later — or close the
      black window.
 
 The first time, Windows may say "Windows protected your PC" (SmartScreen): the tool is not
 signed with a paid certificate. Click  More info  ->  Run anyway.  To be sure the download is the
 one that was published, compare its SHA-256 with the one on the release page:
-     certutil -hashfile pxrd-review-@VERSION@-windows-x64.zip SHA256
+     certutil -hashfile xl-eyes-@VERSION@-windows-x64.zip SHA256
 
 Your files are never changed. Everything the tool writes goes into a "review_out" folder next
 to the entries, as copies. Its settings and caches live in  %USERPROFILE%\.pxrd_review  — not in
@@ -24,8 +24,8 @@ A newer version: the chip at the top right of the review window turns amber and 
 download. Unzip the new folder and use it in place of this one; delete the old one.
 
 The command line still works, for those who use it:
-     pxrd.exe gui "C:\path\to\entries"      pxrd.exe review "C:\path\to\entries"
-     pxrd.exe --version                     pxrd.exe selftest      (is this copy complete?)
+     xl-eyes.exe gui "C:\path\to\entries"      xl-eyes.exe review "C:\path\to\entries"
+     xl-eyes.exe --version                     xl-eyes.exe selftest      (is this copy complete?)
 
 A paper is read on this machine only: nothing of it is sent anywhere.
 Source, licence and issues: https://github.com/toldxls/xl-eyes   (see THIRD-PARTY.txt in _internal)

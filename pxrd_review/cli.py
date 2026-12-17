@@ -339,7 +339,7 @@ def main():
             raise SystemExit("pxrd pxrd: give the observed and calculated peak lists, e.g.  pxrd pxrd obs.txt calc.txt --word")
 
     if P.frozen():
-        # the frozen build (pxrd.exe) has no Python to hand the module to: it IS the tool, and runs the module itself
+        # the frozen build (xl-eyes.exe) has no Python to hand the module to: it IS the tool, and runs the module itself
         from pxrd_review import exe
         os.environ['PXRD_LAUNCHER'] = '1'
         raise SystemExit(exe.main(args) if own else exe.run_module(MODULE[sub], args))

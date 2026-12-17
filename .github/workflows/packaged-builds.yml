@@ -1,8 +1,8 @@
 name: Packaged builds
 
 # The tool frozen with its Python and libraries, for reviewers who should not have to install Python:
-#   Windows   a zipped folder (pxrd.exe + _internal) and an installer made from the same folder
-#   macOS     pxrd-review.app in a .dmg, one for Apple silicon and one for Intel
+#   Windows   a zipped folder (xl-eyes.exe + _internal) and an installer made from the same folder
+#   macOS     xl-eyes.app in a .dmg, one for Apple silicon and one for Intel
 # Each is BUILT from hash-pinned wheels (packaging/requirements-build.txt), then TESTED as built
 # (packaging/smoke.py: it works, it is not a Python interpreter, nothing private is packed, the window
 # is closed to everything but its own page), and only then uploaded as the run's artifacts.
@@ -100,14 +100,14 @@ jobs:
 
       - name: Smoke test — the frozen tool, as built (Windows)
         if: runner.os == 'Windows'
-        run: python packaging/smoke.py dist\pxrd-review\pxrd.exe
+        run: python packaging/smoke.py dist\xl-eyes\xl-eyes.exe
 
       - name: Smoke test — the frozen tool, as built (macOS)
         if: runner.os == 'macOS'
         run: |
-          python packaging/smoke.py dist/pxrd-review.app/Contents/MacOS/pxrd
-          file dist/pxrd-review.app/Contents/MacOS/pxrd
-          codesign --verify --deep --strict --verbose=2 dist/pxrd-review.app
+          python packaging/smoke.py dist/xl-eyes.app/Contents/MacOS/xl-eyes
+          file dist/xl-eyes.app/Contents/MacOS/xl-eyes
+          codesign --verify --deep --strict --verbose=2 dist/xl-eyes.app
 
       # Opened the way the Finder opens it (LaunchServices: no terminal, the working folder is '/').
       - name: Open the app like the Finder (macOS)
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           home="$RUNNER_TEMP/finder-home"; mkdir -p "$home"
-          open -n dist/pxrd-review.app --env BROWSER=/usr/bin/true --env PXRD_NO_UPDATE_CHECK=1 --env PXRD_REVIEW_HOME="$home" --env PXRD_GUI_EXIT_GRACE=600
+          open -n dist/xl-eyes.app --env BROWSER=/usr/bin/true --env PXRD_NO_UPDATE_CHECK=1 --env PXRD_REVIEW_HOME="$home" --env PXRD_GUI_EXIT_GRACE=600
           for i in $(seq 1 60); do
             if [ -f "$home/pxrd.log" ] && grep -q 'serving on' "$home/pxrd.log"; then break; fi
             sleep 1
@@ -126,18 +126,18 @@ jobs:
           port=$(grep -o '127.0.0.1:[0-9]*' "$home/pxrd.log" | head -1 | cut -d: -f2)
           # the line is printed a moment before the port is bound: retried until it answers
           test "$(curl -s -o /dev/null -w '%{http_code}' --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/api/entries")" = "403"
-          pkill -f 'pxrd-review.app/Contents/MacOS/pxrd'
+          pkill -f 'xl-eyes.app/Contents/MacOS/xl-eyes'
           sleep 3
-          ! pgrep -f 'pxrd-review.app/Contents/MacOS/pxrd'
+          ! pgrep -f 'xl-eyes.app/Contents/MacOS/xl-eyes'
 
-      # Double-clicked, pxrd.exe has a console window of its own: a failure must stay on screen (it waits for Enter),
+      # Double-clicked, xl-eyes.exe has a console window of its own: a failure must stay on screen (it waits for Enter),
       # a success must not.
       - name: A window of its own (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = (Resolve-Path dist\pxrd-review\pxrd.exe).Path
+          $exe = (Resolve-Path dist\xl-eyes\xl-eyes.exe).Path
           $env:PXRD_REVIEW_HOME = Join-Path $env:RUNNER_TEMP 'own-console-home'
           New-Item -ItemType Directory -Force $env:PXRD_REVIEW_HOME | Out-Null
           $ok = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru
@@ -162,10 +162,10 @@ jobs:
           trap 'hdiutil detach "$mnt" -force || true' EXIT
           test -L "$mnt/Applications"
           test -f "$mnt/READ ME FIRST.txt"
-          codesign --verify --deep --strict "$mnt/pxrd-review.app"
+          codesign --verify --deep --strict "$mnt/xl-eyes.app"
           export PXRD_REVIEW_HOME="$RUNNER_TEMP/dmg-home"; mkdir -p "$PXRD_REVIEW_HOME"
-          "$mnt/pxrd-review.app/Contents/MacOS/pxrd" --version
-          "$mnt/pxrd-review.app/Contents/MacOS/pxrd" selftest
+          "$mnt/xl-eyes.app/Contents/MacOS/xl-eyes" --version
+          "$mnt/xl-eyes.app/Contents/MacOS/xl-eyes" selftest
 
       # The installer: built, then really installed (silently, per-user), the installed copy tested, then
       # uninstalled — and the folder must be gone.
@@ -184,22 +184,22 @@ jobs:
           }
           & $iscc packaging\windows-installer.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
-          $setup = "dist\out\pxrd-review-$v-windows-x64-setup.exe"
+          $setup = "dist\out\xl-eyes-$v-windows-x64-setup.exe"
           $dir = Join-Path $env:RUNNER_TEMP 'installed pxrd'
           $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=`"$dir`"",'/LOG=install.log' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "the installer exited $($p.ExitCode)" }
           $env:PXRD_REVIEW_HOME = Join-Path $env:RUNNER_TEMP 'installed-home'
           New-Item -ItemType Directory -Force $env:PXRD_REVIEW_HOME | Out-Null
-          & "$dir\pxrd.exe" --version
+          & "$dir\xl-eyes.exe" --version
           if ($LASTEXITCODE -ne 0) { throw 'the installed copy does not start' }
-          & "$dir\pxrd.exe" selftest
+          & "$dir\xl-eyes.exe" selftest
           if ($LASTEXITCODE -ne 0) { throw 'the installed copy fails its selftest' }
-          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\pxrd-review.lnk'
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\xl-eyes.lnk'
           if (-not (Test-Path $lnk)) { throw 'no Start-menu entry' }
           $un = Get-ChildItem "$dir\unins*.exe" | Select-Object -First 1
           $p = Start-Process -FilePath $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           Start-Sleep -Seconds 5
-          if (Test-Path "$dir\pxrd.exe") { throw 'the uninstaller left the tool behind' }
+          if (Test-Path "$dir\xl-eyes.exe") { throw 'the uninstaller left the tool behind' }
           if (Test-Path $lnk) { throw 'the uninstaller left the Start-menu entry' }
           python packaging/package.py --sums
 
@@ -212,7 +212,7 @@ jobs:
           $zip = (Get-ChildItem dist\out\*.zip | Select-Object -First 1).FullName
           $to = Join-Path $env:RUNNER_TEMP 'unzipped here'
           Expand-Archive -Path $zip -DestinationPath $to
-          $exe = (Get-ChildItem "$to\*\pxrd.exe" | Select-Object -First 1).FullName
+          $exe = (Get-ChildItem "$to\*\xl-eyes.exe" | Select-Object -First 1).FullName
           if (-not (Test-Path (Join-Path (Split-Path $exe) 'READ ME FIRST.txt'))) { throw 'no read-me in the zip' }
           python packaging/smoke.py "$exe"
 
@@ -222,7 +222,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pxrd-review-${{ matrix.name }}
+          name: xl-eyes-${{ matrix.name }}
           path: dist/out/*
           if-no-files-found: error
           retention-days: 30
@@ -280,7 +280,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: got
-          pattern: pxrd-review-*
+          pattern: xl-eyes-*
           merge-multiple: true
 
       - name: Exactly the expected files, each matching its published SHA-256
@@ -292,7 +292,7 @@ jobs:
           if [ -z "$v" ]; then v=$(python3 packaging/package.py --print-version); echo "a rehearsal, for version $v"; fi
           cd got
           ls -la
-          for f in "pxrd-review-$v-windows-x64.zip" "pxrd-review-$v-windows-x64-setup.exe" "pxrd-review-$v-macos-arm64.dmg" "pxrd-review-$v-macos-x86_64.dmg"; do
+          for f in "xl-eyes-$v-windows-x64.zip" "xl-eyes-$v-windows-x64-setup.exe" "xl-eyes-$v-macos-arm64.dmg" "xl-eyes-$v-macos-x86_64.dmg"; do
             test -s "$f" || { echo "missing: $f"; exit 1; }
           done
           cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS-packaged.txt

@@ -106,7 +106,7 @@ class OneTool(unittest.TestCase):
 
     def test_every_module_the_tool_starts_itself_can_start_in_a_packaged_build(self):
         # `sys.executable -m <module>` works in an install for any module; in a packaged build only for exe.modules().
-        # A new self-invocation of a module the launcher does not know would work from pip and fail from pxrd.exe.
+        # A new self-invocation of a module the launcher does not know would work from pip and fail from xl-eyes.exe.
         import re
         found = {}
         pkg = os.path.join(self.ROOT, 'pxrd_review')
@@ -179,10 +179,10 @@ class FrozenUpdate(unittest.TestCase):
     """A packaged build is replaced by a download: never pip, never a restart, and main is not 'newer' for it."""
     RELEASE = {'tag_name': 'v99.0.0', 'html_url': 'https://github.com/x/releases/tag/v99.0.0', 'assets': [
         {'name': 'pxrd_review-99.0.0-py3-none-any.whl', 'browser_download_url': 'https://dl/whl'},
-        {'name': 'pxrd-review-99.0.0-windows-x64.zip', 'browser_download_url': 'https://dl/win.zip'},
-        {'name': 'pxrd-review-99.0.0-windows-x64-setup.exe', 'browser_download_url': 'https://dl/setup.exe'},
-        {'name': 'pxrd-review-99.0.0-macos-arm64.dmg', 'browser_download_url': 'https://dl/arm.dmg'},
-        {'name': 'pxrd-review-99.0.0-macos-x86_64.dmg', 'browser_download_url': 'https://dl/intel.dmg'}]}
+        {'name': 'xl-eyes-99.0.0-windows-x64.zip', 'browser_download_url': 'https://dl/win.zip'},
+        {'name': 'xl-eyes-99.0.0-windows-x64-setup.exe', 'browser_download_url': 'https://dl/setup.exe'},
+        {'name': 'xl-eyes-99.0.0-macos-arm64.dmg', 'browser_download_url': 'https://dl/arm.dmg'},
+        {'name': 'xl-eyes-99.0.0-macos-x86_64.dmg', 'browser_download_url': 'https://dl/intel.dmg'}]}
 
     def fetch(self, main='99.9.9', release=None):
         rel = self.RELEASE if release is None else release

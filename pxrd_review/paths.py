@@ -11,13 +11,13 @@ findable in every install mode, so an existing .mindat_key / .cache keeps workin
      not writability: per-user Pythons have a WRITABLE site-packages, and state
      scattered there would silently vanish on upgrade/reinstall.)
 
-A frozen build (the zipped-folder pxrd.exe, `pxrd_review.exe`) has no checkout and no site-packages:
+A frozen build (xl-eyes.exe / xl-eyes.app, `pxrd_review.exe`) has no checkout and no site-packages:
 its code sits read-only inside the bundle, so it always lands on 1 or 3.
 """
 import os, sys
 
 def frozen():
-    """True inside the frozen bundle (pxrd.exe): there `sys.executable` is the tool itself, not a Python."""
+    """True inside the frozen bundle (xl-eyes.exe): there `sys.executable` is the tool itself, not a Python."""
     return bool(getattr(sys, 'frozen', False))
 
 def repo_root():

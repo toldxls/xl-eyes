@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Turn a finished PyInstaller build (dist/) into what a reviewer downloads, in dist/out/:
 
-    Windows   pxrd-review-<version>-windows-x64.zip           the folder, with its read-me — unzip anywhere and run pxrd.exe
+    Windows   xl-eyes-<version>-windows-x64.zip           the folder, with its read-me — unzip anywhere and run xl-eyes.exe
               (the installer, -setup.exe, is made from the same folder by packaging/windows-installer.iss)
-    macOS     pxrd-review-<version>-macos-<arm64|x86_64>.dmg  the app, a shortcut to Applications, its read-me
+    macOS     xl-eyes-<version>-macos-<arm64|x86_64>.dmg  the app, a shortcut to Applications, its read-me
 
 and a SHA256SUMS file beside them. The names are the ones `pxrd_review.update.bundle_suffixes` looks for in a release.
 
@@ -36,13 +36,13 @@ def sha256(path):
 
 
 def windows(v):
-    src = os.path.join(DIST, 'pxrd-review')
-    if not os.path.isfile(os.path.join(src, 'pxrd.exe')):
+    src = os.path.join(DIST, 'xl-eyes')
+    if not os.path.isfile(os.path.join(src, 'xl-eyes.exe')):
         sys.exit('no build at %s — run pyinstaller packaging/pxrd.spec first' % src)
     with open(os.path.join(src, 'READ ME FIRST.txt'), 'w', encoding='utf-8', newline='\r\n') as f:
         f.write(readme('README-windows.txt', v))
-    out = os.path.join(OUT, 'pxrd-review-%s-windows-x64.zip' % v)
-    top = 'pxrd-review-%s' % v
+    out = os.path.join(OUT, 'xl-eyes-%s-windows-x64.zip' % v)
+    top = 'xl-eyes-%s' % v
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for d, dirs, files in os.walk(src):
             dirs.sort()
@@ -53,21 +53,21 @@ def windows(v):
 
 
 def macos(v):
-    app = os.path.join(DIST, 'pxrd-review.app')
+    app = os.path.join(DIST, 'xl-eyes.app')
     if not os.path.isdir(app):
         sys.exit('no build at %s — run pyinstaller packaging/pxrd.spec first' % app)
     arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
     stage = os.path.join(DIST, 'dmg')
     shutil.rmtree(stage, ignore_errors=True); os.makedirs(stage)
     # ditto keeps the bundle exactly (symlinks, permissions, the signature's extended attributes)
-    subprocess.run(['ditto', app, os.path.join(stage, 'pxrd-review.app')], check=True)
+    subprocess.run(['ditto', app, os.path.join(stage, 'xl-eyes.app')], check=True)
     os.symlink('/Applications', os.path.join(stage, 'Applications'))
     with open(os.path.join(stage, 'READ ME FIRST.txt'), 'w', encoding='utf-8') as f:
         f.write(readme('README-macos.txt', v))
-    out = os.path.join(OUT, 'pxrd-review-%s-macos-%s.dmg' % (v, arch))
+    out = os.path.join(OUT, 'xl-eyes-%s-macos-%s.dmg' % (v, arch))
     if os.path.exists(out):
         os.remove(out)
-    subprocess.run(['hdiutil', 'create', '-volname', 'pxrd-review %s' % v, '-srcfolder', stage, '-fs', 'HFS+', '-format', 'UDZO',
+    subprocess.run(['hdiutil', 'create', '-volname', 'xl-eyes %s' % v, '-srcfolder', stage, '-fs', 'HFS+', '-format', 'UDZO',
                     '-imagekey', 'zlib-level=9', '-ov', out], check=True, stdout=subprocess.DEVNULL)
     shutil.rmtree(stage, ignore_errors=True)
     return [out]

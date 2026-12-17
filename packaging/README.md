@@ -5,8 +5,8 @@ One folder per build, never one file.
 
 | system | what is made | from |
 |---|---|---|
-| Windows x64 | `pxrd-review-<v>-windows-x64.zip` (unzip, run `pxrd.exe`) and `…-windows-x64-setup.exe` (per-user installer) | `dist/pxrd-review/` |
-| macOS, Apple silicon / Intel | `pxrd-review-<v>-macos-arm64.dmg`, `…-macos-x86_64.dmg` | `dist/pxrd-review.app` |
+| Windows x64 | `xl-eyes-<v>-windows-x64.zip` (unzip, run `xl-eyes.exe`) and `…-windows-x64-setup.exe` (per-user installer) | `dist/xl-eyes/` |
+| macOS, Apple silicon / Intel | `xl-eyes-<v>-macos-arm64.dmg`, `…-macos-x86_64.dmg` | `dist/xl-eyes.app` |
 
 `.github/workflows/packaged-builds.yml` builds, tests and uploads all of them as the run's artifacts — on `main`,
 by hand, and on any branch named `packaging/…`.
@@ -55,7 +55,7 @@ unpacked and tested again, the disk image verified and run read-only.
 python -m venv .venv-build && . .venv-build/bin/activate          # Windows: .venv-build\Scripts\activate
 pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt
 pyinstaller packaging/pxrd.spec --noconfirm
-python packaging/smoke.py dist/pxrd-review.app/Contents/MacOS/pxrd # Windows: dist\pxrd-review\pxrd.exe
+python packaging/smoke.py dist/xl-eyes.app/Contents/MacOS/xl-eyes # Windows: dist\xl-eyes\xl-eyes.exe
 python packaging/package.py                                        # -> dist/out/
 ```
 
@@ -78,7 +78,7 @@ python packaging/package.py                                        # -> dist/out
 
 ## What a packaged build does differently
 
-- `pxrd.exe` with no arguments opens the review window; a folder dropped on it opens that folder.
+- `xl-eyes.exe` with no arguments opens the review window; a folder dropped on it opens that folder.
 - It starts its own modules (`-m pxrd_review.…`, the GUI's Rerun) and nothing else.
 - It never upgrades itself: the version chip compares with the latest RELEASE and links the download.
 - State (settings, caches, the Mindat key) is in `~/.pxrd_review`, never in the bundle.

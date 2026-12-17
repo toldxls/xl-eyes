@@ -2,8 +2,8 @@
 # PyInstaller spec for the packaged builds — one folder, never one file (a one-file exe unpacks itself to a temp
 # folder at every start: slow, and what antivirus heuristics dislike most).
 #
-#   Windows:  dist/pxrd-review/pxrd.exe  (+ _internal/)          -> the zip and the installer
-#   macOS:    dist/pxrd-review.app                               -> the .dmg
+#   Windows:  dist/xl-eyes/xl-eyes.exe  (+ _internal/)          -> the zip and the installer
+#   macOS:    dist/xl-eyes.app                               -> the .dmg
 #
 #   pip install . pyinstaller && pyinstaller packaging/pxrd.spec --noconfirm
 #
@@ -81,8 +81,8 @@ if sys.platform == 'win32':
             ffi=FixedFileInfo(filevers=nums, prodvers=nums, mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
             kids=[StringFileInfo([StringTable('040904B0', [
                       StringStruct('FileDescription', 'PXRD mineral-review tool'),
-                      StringStruct('FileVersion', VERSION), StringStruct('InternalName', 'pxrd'),
-                      StringStruct('OriginalFilename', 'pxrd.exe'), StringStruct('ProductName', 'pxrd-review'),
+                      StringStruct('FileVersion', VERSION), StringStruct('InternalName', 'xl-eyes'),
+                      StringStruct('OriginalFilename', 'xl-eyes.exe'), StringStruct('ProductName', 'xl-eyes'),
                       StringStruct('ProductVersion', VERSION)])]),
                   VarFileInfo([VarStruct('Translation', [1033, 1200])])])
         os.makedirs(os.path.join(SPECPATH, '..', 'build'), exist_ok=True)
@@ -96,23 +96,23 @@ if sys.platform == 'win32':
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
-    name='pxrd',
+    name='xl-eyes',
     # a console program on Windows: the sub-commands print, the review window's log is visible, and closing the
     # window stops the tool. On macOS the same binary runs windowless from the .app and prints in a terminal.
     console=(sys.platform != 'darwin'),
     upx=False,                       # packed binaries are a classic antivirus false positive
     version=version_file,
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='pxrd-review')
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='xl-eyes')
 
 if sys.platform == 'darwin':
     app = BUNDLE(
         coll,
-        name='pxrd-review.app',
+        name='xl-eyes.app',
         icon=None,
-        bundle_identifier='io.github.xl-eyes.pxrd-review',
+        bundle_identifier='io.github.toldxls.xl-eyes',
         version=VERSION,
         info_plist={'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,
-                    'CFBundleDisplayName': 'pxrd-review', 'NSHighResolutionCapable': True,
+                    'CFBundleDisplayName': 'xl-eyes', 'NSHighResolutionCapable': True,
                     'LSMinimumSystemVersion': '11.0'},
     )

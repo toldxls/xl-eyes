@@ -15,7 +15,7 @@ Why main and not only the releases: the recommended install line pulls main.zip,
 whatever main holds; the releases page lags it (and carries the hash-pinned wheel for those who
 want pip to verify the download).
 
-A PACKAGED build (the frozen pxrd.exe / pxrd-review.app, `paths.frozen()`) has no pip and cannot rewrite
+A PACKAGED build (the frozen xl-eyes.exe / xl-eyes.app, `paths.frozen()`) has no pip and cannot rewrite
 itself: it is replaced, not upgraded. There "newest" is the latest RELEASE alone (main has no download
 to offer), nothing is ever installed from here, and the chip, the panel and `pxrd update` name the
 download for this platform (`bundle`) or the release page.
