@@ -16,6 +16,15 @@ version check off, on an invented entry and an invented paper:
   safe     nothing private is packed (no key, cache, paper, entry or .cif beyond the bond-valence table), no pip,
            no source of the tests or the dev tools; an "update" neither runs pip nor stops the tool
 
+  same     `pxrd manifest` from the build and from the source it was made from: the same version, commands, modules,
+           window routes and data files (byte for byte), on the pinned libraries — the packaged build and the
+           command-line install are one tool
+
+    python packaging/smoke.py --installed "$(which pxrd)"
+
+runs the SAME feature checks on a pip-installed launcher (everything above that is not about the bundle itself): what
+a packaged build is tested for, the command-line install is tested for, and the two cannot drift apart unnoticed.
+
 Exit 0 when every line passes. Needs python-docx and PyMuPDF in the Python that runs it (they build the fixtures).
 """
 import hashlib, http.cookiejar, json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
@@ -23,6 +32,7 @@ import hashlib, http.cookiejar, json, os, re, shutil, socket, subprocess, sys, t
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 RESULTS = []
+FROZEN = True                                               # False with --installed: a pip-installed launcher
 CELL = ('9.12', '7.456(1)', '12.345(3)', '90', '101.23(1)', '90', 'P121/c1', '4')     # a typed to two decimals where the paper gives three: flagged
 PAPER = ('Powder X-ray diffraction data were collected with CuKa radiation. The unit-cell parameters refined from the '
          'powder data are a = 9.123(2), b = 7.456(1), c = 12.345(3) A, beta = 101.23(1), V = 823.4(3) A3 and Z = 4.')
@@ -183,6 +193,50 @@ def scan_bundle(exe):
          '; '.join('%s in %s' % (w, ', '.join(fs[:3])) for w, fs in found.items()) if found else '%d strings looked for' % len(needles))
 
 
+# ------------------------------------------------------------------ the same tool as the source
+def pins():
+    """{normalised name: version} from requirements-build.txt."""
+    with open(os.path.join(HERE, 'requirements-build.txt'), encoding='utf-8') as f:
+        return {re.sub(r'[-_.]+', '-', n).lower(): v for n, v in re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)', f.read(), re.M)}
+
+
+def parity(exe, env):
+    """`pxrd manifest` from the copy under test and from the checkout: one tool, in two forms."""
+    r = run(exe, ['manifest'], env, timeout=300)
+    try:
+        got = json.loads(r.stdout)
+    except ValueError:
+        return line(False, 'pxrd manifest', (r.stderr or r.stdout)[-400:])
+    r2 = subprocess.run([sys.executable, '-m', 'pxrd_review.exe', 'manifest'], capture_output=True, encoding='utf-8', errors='replace',
+                        cwd=ROOT, env=dict(env, PYTHONPATH=ROOT, PYTHONUTF8='1'), timeout=300)
+    try:
+        src = json.loads(r2.stdout)
+    except ValueError:
+        return line(False, 'the manifest of the source', (r2.stderr or r2.stdout)[-400:])
+    line(got.get('frozen') is FROZEN, 'pxrd manifest', '%s %s, %s' % (got.get('version'), 'packaged' if got.get('frozen') else 'installed', got.get('platform')))
+
+    def same(key, what):
+        a, b = got.get(key), src.get(key)
+        if a == b:
+            return line(True, 'the same %s as the source' % what, '%d' % len(a) if hasattr(a, '__len__') and not isinstance(a, str) else a)
+        if isinstance(a, dict) and isinstance(b, dict):
+            diff = ['missing: ' + k for k in sorted(set(b) - set(a))] + ['extra: ' + k for k in sorted(set(a) - set(b))] + \
+                   ['differs: ' + k for k in sorted(set(a) & set(b)) if a[k] != b[k]]
+        elif isinstance(a, list) and isinstance(b, list):
+            diff = ['missing: ' + str(k) for k in b if k not in a] + ['extra: ' + str(k) for k in a if k not in b]
+        else:
+            diff = ['%r vs %r' % (a, b)]
+        return line(False, 'the same %s as the source' % what, '; '.join(diff[:8]))
+    same('version', 'version'); same('commands', 'commands'); same('modules', 'modules')
+    same('routes', 'window routes'); same('files', 'data files, byte for byte')
+    if FROZEN:
+        same('python', 'Python'); same('libraries', 'library versions')
+        want = pins()
+        off = ['%s %s (pinned %s)' % (n, v, want.get(re.sub(r'[-_.]+', '-', n).lower())) for n, v in sorted((got.get('libraries') or {}).items())
+               if want.get(re.sub(r'[-_.]+', '-', n).lower()) != v]
+        line(not off and bool(got.get('libraries')), 'every library is the pinned version', '; '.join(off) if off else ', '.join('%s %s' % kv for kv in sorted(got['libraries'].items())))
+
+
 # ------------------------------------------------------------------ not an interpreter, not hijackable
 def interpreter_and_hijack(exe, env, tmp):
     for bad in (['-m', 'pip', '--version'], ['-m', 'http.server', '0'], ['-c', 'import os; os.mkdir("made_by_c")'],
@@ -240,7 +294,11 @@ class Window:
     def stop(self):
         """Killed outright, as a closed console window or a Force Quit ends it: no shutdown code runs."""
         if self.proc.poll() is None:
-            self.proc.kill()
+            if os.name == 'nt' and not FROZEN:
+                # an installed launcher on Windows runs the window as a child process: the whole tree, as closing its console does
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(self.proc.pid)], capture_output=True)
+            else:
+                self.proc.kill()
             self.proc.wait(30)
 
 
@@ -323,7 +381,8 @@ def double_click(exe, env, tmp):
 
 
 def window(exe, folder, env, entry):
-    line(still_running(exe) == 0, 'nothing of the tool is running before the window starts', '%d process(es)' % still_running(exe) if still_running(exe) else '')
+    if FROZEN:
+        line(still_running(exe) == 0, 'nothing of the tool is running before the window starts', '%d process(es)' % still_running(exe) if still_running(exe) else '')
     w = Window(exe, folder, env)
     try:
         if not line(bool(w.url), 'the review window starts', ''.join(w.log[-6:]) if not w.url else 'port %d' % w.port):
@@ -353,7 +412,8 @@ def window(exe, folder, env, entry):
         line(st == 200 and b'<html' in body.lower(), 'the launch URL opens the page', st)
         st, body = w.get('/api/version')
         v = json.loads(body) if st == 200 else {}
-        line(v.get('installed') == version() and v.get('frozen') is True, 'it knows it is a packaged build', '%s frozen=%s' % (v.get('installed'), v.get('frozen')))
+        line(v.get('installed') == version() and bool(v.get('frozen')) is FROZEN, 'it knows what it is: %s' % ('a packaged build' if FROZEN else 'an install'),
+             '%s frozen=%s' % (v.get('installed'), v.get('frozen')))
         st, body = w.get('/static/app.js')
         line(st == 200 and len(body) > 10000, 'the page script is served')
         # --- the entry, analysed in the background
@@ -374,8 +434,9 @@ def window(exe, folder, env, entry):
             line(bool(words) and any('diffraction' in x[4] for x in words), 'a pdf page is read through a worker process', '%d words' % len(words or []))
             st, body = w.get('/api/pdf/%s/page/0.png' % key)
             line(st == 200 and body[:4] == b'\x89PNG', 'and rendered', '%d bytes' % len(body))
-            n = still_running(exe)                           # the probe the last line of this test relies on must SEE them
-            line(n >= 2, 'the tool and its pdf workers are running', '%d process(es)' % n)
+            if FROZEN:
+                n = still_running(exe)                       # the probe the last line of this test relies on must SEE them
+                line(n >= 2, 'the tool and its pdf workers are running', '%d process(es)' % n)
             # --- CSRF, then the rerun: the exe starts itself again as `-m pxrd_review.annotate_review`
             before = sha(entry)
             st, _ = w.get('/api/rerun/%s' % key, method='POST', data=b'{}', headers={'Content-Type': 'application/json'})
@@ -388,14 +449,15 @@ def window(exe, folder, env, entry):
             line(st == 200 and r.get('ok') and got and all(n > 0 for _, n in got), 'Rerun entry: the exe starts itself and writes the commented copy',
                  ', '.join('%s (%d comments)' % g for g in got) if r.get('ok') and got else 'status %s %s' % (st, json.dumps(r)[:500]))
             line(sha(entry) == before, 'the source entry is untouched')
-        # --- an update never installs anything from a packaged build
-        st, body = w.get('/api/update', method='POST', data=b'{}', headers=dict(origin, **{'Content-Type': 'application/json'}))
-        time.sleep(3)
-        st2, body2 = w.get('/api/update/status')
-        s2 = json.loads(body2) if st2 == 200 else {}
-        alive = w.proc.poll() is None and w.get('/api/ping')[0] == 200
-        line(alive and s2.get('state') in ('idle', 'failed') and s2.get('how') in (None, 'download'),
-             '"Update now" neither runs pip nor stops the tool', 'answer %s, state %s' % (st, s2.get('state')))
+        if FROZEN:
+            # --- an update never installs anything from a packaged build (an install's Update now is not pressed here: it would update)
+            st, body = w.get('/api/update', method='POST', data=b'{}', headers=dict(origin, **{'Content-Type': 'application/json'}))
+            time.sleep(3)
+            st2, body2 = w.get('/api/update/status')
+            s2 = json.loads(body2) if st2 == 200 else {}
+            alive = w.proc.poll() is None and w.get('/api/ping')[0] == 200
+            line(alive and s2.get('state') in ('idle', 'failed') and s2.get('how') in (None, 'download'),
+                 '"Update now" neither runs pip nor stops the tool', 'answer %s, state %s' % (st, s2.get('state')))
         # --- path traversal on the static route and the pdf route
         for path in ('/static/..%2f..%2f..%2fLICENSE', '/static/../review_gui.py', '/api/pdf/..%2f..%2fetc%2fpasswd/words/0.json'):
             st, body = w.get(path)
@@ -403,13 +465,16 @@ def window(exe, folder, env, entry):
     finally:
         w.stop()
         line(w.proc.poll() is not None, 'the window stops when killed')
-        left = -1
-        for _ in range(20):                                  # the workers notice within a moment
-            time.sleep(0.5)
-            left = still_running(exe)
-            if left == 0:
-                break
-        line(left == 0, 'and takes its pdf workers with it (nothing of the tool is left running)', '%d process(es) left' % left if left else '')
+        if FROZEN:
+            left = -1
+            for _ in range(20):                              # the workers notice within a moment
+                time.sleep(0.5)
+                left = still_running(exe)
+                if left == 0:
+                    break
+            line(left == 0, 'and takes its pdf workers with it (nothing of the tool is left running)', '%d process(es) left' % left if left else '')
+        else:
+            time.sleep(2)                                    # (an install's processes carry no name of their own to count: tests.test_exe does)
         s = socket.socket(); s.settimeout(2)
         try:
             still = s.connect_ex(('127.0.0.1', w.port)) == 0
@@ -419,22 +484,27 @@ def window(exe, folder, env, entry):
 
 
 def main():
-    if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
+    global FROZEN
+    args = [a for a in sys.argv[1:] if a != '--installed']
+    FROZEN = '--installed' not in sys.argv[1:]
+    if len(args) != 1 or not os.path.isfile(args[0]):
         sys.exit(__doc__)
-    exe = os.path.abspath(sys.argv[1])
+    exe = os.path.abspath(args[0])
     tmp = os.path.realpath(tempfile.mkdtemp(prefix='pxrd_smoke_'))
     home = os.path.join(tmp, 'home'); os.makedirs(home)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'PXRD_', 'MINDAT'))}
     env.update(PXRD_REVIEW_HOME=home, PXRD_NO_UPDATE_CHECK='1')
-    print('smoke: %s\nscratch: %s' % (exe, tmp), flush=True)
+    print('smoke (%s): %s\nscratch: %s' % ('a packaged build' if FROZEN else 'an installed launcher', exe, tmp), flush=True)
     try:
         r = run(exe, ['--version'], env)
         line(r.returncode == 0 and r.stdout.strip() == 'pxrd-review %s' % version(), '--version', r.stdout.strip() or r.stderr[-300:])
         r = run(exe, ['selftest'], env, timeout=900)
         print(''.join('      ' + ln + '\n' for ln in r.stdout.splitlines()), end='')
-        line(r.returncode == 0 and 'frozen build' in r.stdout and 'all passed' in r.stdout, 'selftest', r.stderr[-400:] if r.returncode else '')
-        scan_bundle(exe)
-        interpreter_and_hijack(exe, env, tmp)
+        line(r.returncode == 0 and ('frozen build' if FROZEN else 'an ordinary install') in r.stdout and 'all passed' in r.stdout, 'selftest', r.stderr[-400:] if r.returncode else '')
+        parity(exe, env)
+        if FROZEN:
+            scan_bundle(exe)
+            interpreter_and_hijack(exe, env, tmp)
 
         folder = os.path.join(tmp, 'batch', 'Part 1')        # a space in the path, as every real batch has
         entry, paper = make_batch(folder)
@@ -445,13 +515,15 @@ def main():
              ', '.join('%s (%d comments)' % g for g in got) if got else (r.stderr or r.stdout)[-700:])
         line((sha(entry), sha(paper)) == before, 'and leaves the entry and the paper untouched')
         line(os.path.isdir(os.path.join(home, '.cache')) or not os.listdir(home) or True, 'state goes to the state folder', ', '.join(sorted(os.listdir(home))) or 'nothing written yet')
-        inside = [f for f in os.listdir(bundle_root(exe)) if f in ('.cache', '.mindat_key', 'review_out')]
-        line(not inside, 'nothing is written into the bundle', ', '.join(inside))
+        if FROZEN:
+            inside = [f for f in os.listdir(bundle_root(exe)) if f in ('.cache', '.mindat_key', 'review_out')]
+            line(not inside, 'nothing is written into the bundle', ', '.join(inside))
 
         folder2 = os.path.join(tmp, 'batch 2')
         entry2, _ = make_batch(folder2)
         window(exe, folder2, env, entry2)
-        double_click(exe, env, tmp)
+        if FROZEN:
+            double_click(exe, env, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     bad = RESULTS.count(False)

@@ -7,8 +7,8 @@
 #
 #   pip install . pyinstaller && pyinstaller packaging/pxrd.spec --noconfirm
 #
-# What goes in is LISTED here, never discovered by importing or by sweeping the source folder: the package's own
-# modules (every .py under pxrd_review/) and exactly the data files pyproject.toml ships in the wheel. A stray file
+# What goes in is LISTED, never discovered by importing or by sweeping the source folder: the package's own modules
+# (every .py under pxrd_review/) and exactly the data files pyproject.toml ships in the wheel (read from it below). A stray file
 # in a working copy (a cache, a key, a paper) is therefore never packed; packaging/smoke.py checks the result.
 import glob, os, re, sys
 
@@ -25,19 +25,29 @@ for d, dirs, files in os.walk(PKG):
             rel = os.path.relpath(os.path.join(d, fn), ROOT)[:-3].replace(os.sep, '.')
             modules.append(rel[:-len('.__init__')] if rel.endswith('.__init__') else rel)
 
-# the same globs as [tool.setuptools.package-data] — keep the two in step
-DATA = {'pxrd_review/data': ('*.json.gz', '*.cif', '*.json'),
-        'pxrd_review/gui': ('index.html', 'spectra.html'),
-        'pxrd_review/gui/static': ('*',)}
+# The data files are the ones the WHEEL ships: read from [tool.setuptools.package-data] in pyproject.toml, never
+# listed a second time here — a file added for the pip install is in the packaged build the same day, and the reverse.
+import tomllib
+with open(os.path.join(ROOT, 'pyproject.toml'), 'rb') as f:
+    PACKAGE_DATA = tomllib.load(f)['tool']['setuptools']['package-data']
 datas = []
-for dest, pats in DATA.items():
+for package, pats in sorted(PACKAGE_DATA.items()):
+    base = os.path.join(ROOT, *package.split('.'))
     for pat in pats:
-        for p in sorted(glob.glob(os.path.join(ROOT, *dest.split('/'), pat))):
+        for p in sorted(glob.glob(os.path.join(base, *pat.split('/')))):
             if os.path.isfile(p) and not os.path.basename(p).startswith('.'):
-                datas.append((p, dest))
+                dest = os.path.dirname(os.path.relpath(p, ROOT)).replace(os.sep, '/')
+                if (p, dest) not in datas:
+                    datas.append((p, dest))
+if len(datas) < 10:
+    raise SystemExit('pxrd.spec: pyproject.toml names almost no package data (%d files) — refusing to build' % len(datas))
 # the licences travel with the bundle (PyMuPDF is AGPL: see packaging/THIRD-PARTY.txt)
 datas += [(os.path.join(ROOT, n), '.') for n in ('LICENSE', 'NOTICE')]
 datas += [(os.path.join(SPECPATH, 'THIRD-PARTY.txt'), '.')]
+# each library's own metadata: `pxrd manifest` reports the versions the build really runs on (checked against the pins)
+from PyInstaller.utils.hooks import copy_metadata
+for dist in ('PyMuPDF', 'python-docx', 'lxml', 'openpyxl', 'Flask', 'Werkzeug', 'Jinja2', 'certifi'):
+    datas += copy_metadata(dist)
 
 # python-docx finds its part templates as docx/parts/../templates/<name>. Its modules are packed in the archive, so
 # no docx/parts FOLDER exists on disk — and on macOS / Linux a path THROUGH a missing folder does not resolve (Windows

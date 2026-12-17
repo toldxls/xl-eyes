@@ -9,4 +9,5 @@ the real CLI (pxrd_review/cli.py)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pxrd_review.cli import main
-main()
+if __name__ == '__main__':          # guarded: a worker process started from here re-imports this script, and must not run the command again
+    main()

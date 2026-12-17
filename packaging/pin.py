@@ -90,7 +90,17 @@ def main():
         for n, v, h in bad:
             print('%s: PINS says %s, the file says %s' % (n, v, h))
         print('requirements-build.txt %s' % ('is out of step with PINS' if bad else 'matches PINS (%d packages)' % len(have)))
-        return 1 if bad else 0
+        # a library the pip install depends on must be in the packaged build too: a dependency added to pyproject.toml
+        # and not pinned here would be a feature the command-line install has and the packaged one lacks
+        with open(os.path.join(os.path.dirname(HERE), 'pyproject.toml'), encoding='utf-8') as f:
+            block = re.search(r'^dependencies\s*=\s*\[(.*?)^\]', f.read(), re.M | re.S)
+        wanted = re.findall(r'^\s*["\']([A-Za-z0-9_.-]+)', block.group(1) if block else '', re.M)
+        norm = lambda n: re.sub(r'[-_.]+', '-', n).lower()
+        missing = [n for n in wanted if norm(n) not in have]
+        if not wanted:
+            print('pyproject.toml: no dependencies read — the check cannot vouch for the pins'); return 1
+        print('pyproject.toml: %d dependencies, %s' % (len(wanted), 'all pinned' if not missing else 'NOT pinned for the packaged build: ' + ', '.join(missing)))
+        return 1 if bad or missing else 0
     lines = ['# Written by packaging/pin.py — do not edit by hand. Every package of a packaged build, one version each,',
              '# with the SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure Python; CPython 3.12).',
              '#   pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt', '']

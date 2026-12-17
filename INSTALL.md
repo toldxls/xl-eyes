@@ -299,6 +299,10 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
    shasum -a 256 /tmp/src.zip
    ```
 
+   Publishing starts **Actions > Packaged builds** on the tag: the Windows zip / installer and the two macOS
+   disk images are built, tested, and attached to the release by that run — only if every job passed
+   (`packaging/README.md`). Nothing to upload by hand; wait for it to go green before announcing the release.
+
 7. **Verify what you actually published** — the check that catches every mistake above at once:
    ```
    gh release view v<version> --json assets -q '.assets[].name'    # the NEW wheel + SHA256SUMS.txt

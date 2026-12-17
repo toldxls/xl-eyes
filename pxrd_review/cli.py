@@ -61,6 +61,8 @@ long module paths, or ports.
                                    calculated constituents, optics, bond-valence set, powder table
     pxrd update [--check] [--release]  is a newer version on GitHub? install it (the GUI's version
                                    chip, top right, turns amber when there is one)
+    pxrd selftest                  is this copy of the tool whole? (modules, data files, libraries, pdf workers)
+    pxrd manifest                  what this copy is: commands, modules, window routes, data files (JSON)
     pxrd epma <entry.docx> --check | pxrd epma --check "Microprobe analysis … : formula"
                                    replicate an ICDD entry's published formula from its Analysis field
                                    and report the coefficients / constituents that do not follow
@@ -308,10 +310,16 @@ def main():
         from pxrd_review import __version__
         print('pxrd-review %s' % __version__); raise SystemExit(0)
     sub, rest = sys.argv[1], sys.argv[2:]
-    if sub not in MODULE:
+    # `selftest` (is this copy whole?) and `manifest` (what is in it): the same two answers from a pip install and from a
+    # packaged build. They live in pxrd_review.exe and run, like every command, as a module in a process of their own —
+    # selftest starts the pdf workers, and a worker re-imports the script it was started from.
+    own = sub in ('selftest', 'manifest')
+    if not own and sub not in MODULE:
         print("pxrd: unknown command %r\n" % sub); _usage(2)
 
-    if sub in NEEDS_FOLDER:
+    if own:
+        args = [sub] + rest
+    elif sub in NEEDS_FOLDER:
         folder, passthru = _resolve_folder(sub, rest)
         args = ([folder] if folder else []) + _fix_entry_id(sub, passthru)
     elif sub == 'refresh':
@@ -334,12 +342,12 @@ def main():
         # the frozen build (pxrd.exe) has no Python to hand the module to: it IS the tool, and runs the module itself
         from pxrd_review import exe
         os.environ['PXRD_LAUNCHER'] = '1'
-        raise SystemExit(exe.run_module(MODULE[sub], args))
+        raise SystemExit(exe.main(args) if own else exe.run_module(MODULE[sub], args))
     # the child is a fresh interpreter: ensure the package is importable even when
     # not pip-installed (running via the repo's ./pxrd dev shim)
     os.environ['PYTHONPATH'] = P.repo_root() + os.pathsep + os.environ.get('PYTHONPATH', '')
     os.environ['PXRD_LAUNCHER'] = '1'       # tells `update` its parent is the pxrd launcher (Windows locks it)
-    argv = [sys.executable, '-m', MODULE[sub]] + args
+    argv = [sys.executable, '-m', 'pxrd_review.exe' if own else MODULE[sub]] + args
     if os.name == 'nt':
         # Windows exec* doesn't replace the process: it spawns a child while joining
         # argv WITHOUT quoting — a folder containing a space arrives split in two —

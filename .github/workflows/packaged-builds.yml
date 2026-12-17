@@ -7,8 +7,16 @@ name: Packaged builds
 # (packaging/smoke.py: it works, it is not a Python interpreter, nothing private is packed, the window
 # is closed to everything but its own page), and only then uploaded as the run's artifacts.
 #
+#
+# ONE TOOL, TWO FORMS. The command-line install (pip, `pxrd gui`) stays the reference: the `command-line` job
+# installs it as a new user's pip does and runs the SAME feature checks on it, on all three systems, and each
+# packaged build must report the same commands, modules, window routes and data files as the source.
+#
 # Runs on main, by hand (Actions > Packaged builds > Run workflow), and on any branch named
 # packaging/… — the way to try a change to the build without touching main.
+#
+# A RELEASE: when one is published, the builds are made from its tag, and only if every leg of every job
+# passed are they attached to it (the `attach` job) — a packaged file on a release page has been through all of it.
 
 on:
   push:
@@ -16,7 +24,12 @@ on:
     paths:
       - 'pxrd_review/**'
       - 'packaging/**'
+      - 'pyproject.toml'
+      - 'pxrd'
+      - 'tests/test_exe.py'
       - '.github/workflows/packaged-builds.yml'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -42,11 +55,24 @@ jobs:
       PXRD_NO_UPDATE_CHECK: '1'
       PYTHONUTF8: '1'
     steps:
+      # the data files are packed byte for byte as the wheel ships them: no line-ending conversion on checkout
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+
+      - name: The version is the release's (a release only)
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          v=$(python packaging/package.py --print-version)
+          test "v$v" = "$TAG" || { echo "the code says $v, the release is $TAG"; exit 1; }
 
       # Every wheel by version AND hash, binaries only: nothing is compiled here and nothing unpinned can arrive.
       # The tool itself is not installed — the spec reads the checkout.
@@ -55,6 +81,21 @@ jobs:
           python packaging/pin.py --check
           python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt
           python -m pip list
+
+      # The unit suite on exactly the libraries that are about to be frozen (the jsdom flows skip themselves).
+      # On Windows it informs for now: the suite has only ever been required to pass on Linux and macOS.
+      - name: Unit suite on the pinned libraries
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          export PXRD_REVIEW_HOME="$RUNNER_TEMP/unit-home"; mkdir -p "$PXRD_REVIEW_HOME"
+          python -c "
+          import sys, unittest
+          r = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover('tests', top_level_dir='.'))
+          assert r.testsRun > 0, 'no test ran'
+          print('%d tests ran, %d skipped' % (r.testsRun, len(r.skipped)))
+          sys.exit(0 if r.wasSuccessful() else 1)
+          "
 
       - name: Freeze
         run: pyinstaller packaging/pxrd.spec --noconfirm
@@ -187,3 +228,80 @@ jobs:
           path: dist/out/*
           if-no-files-found: error
           retention-days: 30
+
+  # The command-line install, as a new user gets it today (`pip install`, the libraries pip resolves now) — and
+  # the same feature checks the packaged builds pass. This is the form reviewers already have: it must keep working.
+  command-line:
+    name: command line (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      PXRD_NO_UPDATE_CHECK: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: pip install, as INSTALL.md says
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip list
+
+      - name: pxrd — the same checks as the packaged builds
+        shell: bash
+        run: |
+          pxrd --version
+          cd "$RUNNER_TEMP"                      # away from the checkout: the INSTALLED copy is the one under test
+          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
+
+  # A published release gets its packaged builds here, and only here: after every leg above passed on its tag.
+  attach:
+    name: attach to the release
+    if: github.event_name == 'release'
+    needs: [build, command-line]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: got
+          pattern: pxrd-review-*
+          merge-multiple: true
+
+      - name: Exactly the expected files, each matching its published SHA-256
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          cd got
+          ls -la
+          for f in "pxrd-review-$v-windows-x64.zip" "pxrd-review-$v-windows-x64-setup.exe" "pxrd-review-$v-macos-arm64.dmg" "pxrd-review-$v-macos-x86_64.dmg"; do
+            test -s "$f" || { echo "missing: $f"; exit 1; }
+          done
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS-packaged.txt
+          test "$(wc -l < SHA256SUMS-packaged.txt)" -eq 4
+          sha256sum --check --strict SHA256SUMS-packaged.txt
+          rm SHA256SUMS-windows-x64.txt SHA256SUMS-macos-*.txt
+
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" got/* --clobber
+

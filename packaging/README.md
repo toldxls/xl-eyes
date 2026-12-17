@@ -11,6 +11,44 @@ One folder per build, never one file.
 `.github/workflows/packaged-builds.yml` builds, tests and uploads all of them as the run's artifacts — on `main`,
 by hand, and on any branch named `packaging/…`.
 
+## One tool, two forms
+
+The command-line install (`pip install …`, `pxrd gui`) is the reference and stays supported: reviewers have it.
+A packaged build is the SAME code frozen, never a second edition. What keeps the two from drifting:
+
+- **Nothing is listed twice.** The spec packs every module under `pxrd_review/` and the data files named by
+  `[tool.setuptools.package-data]` in `pyproject.toml` — the table the wheel is built from. The exe's `-m` list is
+  `cli.MODULE`. A feature added for one form is in the other the same day.
+- **`pxrd manifest`** (both forms) prints what a copy is: version, commands, modules, window routes, every data
+  file's SHA-256, the libraries. `smoke.py` requires a build's manifest to equal its source's.
+- **The same checks on both.** `smoke.py --installed "$(which pxrd)"` runs the feature checks on a pip install; the
+  workflow's `command-line` job does it on Linux, Windows and macOS with the libraries pip resolves that day.
+- **Unit tests** (`tests.test_exe.OneTool`): a module the tool starts by itself must be startable in a packaged
+  build; a data file must be covered by a package-data pattern; `pin.py --check` fails when a dependency of
+  `pyproject.toml` is not pinned for the build.
+
+Adding a feature therefore needs nothing here — unless it adds a dependency (pin it: `pin.py`), a data file
+outside the package-data patterns (extend them in `pyproject.toml`), or starts a new module by itself
+(`cli.MODULE`).
+
+## A release
+
+Publishing a GitHub release runs the workflow on its tag. Only when every leg of `build` and `command-line`
+passed does the `attach` job add the four packaged files and `SHA256SUMS-packaged.txt` to the release — after
+checking that the code's version is the tag's, that exactly the expected files exist, and that each matches its
+SHA-256. So:
+
+1. release as INSTALL.md says (wheel, tag, `gh release create`);
+2. watch **Actions > Packaged builds** for that release: all jobs green, then the files appear on the release page;
+3. if a leg failed, nothing was attached — fix, and re-run the workflow for the release (`gh run rerun`).
+
+Checked on every build, as built: `selftest` (13), the manifest against the source and the pins, what is packed,
+the refusals, a planted module, a review written, the window's gate / CSRF / bind address / path handling, a pdf
+read and rendered in a worker, an entry rerun by the exe starting itself, an update that installs nothing, a kill
+that leaves no process, a double-click from a drive root; then the launch as a person makes it (LaunchServices /
+a console of its own), the unit suite on the pinned libraries, the installer installed and uninstalled, the zip
+unpacked and tested again, the disk image verified and run read-only.
+
 ## By hand
 
 ```

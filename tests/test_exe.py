@@ -99,6 +99,82 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(ran, [('pxrd_review.bands', ['CaCO3'])])
 
 
+class OneTool(unittest.TestCase):
+    """The packaged build and the command-line install are the same tool: what one can do the other can, and a change
+    that would part them fails here, on every platform, before a build is made."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_every_module_the_tool_starts_itself_can_start_in_a_packaged_build(self):
+        # `sys.executable -m <module>` works in an install for any module; in a packaged build only for exe.modules().
+        # A new self-invocation of a module the launcher does not know would work from pip and fail from pxrd.exe.
+        import re
+        found = {}
+        pkg = os.path.join(self.ROOT, 'pxrd_review')
+        for d, dirs, files in os.walk(pkg):
+            dirs[:] = [x for x in dirs if x != '__pycache__']
+            for fn in files:
+                if fn.endswith('.py'):
+                    with open(os.path.join(d, fn), encoding='utf-8') as f:
+                        for m in re.finditer(r"""sys\.executable\s*,\s*['"]-m['"]\s*,\s*(['"]([\w.]+)['"]|[\w.\[\]' ]+)""", f.read()):
+                            found.setdefault(m.group(2) or m.group(1).strip(), []).append(fn)
+        self.assertIn('pxrd_review.annotate_review', found)                  # the scan sees the GUI's Rerun
+        # the two that never run in a packaged build: the launcher's own spawn (frozen, it runs the module in process —
+        # test_the_launcher_runs_in_process_when_frozen) and pip (FrozenUpdate: a packaged build installs nothing)
+        guarded = {('cli.py', None), ('update.py', 'pip')}
+        for mod, where in sorted(found.items()):
+            for fn in where:
+                if (fn, None) in guarded or (fn, mod) in guarded:
+                    continue
+                self.assertIn(mod, exe.modules(), '%s starts `-m %s`, which a packaged build refuses: add it to cli.MODULE or guard it with paths.frozen()' % (fn, mod))
+
+    def test_selftest_and_manifest_run_as_a_process_of_their_own(self):
+        # selftest starts pdf workers, and a worker re-imports the script it was started from: never in the launcher itself
+        ran = []
+        with mock.patch.object(subprocess, 'run', side_effect=lambda argv, **k: ran.append(argv) or mock.Mock(returncode=0)), \
+                mock.patch.object(os, 'execv', side_effect=lambda exe_, argv: ran.append(argv) or (_ for _ in ()).throw(SystemExit(0))), \
+                mock.patch.object(exe, 'selftest', side_effect=AssertionError('ran in the launcher')), mock.patch.dict(os.environ, {}, clear=False):
+            for sub in ('selftest', 'manifest'):
+                sys.argv = ['pxrd', sub]
+                with self.assertRaises(SystemExit):
+                    cli.main()
+        self.assertEqual([a[1:] for a in ran], [['-m', 'pxrd_review.exe', 'selftest'], ['-m', 'pxrd_review.exe', 'manifest']])
+
+    def test_the_manifest_names_what_the_tool_is(self):
+        m = exe.manifest()
+        self.assertEqual(m['version'], __version__)
+        self.assertEqual(set(m['commands']), set(cli.MODULE) | {'selftest', 'manifest'})
+        for mod in exe.modules() | {'pxrd_review.exe', 'pxrd_review.paths'}:
+            self.assertIn(mod, m['modules'])
+        self.assertIn('GET /api/entries', m['routes']); self.assertIn('POST /api/rerun', m['routes'])
+        for f in ('gui/index.html', 'gui/static/app.js', 'data/symops.json.gz', 'data/bvparm2020.cif'):
+            self.assertRegex(m['files'].get(f, ''), r'^[0-9a-f]{64}$', f)
+        self.assertFalse(m['frozen'])
+        self.assertFalse([f for f in m['files'] if f.endswith(('.py', '.pyc'))])
+
+    @unittest.skipIf(sys.version_info < (3, 11), 'tomllib')
+    def test_every_data_file_is_shipped_by_the_wheel_and_so_by_the_packaged_build(self):
+        # pyproject's package-data is what pip installs AND what packaging/pxrd.spec packs (it reads the same table):
+        # a data file the code uses that no pattern there covers would be in a checkout and in neither of the two
+        import fnmatch, tomllib
+        with open(os.path.join(self.ROOT, 'pyproject.toml'), 'rb') as f:
+            pd = tomllib.load(f)['tool']['setuptools']['package-data']
+        pats = []
+        for package, globs in pd.items():
+            prefix = package.split('.', 1)[1].replace('.', '/') + '/' if '.' in package else ''
+            pats += [prefix + g for g in globs]
+        covered = lambda rel: any(fnmatch.fnmatch(rel, p) and rel.count('/') == p.count('/') for p in pats)
+        tracked = subprocess.run(['git', '-C', self.ROOT, 'ls-files', 'pxrd_review'], capture_output=True, text=True)
+        if tracked.returncode != 0 or not tracked.stdout.strip():
+            self.skipTest('not a git checkout')
+        files = [l[len('pxrd_review/'):] for l in tracked.stdout.splitlines() if not l.endswith('.py')]
+        self.assertGreater(len(files), 10)
+        self.assertEqual([f for f in files if not covered(f)], [], 'tracked under pxrd_review/ and shipped by no package-data pattern')
+
+    def test_the_dev_launcher_is_guarded(self):
+        with open(os.path.join(self.ROOT, 'pxrd'), encoding='utf-8') as f:
+            self.assertIn("if __name__ == '__main__':", f.read())
+
+
 class FrozenUpdate(unittest.TestCase):
     """A packaged build is replaced by a download: never pip, never a restart, and main is not 'newer' for it."""
     RELEASE = {'tag_name': 'v99.0.0', 'html_url': 'https://github.com/x/releases/tag/v99.0.0', 'assets': [

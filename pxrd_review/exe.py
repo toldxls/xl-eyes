@@ -3,14 +3,17 @@
     pxrd.exe                         double-clicked: the review window (`pxrd gui`), on its folder chooser
     pxrd.exe "C:\\…\\Part 1"           a folder dragged onto it: the review window on that folder
     pxrd.exe review "C:\\…\\Part 1"    every `pxrd` sub-command, as the installed launcher takes it
-    pxrd.exe selftest                is this copy whole? (data files, libraries, the pdf workers, its own relaunch)
+
+`pxrd selftest` (is this copy whole?) and `pxrd manifest` (what is in it) live here too, and the installed launcher
+answers them the same way: the packaged build and a pip install are ONE tool, and `manifest` is how a build proves it —
+the same commands, modules, window routes and data files, byte for byte (packaging/smoke.py compares the two).
 
 A frozen build has no Python beside it: `sys.executable` IS the tool. The code that starts one of its own modules in a
 fresh process — the GUI's Rerun (`annotate_review`), the relaunch after an update — does so as `<python> -m <module>`,
 so the exe answers that one form itself (`run_module`), and ONLY for the modules the launcher can start: it is not a
 Python interpreter, and `pxrd.exe -m pip`, `-m http.server` or `-c "…"` are refused.
 
-Nothing here runs in an ordinary install except `selftest`, which is harmless anywhere.
+Nothing here but `selftest` and `manifest` runs in an ordinary install.
 """
 import os, sys
 
@@ -105,6 +108,8 @@ def main(argv=None):
             print('pxrd: this is the review tool, not a Python interpreter (%s is not a command)' % argv[0], file=sys.stderr); code = 2
         elif argv and argv[0] == 'selftest':
             code = selftest()
+        elif argv and argv[0] == 'manifest':
+            code = print_manifest()
         else:
             from pxrd_review import cli
             if not argv:
@@ -125,6 +130,48 @@ def main(argv=None):
         traceback.print_exc(); code = 1
     _hold(code, log)
     return code or 0
+
+
+# ------------------------------------------------------------------ manifest
+LIBRARIES = ('PyMuPDF', 'python-docx', 'lxml', 'openpyxl', 'Flask', 'Werkzeug', 'Jinja2', 'certifi')
+
+
+def manifest():
+    """What this copy of the tool IS, in a form two copies can be compared by: its version, the launcher's commands,
+    every module, every route of the window, every data file with its SHA-256, the libraries it runs on. A packaged
+    build and the source it was made from must give the same answer (the libraries apart, for an unpinned install)."""
+    import hashlib, importlib.metadata, pkgutil, platform
+    import pxrd_review
+    from pxrd_review import cli, paths as P
+    from pxrd_review.gui import review_gui as G
+    pkg = os.path.dirname(os.path.abspath(pxrd_review.__file__))
+    files = {}
+    for d, dirs, names in os.walk(pkg):
+        dirs[:] = sorted(x for x in dirs if x != '__pycache__' and not x.startswith('.'))
+        for fn in sorted(names):
+            if fn.startswith('.') or fn.endswith(('.py', '.pyc', '.pyo')):
+                continue
+            path = os.path.join(d, fn)
+            with open(path, 'rb') as f:
+                files[os.path.relpath(path, pkg).replace(os.sep, '/')] = hashlib.sha256(f.read()).hexdigest()
+    libs = {}
+    for name in LIBRARIES:
+        try:
+            libs[name] = importlib.metadata.version(name)
+        except Exception:
+            libs[name] = None
+    routes = sorted('%s %s' % (','.join(sorted(r.methods - {'HEAD', 'OPTIONS'})), r.rule) for r in G.app.url_map.iter_rules())
+    return {'version': pxrd_review.__version__, 'frozen': P.frozen(), 'platform': sys.platform, 'machine': platform.machine(),
+            'python': platform.python_version(),
+            'commands': sorted(cli.MODULE) + ['manifest', 'selftest'],
+            'modules': ['pxrd_review'] + sorted(m.name for m in pkgutil.walk_packages(pxrd_review.__path__, prefix='pxrd_review.')),
+            'routes': routes, 'files': files, 'libraries': libs}
+
+
+def print_manifest(out=None):
+    import json
+    print(json.dumps(manifest(), indent=1, sort_keys=True), file=out or sys.stdout)
+    return 0
 
 
 # ------------------------------------------------------------------ selftest
