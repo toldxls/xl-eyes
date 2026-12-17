@@ -25,7 +25,9 @@ def frozen():
 # in it was imported in place of the library. The module is run by name from a one-line start that first drops that
 # entry ('' is what `-c` puts there); everything else about it is `-m` (it runs as __main__, its exit code is its own,
 # a worker process re-imports it by name).
-_START = ("import sys, runpy; sys.path[:] = [p for p in sys.path if p]; m = sys.argv[1]; del sys.argv[0]; "
+# The path is cleaned BEFORE anything but `sys` (a built-in) is imported: `import sys, runpy` on one line imported a
+# runpy.py lying in the batch folder on Python 3.9 and 3.10 (later versions keep runpy frozen inside the interpreter).
+_START = ("import sys; sys.path[:] = [p for p in sys.path if p]; import runpy; m = sys.argv[1]; del sys.argv[0]; "
           "runpy.run_module(m, run_name='__main__', alter_sys=True)")
 
 def module_argv(module):
