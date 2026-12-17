@@ -363,7 +363,8 @@ class Stage(unittest.TestCase):
             S.launch_finish(st, relaunch=[os.path.join(self.box, 'xl-eyes.exe'), 'gui'], env_extra={'PXRD_GUI_PORT': '8123'})
             with open(os.path.join(self.box, S.STAGE, S.LOCK)) as f:
                 self.assertEqual(f.read(), str(os.getppid()))                     # handed on: marked with the finish step's process
-            self.assertTrue(S.stager_alive(os.path.join(self.box, S.STAGE)))
+        with mock.patch.object(S, '_MINE', set()):
+            self.assertTrue(S.stager_alive(os.path.join(self.box, S.STAGE)))      # in use for as long as that process runs
         cmd, kw = started.call_args[0][0], started.call_args[1]
         self.assertEqual(cmd[:3], [st['new_exe'], 'update', '--finish'])
         self.assertEqual(cmd[cmd.index('--pid') + 1], str(os.getpid()))
@@ -446,6 +447,22 @@ class Processes(unittest.TestCase):
         self.assertFalse(S.alive(p.pid))
         for bad in (0, -1, None, 'x'):
             self.assertFalse(S.alive(bad))
+
+    @unittest.skipIf(os.name == 'nt', 'Windows keeps no ended process waiting for its parent')
+    def test_a_tool_that_has_ended_has_closed_whether_or_not_its_parent_has_collected_it(self):
+        p = subprocess.Popen([sys.executable, '-c', 'pass'])
+        try:
+            for _ in range(200):                             # ended, and not collected: this test has not waited for it
+                state = subprocess.run(['ps', '-o', 'stat=', '-p', str(p.pid)], capture_output=True, text=True).stdout.strip()
+                if state.startswith('Z'):
+                    break
+                time.sleep(0.02)
+            self.assertTrue(state.startswith('Z'), state)
+            os.kill(p.pid, 0)                                # it still answers the plain question …
+            self.assertFalse(S.alive(p.pid))                 # … and is not running
+            self.assertTrue(S._wait_gone(p.pid, 0.5))
+        finally:
+            p.wait()
 
     def test_another_window_is_a_process_of_this_copy_outside_this_family(self):
         exe = '/Applications/xl-eyes.app/Contents/MacOS/xl-eyes'; me = os.getpid()

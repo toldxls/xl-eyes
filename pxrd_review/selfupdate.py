@@ -124,10 +124,21 @@ def alive(pid):
             k.CloseHandle(h)
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except OSError:
+        return True
+    # it answers — but a process that has ENDED and whose parent has not collected it yet (a zombie) answers too, for as
+    # long as the parent takes. It runs nothing and holds no file: for an update it has closed. (The finish step once
+    # waited its whole patience for a tool that had already gone, and changed nothing.)
+    try:
+        ps = '/bin/ps' if os.path.exists('/bin/ps') else 'ps'
+        r = subprocess.run([ps, '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True, timeout=10)
+        state = (r.stdout or '').strip()
+        if r.returncode == 0 and state:
+            return not state.startswith('Z')
+        return r.returncode == 0                            # no such line: it went between the two questions
+    except (OSError, subprocess.SubprocessError):
         return True
 
 

@@ -307,6 +307,9 @@ def live(artifact, older, tmp):
          'the older copy (%s) sees %s and can update itself' % (old_v, want), {k: resv.get(k) for k in ('newest', 'newer', 'update_name', 'error')})
     code, r = page.get('/api/update', method='POST')
     line(code == 200 and r.get('ok'), 'Update now is accepted', r)
+    # whoever starts the tool collects it when it ends — the Finder, a shell: at once. This script is that parent here.
+    import threading
+    threading.Thread(target=win.wait, daemon=True).start()
     end = time.time() + 900; now = None; last = {}
     while time.time() < end:
         code, st = page.get('/api/update/status', wait=0)
