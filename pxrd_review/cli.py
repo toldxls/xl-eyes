@@ -59,8 +59,11 @@ long module paths, or ports.
                                    Iobs/ΣIcalc and dobs against their groups
     pxrd paper <paper.pdf>             what the Tables mode reads from a paper: the analytical table, basis,
                                    calculated constituents, optics, bond-valence set, powder table
-    pxrd update [--check] [--release]  is a newer version on GitHub? install it (the GUI's version
-                                   chip, top right, turns amber when there is one)
+    pxrd update [--check] [--force] [--main]
+                                   is a newer RELEASE on GitHub? install its wheel, checked against its SHA-256
+                                   (the GUI's version chip, top right, turns amber when there is one); --force
+                                   puts the latest release back over this copy; --main is the development
+                                   branch, unreleased work, for trying a fix when asked to
     pxrd selftest                  is this copy of the tool whole? (modules, data files, libraries, pdf workers)
     pxrd manifest                  what this copy is: commands, modules, window routes, data files (JSON)
     pxrd epma <entry.docx> --check | pxrd epma --check "Microprobe analysis … : formula"
@@ -345,9 +348,10 @@ def main():
         raise SystemExit(exe.main(args) if own else exe.run_module(MODULE[sub], args))
     # the child is a fresh interpreter: ensure the package is importable even when
     # not pip-installed (running via the repo's ./pxrd dev shim)
-    os.environ['PYTHONPATH'] = P.repo_root() + os.pathsep + os.environ.get('PYTHONPATH', '')
+    os.environ['PYTHONPATH'] = P.clean_pythonpath(P.repo_root())
     os.environ['PXRD_LAUNCHER'] = '1'       # tells `update` its parent is the pxrd launcher (Windows locks it)
-    argv = [sys.executable, '-m', 'pxrd_review.exe' if own else MODULE[sub]] + args
+    # never `python -m`: the folder the command is typed in is a batch, and must not be a place modules are loaded from
+    argv = P.module_argv('pxrd_review.exe' if own else MODULE[sub]) + args
     if os.name == 'nt':
         # Windows exec* doesn't replace the process: it spawns a child while joining
         # argv WITHOUT quoting — a folder containing a space arrives split in two —
@@ -361,7 +365,7 @@ def main():
         except KeyboardInterrupt:
             rc = 130
         raise SystemExit(rc)
-    os.execv(sys.executable, argv)      # POSIX: true exec — keeps Ctrl-C wired
+    os.execv(argv[0], argv)             # POSIX: true exec — keeps Ctrl-C wired
 
 if __name__ == '__main__':
     main()

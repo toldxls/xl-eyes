@@ -1625,7 +1625,7 @@ def _annotate_cmd(extra):
     """annotate_review invocation that feeds the triage sidecar (comment-only:
     suppress dismissed, fold notes, override Accept). No --force, so manual edits
     in an existing output are preserved (refresh-in-place)."""
-    cmd = [sys.executable, '-m', 'pxrd_review.annotate_review', STATE['folder'], '--triage', _triage_path()]
+    cmd = P.module_argv('pxrd_review.annotate_review') + [STATE['folder'], '--triage', _triage_path()]
     # the rerun is a fresh process that indexes on its own: it must read the papers this index paired from (a source pool
     # above a docx-only folder, or --pdf-root) and write where the GUI reads — else every entry is annotated 'no .pdf'
     if STATE.get('pdf_root'):
@@ -1649,8 +1649,7 @@ def _run_annotate(cmd):
         # PYTHONUTF8: on Windows a PIPED child otherwise encodes stdout as cp1252 and
         # the checks' λ/α/→ output raises UnicodeEncodeError — every rerun would fail;
         # decode our end as UTF-8 to match (errors='replace': never crash on output).
-        env = {**os.environ, 'PYTHONPATH': P.repo_root() + os.pathsep + os.environ.get('PYTHONPATH', ''),
-               'PYTHONUTF8': '1'}
+        env = {**os.environ, 'PYTHONPATH': P.clean_pythonpath(P.repo_root()), 'PYTHONUTF8': '1'}
         try:
             r = subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace',
                                cwd=P.repo_root(), env=env, timeout=1800)
@@ -2173,8 +2172,9 @@ _GUI_PORT = None
 
 @app.route('/api/update', methods=['POST'])
 def api_update():
-    """Update now: pull the checkout or pip-install main, then restart this server with the same
-    token and port so the open tab reconnects. Refused when GitHub holds nothing newer."""
+    """Update now: pull the checkout, or pip-install the latest release's wheel by its SHA-256, then restart this
+    server with the same token and port so the open tab reconnects. Refused when GitHub holds nothing newer. A packaged
+    build installs nothing (update.gui_update): its page opens the download instead."""
     st = UPD.status(); res = st.get('result') or {}
     if not st.get('checkout') and not res.get('newer'):
         return jsonify({'ok': False, 'error': 'nothing newer on GitHub'}), 409
@@ -4685,6 +4685,14 @@ def _main(ap, args):
         except ValueError:
             _grace = 90
         threading.Thread(target=lambda: _auto_exit_watchdog(_grace), daemon=True).start()
+    # http.server asks for the machine's full host name while it binds (socket.getfqdn — a reverse lookup of
+    # 127.0.0.1). On some networks that takes half a minute, and the browser tab opened above sat on a port that was
+    # bound but not yet listening. The name is never used here: bind without asking.
+    import http.server, socketserver
+    def _bind_without_lookup(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+    http.server.HTTPServer.server_bind = _bind_without_lookup
     # 127.0.0.1 bind keeps it off the network; debug OFF (no code-exec debugger).
     app.run(host='127.0.0.1', port=port, debug=False)
 

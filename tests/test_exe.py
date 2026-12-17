@@ -53,12 +53,31 @@ class Dispatch(unittest.TestCase):
         self.addCleanup(setattr, cli, 'USE_CWD', True)
         with mock.patch.object(cli, 'main', side_effect=lambda: seen.append((list(sys.argv[1:]), cli.USE_CWD))):
             with tempfile.TemporaryDirectory() as d:
+                d = os.path.realpath(d)
                 _quiet(exe.main, [d])
                 _quiet(exe.main, ['review', d])
                 _quiet(exe.main, ['gui'])
                 self.assertEqual(seen, [(['gui', d], True), (['review', d], True), (['gui'], True)])     # typed: the working folder counts
                 _quiet(exe.main, [])
                 self.assertEqual(seen[-1], (['gui'], False))                                           # double-clicked: it does not
+                # a bare word is a COMMAND even when the folder it is typed in holds one of that name (a Review/ beside
+                # the entries opened the window on it) — a dropped folder always arrives as a full path
+                cwd = os.getcwd(); self.addCleanup(os.chdir, cwd); os.chdir(d)
+                for word in ('review', 'tables', 'update', 'notes'):
+                    os.mkdir(os.path.join(d, word))
+                    _quiet(exe.main, [word])
+                    self.assertEqual(seen[-1][0], [word], word)
+                os.chdir(cwd)
+
+    def test_a_modules_own_exit_code_comes_back(self):
+        # the window's Rerun reads ok / failed from it: a failed annotate_review must not come back as 0
+        with mock.patch('runpy.run_module', side_effect=SystemExit(7)):
+            self.assertEqual(_quiet(exe.main, ['-m', 'pxrd_review.bands'])[0], 7)
+        with mock.patch('runpy.run_module', side_effect=SystemExit('could not write the copy')):
+            rc, _, err = _quiet(exe.main, ['-m', 'pxrd_review.annotate_review', 'x'])
+            self.assertEqual(rc, 1); self.assertIn('could not write', err)
+        with mock.patch('runpy.run_module', return_value={}):
+            self.assertEqual(_quiet(exe.main, ['-m', 'pxrd_review.bands'])[0], 0)
 
     def test_a_double_click_never_looks_through_the_working_folder(self):
         # from the Finder the working folder is '/': the launcher must go straight to the remembered folder or the chooser
@@ -82,10 +101,33 @@ class Dispatch(unittest.TestCase):
             rc, _, err = _quiet(exe.main, ['gui'])
         self.assertEqual(rc, 1); self.assertIn('boom', err)
 
-    def test_nothing_is_held_or_logged_outside_a_frozen_build(self):
-        with mock.patch('builtins.input', side_effect=AssertionError('asked for a key')), mock.patch.object(subprocess, 'run', side_effect=AssertionError('alert')):
-            exe._hold(1); exe._hold(0, 'x.log')
-        self.assertIsNone(exe._windowless_log([]))
+    def test_a_failure_is_held_only_in_a_window_of_its_own(self):
+        # (the stand-ins RECORD: _hold swallows what its key-press and its alert raise, so one that raised proved nothing)
+        asked, alerts = [], []
+        with mock.patch('builtins.input', side_effect=lambda *a: asked.append(a) or ''), \
+                mock.patch.object(subprocess, 'run', side_effect=lambda *a, **k: alerts.append(a)):
+            exe._hold(1); exe._hold(1, None, False); exe._hold(0, 'x.log', True); exe._hold(None, None, True)
+            self.assertEqual((asked, alerts), ([], []))              # a success, or a console shared with a shell: nothing
+            exe._hold(1, None, True)
+            self.assertEqual((len(asked), alerts), (1, []))          # its own console: one key press, no alert
+            exe._hold(3, '/tmp/pxrd.log', False)
+            self.assertEqual(len(asked), 1); self.assertEqual(len(alerts), 1)      # no console at all (the macOS app): the alert names the log
+            self.assertIn('/tmp/pxrd.log', alerts[0][0]); self.assertEqual(alerts[0][0][0], 'osascript')
+        self.assertIsNone(exe._windowless_log([]))                   # not a packaged build: nothing is redirected
+        self.assertFalse(exe._own_console() and os.name != 'nt')
+
+    def test_the_frozen_entry_takes_only_multiprocessings_own_commands(self):
+        # PyInstaller's freeze_support runs whatever follows -c when it merely STARTS like the resource tracker's line
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pxrd_entry', os.path.join(OneTool.ROOT, 'packaging', 'pxrd_entry.py'))
+        entry = importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+        for ok in (['-B', '-S', '-I', '-c', 'from multiprocessing.resource_tracker import main;main(12)'], ['--multiprocessing-fork', 'tracker_fd=13', 'pipe_handle=21'],
+                   ['--multiprocessing-fork', 'parent_pid=4321', 'pipe_handle=456'], [], ['gui', '/x'], ['-m', 'pxrd_review.bands', 'CaCO3']):
+            self.assertIsNone(entry._foreign_command(ok), ok)
+        for bad in (['-B', '-S', '-I', '-c', 'from multiprocessing.resource_tracker import main;import os'], ['-c', 'print(1)'],
+                    ['-B', '-c', 'from multiprocessing.resource_tracker import main;main(1)', 'x'], ['x', '-c', 'from multiprocessing.resource_tracker import main;main(1)'],
+                    ['--multiprocessing-fork', 'a=1;b'], ['gui', '--multiprocessing-fork', 'a=1'], ['--multiprocessing-fork']):
+            self.assertIsNotNone(entry._foreign_command(bad), bad)
 
     def test_the_launcher_runs_in_process_when_frozen(self):
         ran = []
@@ -104,52 +146,109 @@ class OneTool(unittest.TestCase):
     that would part them fails here, on every platform, before a build is made."""
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    def test_every_module_the_tool_starts_itself_can_start_in_a_packaged_build(self):
-        # `sys.executable -m <module>` works in an install for any module; in a packaged build only for exe.modules().
-        # A new self-invocation of a module the launcher does not know would work from pip and fail from xl-eyes.exe.
-        import re
-        found = {}
+    def _sources(self):
         pkg = os.path.join(self.ROOT, 'pxrd_review')
         for d, dirs, files in os.walk(pkg):
             dirs[:] = [x for x in dirs if x != '__pycache__']
             for fn in files:
                 if fn.endswith('.py'):
                     with open(os.path.join(d, fn), encoding='utf-8') as f:
-                        for m in re.finditer(r"""sys\.executable\s*,\s*['"]-m['"]\s*,\s*(['"]([\w.]+)['"]|[\w.\[\]' ]+)""", f.read()):
-                            found.setdefault(m.group(2) or m.group(1).strip(), []).append(fn)
-        self.assertIn('pxrd_review.annotate_review', found)                  # the scan sees the GUI's Rerun
-        # the two that never run in a packaged build: the launcher's own spawn (frozen, it runs the module in process —
-        # test_the_launcher_runs_in_process_when_frozen) and pip (FrozenUpdate: a packaged build installs nothing)
-        guarded = {('cli.py', None), ('update.py', 'pip')}
-        for mod, where in sorted(found.items()):
-            for fn in where:
-                if (fn, None) in guarded or (fn, mod) in guarded:
-                    continue
-                self.assertIn(mod, exe.modules(), '%s starts `-m %s`, which a packaged build refuses: add it to cli.MODULE or guard it with paths.frozen()' % (fn, mod))
+                        yield os.path.relpath(os.path.join(d, fn), pkg).replace(os.sep, '/'), f.read()
+
+    def test_every_module_the_tool_starts_itself_can_start_in_a_packaged_build(self):
+        # The tool starts its own modules through paths.module_argv(), and nowhere else. In an install any module starts;
+        # a packaged build starts only exe.modules(): a new self-start of a module the launcher does not know would work
+        # from pip and fail from xl-eyes.exe.
+        import re
+        started, uses = {}, set()
+        for rel, text in self._sources():
+            for m in re.finditer(r"""module_argv\(\s*['"]([\w.]+)['"]""", text):
+                started.setdefault(m.group(1), []).append(rel)
+            if re.search(r'sys\.(_base_)?executable', text):
+                uses.add(rel)
+        self.assertIn('pxrd_review.annotate_review', started)                # the scan sees the GUI's Rerun …
+        self.assertIn('pxrd_review.gui.review_gui', started)                 # … and the relaunch after an update
+        for mod, where in sorted(started.items()):
+            for rel in where:
+                if rel == 'cli.py' and mod == 'pxrd_review.exe':
+                    continue             # `pxrd selftest` / `manifest`: a packaged build answers them in exe.main before cli is reached
+                self.assertIn(mod, exe.modules(), '%s starts %s, which a packaged build refuses: add it to cli.MODULE or guard it with paths.frozen()' % (rel, mod))
+        # every other way to start a Python (sys.executable with -m, -c, a script, a shell line) is a file on this short
+        # list, each for a stated reason: a new one has to come here and say why it is not module_argv()
+        allowed = {'paths.py':           'module_argv itself',
+                   'update.py':          'pip (never when frozen: FrozenUpdate) and the folder beside the exe',
+                   'exe.py':             "selftest's probes of what the exe REFUSES",
+                   'gui/review_gui.py':  'the exe stamps the GUI cache; no process is started with it'}
+        self.assertEqual(sorted(uses - set(allowed)), [], 'sys.executable is used here: start a module with paths.module_argv(), or add the file above with its reason')
+
+    def test_a_module_in_the_working_folder_is_never_imported(self):
+        # the folder a command is typed in is a batch someone sent: `python -m` put it first on the import path
+        with tempfile.TemporaryDirectory() as trap:
+            marker = os.path.join(trap, 'IMPORTED')
+            for name in ('json.py', 're.py', 'runpy.py', 'docx.py', 'sitecustomize.py'):
+                with open(os.path.join(trap, name), 'w', encoding='utf-8') as f:
+                    f.write('open(%r, "a").write(__name__ + "\\n")\n' % marker)
+            env = dict(os.environ, PYTHONPATH=P.clean_pythonpath(self.ROOT), PXRD_NO_UPDATE_CHECK='1', PYTHONUTF8='1')
+            r = subprocess.run(P.module_argv('pxrd_review.bands') + ['CaCO3'], cwd=trap, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr[-400:]); self.assertIn('CO3', r.stdout)
+            self.assertFalse(os.path.exists(marker), 'imported from the working folder: ' + (open(marker).read() if os.path.exists(marker) else ''))
+            # and the module still runs as __main__ with its own arguments and exit code
+            r = subprocess.run(P.module_argv('pxrd_review.update') + ['--no-such-flag'], cwd=trap, env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=120)
+            self.assertEqual(r.returncode, 2); self.assertIn('pxrd update', r.stderr)
+        with mock.patch.dict(os.environ, {'PYTHONPATH': os.pathsep.join(['', '/a', ' ', '/b', ''])}):
+            self.assertEqual(P.clean_pythonpath('/root'), os.pathsep.join(['/root', '/a', '/b']))      # an empty entry is "the current folder"
+        with mock.patch.object(P, 'frozen', return_value=True):
+            self.assertEqual(P.module_argv('pxrd_review.bands'), [sys.executable, '-m', 'pxrd_review.bands'])
 
     def test_selftest_and_manifest_run_as_a_process_of_their_own(self):
         # selftest starts pdf workers, and a worker re-imports the script it was started from: never in the launcher itself
         ran = []
         with mock.patch.object(subprocess, 'run', side_effect=lambda argv, **k: ran.append(argv) or mock.Mock(returncode=0)), \
                 mock.patch.object(os, 'execv', side_effect=lambda exe_, argv: ran.append(argv) or (_ for _ in ()).throw(SystemExit(0))), \
-                mock.patch.object(exe, 'selftest', side_effect=AssertionError('ran in the launcher')), mock.patch.dict(os.environ, {}, clear=False):
+                mock.patch.object(exe, 'selftest', side_effect=AssertionError('ran in the launcher')), mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(sys, 'argv', ['pxrd']):
             for sub in ('selftest', 'manifest'):
-                sys.argv = ['pxrd', sub]
+                sys.argv[:] = ['pxrd', sub]
                 with self.assertRaises(SystemExit):
                     cli.main()
-        self.assertEqual([a[1:] for a in ran], [['-m', 'pxrd_review.exe', 'selftest'], ['-m', 'pxrd_review.exe', 'manifest']])
+        self.assertEqual([a[-2:] for a in ran], [['pxrd_review.exe', 'selftest'], ['pxrd_review.exe', 'manifest']])
+        self.assertTrue(all(a[0] == sys.executable and '-m' not in a for a in ran))    # started without the working folder on the path
 
     def test_the_manifest_names_what_the_tool_is(self):
+        import hashlib, pkgutil, pxrd_review
         m = exe.manifest()
         self.assertEqual(m['version'], __version__)
         self.assertEqual(set(m['commands']), set(cli.MODULE) | {'selftest', 'manifest'})
-        for mod in exe.modules() | {'pxrd_review.exe', 'pxrd_review.paths'}:
-            self.assertIn(mod, m['modules'])
+        # EVERY module, as a walk of the package finds them — not a list the function chose
+        self.assertEqual(m['modules'], ['pxrd_review'] + sorted(x.name for x in pkgutil.walk_packages(pxrd_review.__path__, prefix='pxrd_review.')))
         self.assertIn('GET /api/entries', m['routes']); self.assertIn('POST /api/rerun', m['routes'])
+        # every data file, by its CONTENT
+        pkg = os.path.join(self.ROOT, 'pxrd_review')
         for f in ('gui/index.html', 'gui/static/app.js', 'data/symops.json.gz', 'data/bvparm2020.cif'):
-            self.assertRegex(m['files'].get(f, ''), r'^[0-9a-f]{64}$', f)
+            with open(os.path.join(pkg, *f.split('/')), 'rb') as fh:
+                self.assertEqual(m['files'].get(f), hashlib.sha256(fh.read()).hexdigest(), f)
+        tracked = subprocess.run(['git', '-C', self.ROOT, 'ls-files', 'pxrd_review'], capture_output=True, text=True)
+        if tracked.returncode == 0 and tracked.stdout.strip():
+            want = sorted(l[len('pxrd_review/'):] for l in tracked.stdout.splitlines() if not l.endswith('.py'))
+            self.assertEqual(sorted(f for f in m['files'] if f in want), want)                 # none of the shipped files is left out
         self.assertFalse(m['frozen'])
         self.assertFalse([f for f in m['files'] if f.endswith(('.py', '.pyc'))])
+        # the code: one digest of every .py, that moves when a line of any module does
+        self.assertEqual(m['code'], exe.source_digest(pkg)); self.assertRegex(m['code'], r'^[0-9a-f]{64}$')
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, 'sub'))
+            for rel, text in (('a.py', 'x = 1\n'), ('sub/b.py', 'y = 2\n'), ('data.json', '{}')):
+                with open(os.path.join(d, *rel.split('/')), 'w') as fh:
+                    fh.write(text)
+            one = exe.source_digest(d)
+            with open(os.path.join(d, 'data.json'), 'w') as fh:
+                fh.write('{"changed": 1}')
+            self.assertEqual(exe.source_digest(d), one)                                        # data is not code
+            with open(os.path.join(d, 'sub', 'b.py'), 'w') as fh:
+                fh.write('y = 3\n')
+            self.assertNotEqual(exe.source_digest(d), one)
+        self.assertEqual(os.path.realpath(m['package']), os.path.realpath(pkg))
+        self.assertEqual(set(m['libraries']), set(exe.LIBRARIES))
 
     @unittest.skipIf(sys.version_info < (3, 11), 'tomllib')
     def test_every_data_file_is_shipped_by_the_wheel_and_so_by_the_packaged_build(self):
@@ -180,8 +279,15 @@ class OneTool(unittest.TestCase):
         self.assertRegex(__version__, r'^\d+\.\d+\.\d+((a|b|rc)\d+)?$')         # what vtuple and the release gate can order
 
     def test_the_dev_launcher_is_guarded(self):
+        # every call at the top level of the script is under `if __name__ == '__main__':` — a worker re-imports it
+        import ast
         with open(os.path.join(self.ROOT, 'pxrd'), encoding='utf-8') as f:
-            self.assertIn("if __name__ == '__main__':", f.read())
+            tree = ast.parse(f.read())
+        loose = [n for n in tree.body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and getattr(n.value.func, 'id', '') == 'main']
+        self.assertEqual(loose, [], 'main() is called outside the guard')
+        guards = [n for n in tree.body if isinstance(n, ast.If) and '__main__' in ast.dump(n.test)]
+        self.assertEqual(len(guards), 1)
+        self.assertTrue(any(isinstance(x, ast.Expr) and isinstance(x.value, ast.Call) and getattr(x.value.func, 'id', '') == 'main' for x in guards[0].body))
 
 
 class FrozenUpdate(unittest.TestCase):
@@ -215,7 +321,10 @@ class FrozenUpdate(unittest.TestCase):
 
     def test_main_is_not_newer_for_a_packaged_build(self):
         old = {'tag_name': 'v0.0.1', 'assets': []}
-        self.assertTrue(U.check(self.fetch(release=old))['newer'])                              # a git checkout (this one): it follows main
+        with mock.patch.object(U, 'checkout', return_value='/a/checkout'):
+            self.assertTrue(U.check(self.fetch(release=old))['newer'])                          # a git checkout: it follows main
+        with mock.patch.object(U, 'checkout', return_value=None):
+            self.assertFalse(U.check(self.fetch(release=old))['newer'])                         # an install: the release alone
         with mock.patch.object(P, 'frozen', return_value=True):
             r = U.check(self.fetch(release=old))
             self.assertEqual((r['newer'], r['newest']), (False, '0.0.1'))                       # packaged: the release alone
@@ -237,9 +346,40 @@ class FrozenUpdate(unittest.TestCase):
         self.assertNotIn('pip', st['pip']); self.assertEqual(st['command'], U.RELEASES_URL)
         self.assertNotIn('frozen', U.status())                                 # an ordinary install says nothing of it
 
+    def test_the_window_route_installs_nothing_either(self):
+        # POST /api/update on a packaged build with a newer release on offer: no pip, no helper script, no exit — the
+        # answer says "download" (the smoke test cannot seed a newer release, so the route is tried here)
+        from pxrd_review.gui import review_gui as G
+        saved = dict(U._run); self.addCleanup(lambda: U._run.update(saved))
+        U._run.update(state='idle', log='', rc=None, how=None)
+        keep = (G._ALLOWED_HOSTS, G._AUTH_TOKEN); G._ALLOWED_HOSTS, G._AUTH_TOKEN = set(), None
+        self.addCleanup(lambda: setattr(G, '_ALLOWED_HOSTS', keep[0]) or setattr(G, '_AUTH_TOKEN', keep[1]))
+        status = {'status': 'done', 'installed': '0.1.0', 'checkout': None, 'frozen': True, 'result': {'newer': True, 'newest': '99.0.0'}}
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(G.UPD, 'status', return_value=status), \
+                mock.patch.object(U.subprocess, 'run', side_effect=AssertionError('ran')), mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('spawned')), \
+                mock.patch.object(U.os, '_exit', side_effect=AssertionError('exit')), mock.patch.object(U.threading, 'Thread', side_effect=AssertionError('worked')):
+            r = G.app.test_client().post('/api/update')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.get_json()['state'], r.get_json()['how']), ('failed', 'download'))
+
+    def test_the_download_matches_the_form_that_is_running(self):
+        # an installed Windows copy has its uninstaller beside it and is offered the installer; an unzipped one, the zip
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.sys, 'platform', 'win32'):
+            with mock.patch.object(U, '_beside_exe', return_value=['xl-eyes.exe', '_internal', 'unins000.exe', 'unins000.dat']):
+                self.assertEqual(U.check(self.fetch())['bundle'], 'https://dl/setup.exe')
+            with mock.patch.object(U, '_beside_exe', return_value=['xl-eyes.exe', '_internal', 'READ ME FIRST.txt']):
+                self.assertEqual(U.check(self.fetch())['bundle'], 'https://dl/win.zip')
+                only_setup = dict(self.RELEASE, assets=[a for a in self.RELEASE['assets'] if not a['name'].endswith('.zip')])
+                self.assertEqual(U.check(self.fetch(release=only_setup))['bundle'], 'https://dl/setup.exe')   # the other form rather than none
+            none = dict(self.RELEASE, assets=[a for a in self.RELEASE['assets'] if 'windows' not in a['name']])
+            self.assertIsNone(U.check(self.fetch(release=none))['bundle'])
+            nourl = dict(self.RELEASE, assets=[{'name': 'xl-eyes-99.0.0-windows-x64.zip'}])
+            self.assertIsNone(U.check(self.fetch(release=nourl))['bundle'])                      # an asset without an address is no download
+
     def test_the_command_line_names_the_download(self):
         info = lambda: dict(U.check(self.fetch()))
-        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.sys, 'platform', 'win32'):
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.sys, 'platform', 'win32'), \
+                mock.patch.object(U, '_beside_exe', return_value=['unins000.exe']):
             got = info()
             with mock.patch.object(U, 'check', return_value=got), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')), \
                     mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('pip in a window')):
@@ -249,8 +389,12 @@ class FrozenUpdate(unittest.TestCase):
                     self.assertIn('https://dl/setup.exe', out); self.assertIn('packaged build', out)
                     self.assertNotIn('installing', out)
             with mock.patch.object(U, 'check', return_value=dict(got, newer=False, newest=__version__)), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')):
-                rc, out, _ = _quiet(U.main, ['--force'])
-                self.assertEqual(rc, 0); self.assertIn('up to date', out)
+                for argv in (['--force'], ['--check'], ['--main', '--force']):
+                    rc, out, _ = _quiet(U.main, argv)
+                    self.assertEqual(rc, 0, argv); self.assertIn('up to date', out)          # up to date and --check: 0, never "newer"
+            with mock.patch.object(U, 'check', return_value=dict(got, bundle=None)), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')):
+                rc, out, _ = _quiet(U.main, [])
+                self.assertIn(got['release_url'], out); self.assertIn('no packaged build for this system', out)   # no file for this system: the page, and it says so
 
 
 @unittest.skipIf(os.name == 'nt', 'the liveness probe is POSIX (os.kill(pid, 0)); packaging/smoke.py checks Windows on the build')
@@ -271,14 +415,20 @@ class WorkersFollowTheTool(unittest.TestCase):
             self.assertNotEqual(worker, p.pid)
             os.kill(worker, 0)                                   # alive, and idle
             p.kill(); p.wait(20)
+            def alive(pid):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    return True
+                # exited but not yet collected (no init to reap it, in a container): gone, not alive
+                st = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+                return not st.startswith('Z') if st else False
             gone = False
             for _ in range(60):
-                try:
-                    os.kill(worker, 0)
-                except ProcessLookupError:
+                if not alive(worker):
                     gone = True; break
-                except PermissionError:
-                    pass
                 time.sleep(0.25)
             if not gone:
                 os.kill(worker, signal.SIGKILL)
@@ -286,7 +436,21 @@ class WorkersFollowTheTool(unittest.TestCase):
         finally:
             if p.poll() is None:
                 p.kill()
+            p.wait(20)
             p.stdout.close()
+
+    def test_the_pool_of_one_follows_the_tool_too(self):
+        # a call retried after a crash runs in a pool of its own: its worker must carry the same watch
+        from pxrd_review.gui import _pdf_worker as PW
+        made = []
+        class Pool:
+            def __init__(self, **kw): made.append(kw)
+            def submit(self, fn, *a): raise RuntimeError('not run here')
+            def shutdown(self, **kw): pass
+            _processes = {}
+        with mock.patch.object(PW, 'ProcessPoolExecutor', Pool):
+            self.assertEqual(PW._run_alone(os.getpid, (), 'default', 5), 'default')
+        self.assertIs(made[0].get('initializer'), PW._follow_parent)
 
 
 if __name__ == '__main__':

@@ -49,11 +49,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [InstallDelete]
-; an upgrade replaces the bundle whole: a library file the new version no longer ships must not linger beside it
-Type: filesandordirs; Name: "{app}\_internal"
+; an upgrade replaces the bundle whole: a library file the new version no longer ships must not linger beside it.
+; ONLY where an earlier xl-eyes is: a folder picked by hand may hold another program's _internal.
+Type: filesandordirs; Name: "{app}\_internal"; Check: EarlierCopyHere
 
 [Files]
 Source: "..\dist\xl-eyes\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\installer\READ ME.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\xl-eyes"; Filename: "{app}\xl-eyes.exe"; WorkingDir: "{app}"; Comment: "PXRD mineral-review tool"
@@ -61,3 +63,9 @@ Name: "{autodesktop}\xl-eyes"; Filename: "{app}\xl-eyes.exe"; WorkingDir: "{app}
 
 [Run]
 Filename: "{app}\xl-eyes.exe"; Description: "Open xl-eyes now"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function EarlierCopyHere(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\xl-eyes.exe'));
+end;

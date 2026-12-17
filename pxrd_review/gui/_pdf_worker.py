@@ -24,15 +24,19 @@ def _follow_parent():
     itself, but a tool that is KILLED (its window closed, Force Quit, a terminate) runs no shutdown — and an idle worker
     waits on a queue it holds open itself, so it never saw the tool go: each one stayed, with its MuPDF, until logout.
     The worker watches the tool's process instead and stops with it, however it ended."""
-    parent = mp.parent_process()
-    if parent is None:
-        return
-    def watch():
-        try:
-            parent.join()
-        finally:
-            os._exit(0)
-    threading.Thread(target=watch, daemon=True, name='pxrd-parent-watch').start()
+    try:
+        parent = mp.parent_process()
+        if parent is None:
+            return
+        def watch():
+            try:
+                parent.join()
+            except Exception:
+                return                  # the watch itself failed: the worker goes on as it did before there was one
+            os._exit(0)                 # join() returned: the tool is gone
+        threading.Thread(target=watch, daemon=True, name='pxrd-parent-watch').start()
+    except Exception:
+        pass                            # an initializer that raises breaks the whole pool: never for a safeguard
 
 
 def _pool_get():

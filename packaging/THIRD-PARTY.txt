@@ -1,34 +1,44 @@
-xl-eyes — packaged build: what is inside, and under which licence
-====================================================================
+xl-eyes @VERSION@ — packaged build: what is inside, and under which licence
+===========================================================================
 
-This folder (xl-eyes.exe + _internal on Windows, xl-eyes.app on macOS) is the PXRD review tool
-frozen together with the Python runtime and the libraries it needs, so that it runs without a
-Python installation. The tool's own code is MIT-licensed (see LICENSE); its source, and the
-recipe this build was made with (packaging/pxrd.spec, .github/workflows/packaged-builds.yml),
-are public:
+This download (xl-eyes.exe + _internal on Windows, xl-eyes.app on macOS) is the PXRD review tool frozen
+together with the Python runtime and the libraries it needs, so that it runs without a Python
+installation. The tool's own code is MIT-licensed (LICENSE, beside this file). Its source, and the
+recipe this build was made with (packaging/pxrd.spec, .github/workflows/packaged-builds.yml), are public:
 
-    https://github.com/toldxls/xl-eyes
+    https://github.com/toldxls/xl-eyes        (the tag v@VERSION@ is this build's source)
 
-Bundled components (each under its own licence):
+BECAUSE THIS BUILD CONTAINS PyMuPDF AND MuPDF, IT IS DISTRIBUTED UNDER THE GNU AFFERO GENERAL PUBLIC
+LICENSE, VERSION 3. The full text is in  licenses/AGPL-3.0.txt . Anyone who receives the build may have
+its complete corresponding source, which is:
 
-  Python runtime        PSF License
-  PyMuPDF / MuPDF       GNU AGPL-3.0 (or a commercial licence from Artifex)      <-- read below
-  python-docx           MIT
-  lxml                  BSD-3-Clause   (bundles libxml2 / libxslt, MIT)
-  Flask, Werkzeug,
-  Jinja2, MarkupSafe,
-  itsdangerous, click,
-  blinker               BSD-3-Clause
-  openpyxl, et-xmlfile  MIT
-  certifi               MPL-2.0
-  typing_extensions     PSF License
-  PyInstaller bootloader  GPL-2.0 with the bootloader exception (it may be shipped with any program)
+    the tool        https://github.com/toldxls/xl-eyes/archive/refs/tags/v@VERSION@.zip
+    PyMuPDF @PYMUPDF@   https://files.pythonhosted.org/packages/source/p/pymupdf/pymupdf-@PYMUPDF@.tar.gz
+    MuPDF @MUPDF@     https://mupdf.com/downloads/archive/mupdf-@MUPDF@-source.tar.gz
 
-PyMuPDF is licensed under the GNU Affero General Public License, version 3. Because this build
-CONTAINS PyMuPDF, the build as a whole is distributed under the terms of the AGPL-3.0: anyone who
-receives it may have the complete corresponding source — which is the public repository above
-(the tool, MIT, a licence compatible with the AGPL) together with PyMuPDF's own source
-(https://github.com/pymupdf/PyMuPDF). Nothing in the build is modified from those sources.
-The full text of the AGPL-3.0: https://www.gnu.org/licenses/agpl-3.0.txt
+Nothing in the build is modified from those sources. (PyMuPDF and MuPDF are also offered by Artifex under
+a commercial licence; this build uses the AGPL.) The data tables the tool ships — the Mindat snapshot, the
+bond-valence parameters, the band windows — keep their own terms: see NOTICE.
+
+Python libraries in this build (version, licence as each declares it; each one's own licence file is in
+licenses/<name>/):
+
+@LIBRARIES@
+
+Also inside, each under its own licence:
+
+  Python @PYTHON@ runtime      PSF License Agreement — licenses/Python-LICENSE.*
+  OpenSSL                     Apache License 2.0 — licenses/Apache-2.0.txt
+  MuPDF @MUPDF@                AGPL-3.0, and inside it FreeType, HarfBuzz, OpenJPEG, libjpeg, jbig2dec,
+                              Little CMS, zlib, brotli and (where built in) Tesseract and Leptonica — their
+                              notices are in MuPDF's source archive above (COPYING, thirdparty/)
+  libxml2, libxslt (in lxml)  MIT — listed in licenses/lxml/
+  libffi, Expat               MIT
+  bzip2, zlib                 BSD-style / zlib licence
+  XZ Utils (liblzma)          0BSD / public domain
+  SQLite                      public domain
+  mpdecimal                   BSD-2-Clause
+  Microsoft Visual C++ runtime (Windows only)   redistributed under Microsoft's terms for the runtime
+  PyInstaller bootloader      GPL-2.0-or-later with the bootloader exception (it may be shipped with any program)
 
 See NOTICE (beside this file) for the data-provenance statement of the tables the tool ships.

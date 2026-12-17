@@ -149,7 +149,10 @@ class FolderGuard(unittest.TestCase):
         try:
             G.STATE.update(folder=self.batch, out_dir=os.path.join(self.batch, 'review_out'), pdf_root=None)
             cmd = G._annotate_cmd(['--id', 'I000001'])
-            self.assertEqual(cmd[1:], ['-m', 'pxrd_review.annotate_review', self.batch, '--triage', os.path.join(self.batch, 'review_out', 'triage.json'), '--id', 'I000001'])
+            from pxrd_review import paths as P
+            start = P.module_argv('pxrd_review.annotate_review')             # the module by name, without the working folder on its path
+            self.assertEqual(cmd[:len(start)], start); self.assertNotIn('-m', start)
+            self.assertEqual(cmd[len(start):], [self.batch, '--triage', os.path.join(self.batch, 'review_out', 'triage.json'), '--id', 'I000001'])
             pool = os.path.join(self.tmp, 'shared'); out = os.path.join(self.tmp, 'elsewhere')
             G.STATE.update(pdf_root=pool, out_dir=out)                       # papers paired from a pool above the folder, outputs kept elsewhere
             cmd = G._annotate_cmd([])

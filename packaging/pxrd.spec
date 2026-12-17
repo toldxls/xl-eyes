@@ -5,10 +5,12 @@
 #   Windows:  dist/xl-eyes/xl-eyes.exe  (+ _internal/)          -> the zip and the installer
 #   macOS:    dist/xl-eyes.app                               -> the .dmg
 #
-#   pip install . pyinstaller && pyinstaller packaging/pxrd.spec --noconfirm
+#   pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt
+#   pyinstaller packaging/pxrd.spec --noconfirm
 #
-# What goes in is LISTED, never discovered by importing or by sweeping the source folder: the package's own modules
-# (every .py under pxrd_review/) and exactly the data files pyproject.toml ships in the wheel (read from it below). A stray file
+# What goes in: every .py under pxrd_review/ (the package's modules, walked) and exactly the data files pyproject.toml
+# ships in the wheel (its package-data patterns, read below). Build from a CLEAN checkout — a release build is made by
+# the workflow, never from a working copy: a stray file that matches a pattern (data/*.json) would be packed. A stray file
 # in a working copy (a cache, a key, a paper) is therefore never packed; packaging/smoke.py checks the result.
 import glob, os, re, sys
 
@@ -41,13 +43,62 @@ for package, pats in sorted(PACKAGE_DATA.items()):
                     datas.append((p, dest))
 if len(datas) < 10:
     raise SystemExit('pxrd.spec: pyproject.toml names almost no package data (%d files) — refusing to build' % len(datas))
-# the licences travel with the bundle (PyMuPDF is AGPL: see packaging/THIRD-PARTY.txt)
-datas += [(os.path.join(ROOT, n), '.') for n in ('LICENSE', 'NOTICE')]
-datas += [(os.path.join(SPECPATH, 'THIRD-PARTY.txt'), '.')]
-# each library's own metadata: `pxrd manifest` reports the versions the build really runs on (checked against the pins)
+# ---- what the code IS: one digest of every packed .py, for `pxrd manifest` (the modules themselves go into an archive)
+sys.path.insert(0, ROOT)
+from pxrd_review.exe import source_digest, SOURCES_DIGEST, LIBRARIES
+GEN = os.path.join(ROOT, 'build', 'pxrd_generated')
+os.makedirs(GEN, exist_ok=True)
+with open(os.path.join(GEN, SOURCES_DIGEST), 'w', encoding='utf-8') as f:
+    f.write(source_digest(PKG) + '\n')
+datas += [(os.path.join(GEN, SOURCES_DIGEST), '.')]
+
+# ---- licences. The bundle redistributes other people's work: each library's own licence file travels with it, and
+# the texts the binaries inside them need (the AGPL for PyMuPDF / MuPDF, Apache-2.0 for OpenSSL, the PSF licence for
+# Python itself). THIRD-PARTY.txt is written HERE, from the versions actually packed — never typed by hand.
+import importlib.metadata as _md
 from PyInstaller.utils.hooks import copy_metadata
-for dist in ('PyMuPDF', 'python-docx', 'lxml', 'openpyxl', 'Flask', 'Werkzeug', 'Jinja2', 'certifi'):
-    datas += copy_metadata(dist)
+import pymupdf as _pymupdf
+
+lic_rows = []
+for dist in LIBRARIES:
+    datas += copy_metadata(dist)                              # `pxrd manifest` reads the versions the build runs on
+    d = _md.distribution(dist)
+    meta = d.metadata
+    licence = (meta.get('License-Expression') or '').strip()
+    if not licence:
+        licence = '; '.join(c.split('::')[-1].strip() for c in (meta.get_all('Classifier') or []) if c.startswith('License ::'))
+    if not licence:
+        licence = ((meta.get('License') or '').strip().splitlines() or [''])[0][:70]
+    found = 0
+    for f in d.files or []:
+        base = os.path.basename(str(f))
+        if re.match(r'(?i)(LICEN[CS]E|COPYING|NOTICE|AUTHORS)', base) and os.path.isfile(str(f.locate())):
+            datas.append((str(f.locate()), 'licenses/%s' % meta['Name']))
+            found += 1
+    lic_rows.append((meta['Name'], d.version, licence or 'see its licence file', found))
+
+py_licence = next((p for p in (os.path.join(sys.base_prefix, 'LICENSE.txt'),
+                               os.path.join(sys.base_prefix, 'lib', 'python%d.%d' % sys.version_info[:2], 'LICENSE.txt'),
+                               os.path.join(sys.base_prefix, 'Resources', 'English.lproj', 'License.rtf')) if os.path.isfile(p)), None)
+if not py_licence:
+    raise SystemExit('pxrd.spec: the Python licence file was not found under %s — a build is not shipped without it' % sys.base_prefix)
+py_copy = os.path.join(GEN, 'Python-LICENSE' + os.path.splitext(py_licence)[1])
+with open(py_licence, 'rb') as f_in, open(py_copy, 'wb') as f_out:
+    f_out.write(f_in.read())
+datas += [(py_copy, 'licenses'), (os.path.join(SPECPATH, 'licenses', 'AGPL-3.0.txt'), 'licenses'),
+          (os.path.join(SPECPATH, 'licenses', 'Apache-2.0.txt'), 'licenses')]
+
+with open(os.path.join(SPECPATH, 'THIRD-PARTY.txt'), encoding='utf-8') as f:
+    third = f.read()
+table = '\n'.join('  %-20s %-12s %s' % (n, v, l) for n, v, l, _ in lic_rows)
+third = (third.replace('@VERSION@', VERSION).replace('@PYTHON@', '%d.%d.%d' % sys.version_info[:3]).replace('@LIBRARIES@', table)
+              .replace('@PYMUPDF@', _pymupdf.__version__).replace('@MUPDF@', _pymupdf.mupdf_version))
+if '@' in re.sub(r'\S+@\S+\.\S+', '', third):
+    raise SystemExit('pxrd.spec: THIRD-PARTY.txt still holds a placeholder')
+with open(os.path.join(GEN, 'THIRD-PARTY.txt'), 'w', encoding='utf-8') as f:
+    f.write(third)
+datas += [(os.path.join(ROOT, n), '.') for n in ('LICENSE', 'NOTICE')]
+datas += [(os.path.join(GEN, 'THIRD-PARTY.txt'), '.')]
 
 # python-docx finds its part templates as docx/parts/../templates/<name>. Its modules are packed in the archive, so
 # no docx/parts FOLDER exists on disk — and on macOS / Linux a path THROUGH a missing folder does not resolve (Windows

@@ -216,7 +216,7 @@ class TablesMode(unittest.TestCase):
         if U.checkout():                                          # the suite itself runs from the git checkout
             self.assertIn('git -C', r['pip']); self.assertEqual(r['checkout'], U.checkout())
         else:
-            self.assertIn('main.zip', r['pip'])
+            self.assertNotIn('main.zip', r['pip']); self.assertIn('releases', r['pip'])    # an install follows the releases, never main
 
     def test_fill_from_paper_and_bv_workbook(self):
         from tests.test_paper_extract import make_pdf

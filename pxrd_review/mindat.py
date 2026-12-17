@@ -633,6 +633,10 @@ def bundle_seed():
     package as gzipped seeds, so a user with no Mindat API key still gets the group /
     chemistry / cell cross-checks straight out of the wheel. Refresh first, then bundle."""
     import gzip, shutil
+    from pxrd_review import paths as _P
+    if _P.frozen():
+        # a packaged build's own data is part of its signed, checksummed bundle: rewriting it there breaks both
+        raise SystemExit('--bundle is a maintainer step, run on a source checkout before a release — not in a packaged build.')
     os.makedirs(SEED_DIR, exist_ok=True)
     out = []
     for path in (CACHE, STRUCT_CACHE):

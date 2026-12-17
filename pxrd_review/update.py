@@ -8,13 +8,16 @@ update — is a newer pxrd-review on GitHub, and install it.
 
 The GUI's version chip (top right) runs check() once per session in a background thread and turns
 amber when GitHub has a newer version; its tooltip carries the command above. The check sends
-nothing but two anonymous GETs (the version file on main, the latest-release record); it gives up
-after a few seconds when offline, and PXRD_NO_UPDATE_CHECK=1 turns it off altogether.
+nothing but anonymous GETs (the version file on main, the latest-release record, that release's
+checksum file); it gives up after a few seconds when offline, and PXRD_NO_UPDATE_CHECK=1 turns it
+off altogether.
 
-Releases, not main (since 0.23): an installed copy follows the latest RELEASE — a tagged version whose
-wheel carries a published SHA-256 and which every check ran on before it was announced. main is where
-the work happens between releases; what is pushed there reaches nobody's installed tool by itself.
-A git checkout is the exception: it is a developer's, follows main, and is updated by `git pull`.
+Releases, not main: an installed copy follows the latest RELEASE — a tagged version whose wheel carries
+a published SHA-256 (no hash, no install) and which the release workflow checked before marking it the
+latest. main is where the work happens between releases. A git checkout is the exception: it is a
+developer's, follows main, and is updated by `git pull`. And so is every copy made BEFORE this rule:
+its updater installs main.zip whenever main's version is higher than its own — so main must hold
+exactly the release at the moment its version number moves.
 
 A PACKAGED build (the frozen xl-eyes.exe / xl-eyes.app, `paths.frozen()`) has no pip and cannot rewrite
 itself: it is replaced, not upgraded. There "newest" is the latest RELEASE alone (main has no download
@@ -38,12 +41,22 @@ def frozen():
     from pxrd_review import paths as P
     return P.frozen()
 
+def _beside_exe():
+    try:
+        return os.listdir(os.path.dirname(os.path.abspath(sys.executable)))
+    except OSError:
+        return []
+
 def bundle_suffixes(platform=None, machine=None):
     """How a release names the packaged build for this machine (packaging/README.md), preferred first."""
     import platform as _pf
     platform = platform or sys.platform
     if platform == 'win32':
-        return ('-windows-x64-setup.exe', '-windows-x64.zip')
+        both = ('-windows-x64-setup.exe', '-windows-x64.zip')
+        # the installer leaves its uninstaller beside the exe: without one this copy was unzipped, and its next is a zip
+        if frozen() and not any(n.lower().startswith('unins') and n.lower().endswith('.exe') for n in _beside_exe()):
+            return both[::-1]
+        return both
     if platform == 'darwin':
         return ('-macos-%s.dmg' % ('arm64' if (machine or _pf.machine()) == 'arm64' else 'x86_64'),)
     return ()
@@ -101,8 +114,13 @@ def check(fetch=_get):
         out['release'] = (j.get('tag_name') or '').lstrip('vV') or None
         out['release_url'] = j.get('html_url') or RELEASES_URL
         assets = j.get('assets') or []
-        whl = next((a for a in assets if str(a.get('name', '')).endswith('.whl')), None)
-        sums = next((a for a in assets if 'sha256' in str(a.get('name', '')).lower()), None)
+        # the wheel of THIS release, by name: a stale wheel attached to the wrong release is no upgrade to it
+        named = 'pxrd_review-%s-' % (out['release'] or '')
+        whl = next((a for a in assets if str(a.get('name', '')).endswith('.whl') and str(a['name']).startswith(named)), None)
+        # every checksum file the release carries, the wheel's own first: the packaged builds bring a second one
+        # (SHA256SUMS-packaged.txt) that sorts BEFORE SHA256SUMS.txt and does not list the wheel
+        sums_files = sorted((a for a in assets if 'sha256' in str(a.get('name', '')).lower() and a.get('browser_download_url')),
+                            key=lambda a: (str(a.get('name')) != 'SHA256SUMS.txt', str(a.get('name'))))
         for suffix in bundle_suffixes():
             b = next((a for a in assets if str(a.get('name', '')).endswith(suffix) and a.get('browser_download_url')), None)
             if b:
@@ -110,10 +128,11 @@ def check(fetch=_get):
                 break
         if whl:
             out['wheel'] = whl.get('browser_download_url'); out['wheel_name'] = whl.get('name')
-            if sums and sums.get('browser_download_url'):
-                m = re.search(r'([0-9a-fA-F]{64})\s+\*?' + re.escape(whl['name']), fetch(sums['browser_download_url']))
+            for sums in sums_files:
+                m = re.search(r'(?m)^([0-9a-fA-F]{64})\s+\*?' + re.escape(whl['name']) + r'\s*$', fetch(sums['browser_download_url']))
                 if m:
                     out['sha256'] = m.group(1).lower()
+                    break
     except Exception as ex:
         errors.append('release: %s' % ex)
     # "newer" is the latest RELEASE for an installed copy and for a packaged build (which is replaced by a release's
@@ -128,11 +147,11 @@ def check(fetch=_get):
 
 def pip_command(source='release', info=None):
     """The pip command that upgrades: the latest release's wheel with its sha256, so pip verifies the download (the
-    default — None when the release record names no wheel), or main.zip, the development branch, when asked for by name."""
+    default — None when the release names no wheel of its own version, or publishes no SHA-256 for it), or main.zip, the development branch, when asked for by name."""
     if source == 'main':
         url = MAIN_ZIP
-    elif info and info.get('wheel'):
-        url = info['wheel'] + ('#sha256=' + info['sha256'] if info.get('sha256') else '')
+    elif info and info.get('wheel') and info.get('sha256'):
+        url = info['wheel'] + '#sha256=' + info['sha256']       # never without the hash: an unverified wheel is not what was promised
     else:
         return None
     return [sys.executable, '-m', 'pip', 'install', '--upgrade', url]
@@ -212,7 +231,7 @@ def gui_update(gui_argv, env_extra):
     """Update from the GUI and restart it. gui_argv: the server's own arguments (folder, flags);
     env_extra: the token and port the relaunched server must reuse so the open tab reconnects.
     Returns at once; the page polls run_status(). A checkout is pulled; a pip install is upgraded
-    from main. POSIX: the server process execs itself afterwards. Windows: the pxrd launcher (our
+    to the latest release's wheel, checked against its SHA-256. POSIX: the server process execs itself afterwards. Windows: the pxrd launcher (our
     parent) locks its own exe, so a helper waits for the tool to exit, runs pip, then reopens it."""
     with _run_lock:
         if _run['state'] in ('running', 'restarting'):
@@ -225,7 +244,8 @@ def gui_update(gui_argv, env_extra):
         _run.update(state='running', log='', rc=None, how=None)
     def work():
         co = checkout()
-        relaunch = [sys.executable, '-m', 'pxrd_review.gui.review_gui'] + list(gui_argv)
+        from pxrd_review import paths as P
+        relaunch = P.module_argv('pxrd_review.gui.review_gui') + list(gui_argv)   # never `python -m`: the batch folder is not an import path
         if '--no-browser' not in relaunch:
             relaunch.append('--no-browser')                   # the open tab reloads; no second tab
         if co:
@@ -236,20 +256,22 @@ def gui_update(gui_argv, env_extra):
             cmd, how = pip_command('release', info or check()), 'pip'      # the latest release's wheel, hash-verified — never main
             if not cmd:
                 with _run_lock:
-                    _run.update(state='failed', rc=1, how=how, log='The latest release names no wheel to install. See %s' % RELEASES_URL)
+                    _run.update(state='failed', rc=1, how=how, log='The latest release names no wheel with a published SHA-256 to install. See %s' % RELEASES_URL)
                 return
         before = head(co) if co else None
-        q = lambda c: '"%s"' % c if ' ' in c else c
+        # every word quoted, and a '%' doubled: a folder or a user name with '&', '^', '(' or '%' in it is one word in a
+        # batch file only inside quotes
+        q = lambda c: '"%s"' % str(c).replace('%', '%%').replace('"', '""')
         if os.name == 'nt' and not co:
-            from pxrd_review import paths as P
             os.makedirs(P.cache_dir(), exist_ok=True)
             script = os.path.join(P.cache_dir(), 'update_and_restart.cmd')
             pid = os.getpid()
-            lines = ['@echo off', 'title pxrd update', 'echo Waiting for the tool to close ...', 'timeout /t 3 >nul', ':wait',
+            # chcp 65001: the file is UTF-8, and a user or folder name outside ASCII is read as such
+            lines = ['@echo off', 'chcp 65001 >nul', 'title pxrd update', 'echo Waiting for the tool to close ...', 'timeout /t 3 >nul', ':wait',
                      'tasklist /FI "PID eq %d" 2>NUL | find "%d" >NUL && (timeout /t 1 >nul & goto wait)' % (pid, pid),
                      'echo Installing ...', ' '.join(q(c) for c in cmd),
                      'if errorlevel 1 (echo. & echo The update FAILED - close this window and start the tool again. & pause & exit /b 1)']
-            lines += ['set %s=%s' % (k, v) for k, v in env_extra.items()]
+            lines += ['set "%s=%s"' % (k, str(v).replace('%', '%%')) for k, v in env_extra.items()]
             lines += ['echo Starting the tool ...', ' '.join(q(c) for c in relaunch)]
             with open(script, 'w', encoding='utf-8') as f:
                 f.write('\r\n'.join(lines) + '\r\n')
@@ -299,7 +321,7 @@ def main(argv=None):
     ap.add_argument('--check', action='store_true', help='only report; install nothing')
     ap.add_argument('--release', action='store_true', help="the latest GitHub release's wheel, hash-verified — the default; kept so older instructions still work")
     ap.add_argument('--main', action='store_true', help='the development branch instead of the latest release: unreleased work, for trying a fix when asked to')
-    ap.add_argument('--force', action='store_true', help='install even when nothing newer exists; on a source checkout, pip-install a copy instead of git pull')
+    ap.add_argument('--force', action='store_true', help="install the latest release over this copy even when it is not newer (back from the development branch); on a source checkout, pip-install a copy instead of git pull")
     a = ap.parse_args(argv)
     info = check()
     co = checkout()
@@ -343,38 +365,51 @@ def main(argv=None):
     # what this run would install, and whether THAT is newer: the latest release unless the development branch was asked
     # for by name. A release that names no wheel installs nothing — main is never a silent stand-in for it.
     use_main = bool(a.main)
-    if not use_main and not (info.get('wheel') and info.get('release')):
-        print('the latest release names no wheel to install — nothing was installed.\nThe releases: %s\n'
-              '(`pxrd update --main` installs the development branch: unreleased work.)' % RELEASES_URL)
+    if not use_main and not (info.get('wheel') and info.get('release') and info.get('sha256')):
+        print('the latest release names no wheel with a published SHA-256 — nothing %s.\nThe releases: %s\n'
+              '(`pxrd update --main` installs the development branch: unreleased work.)' % ('to install' if a.check else 'was installed', RELEASES_URL))
         return 3
     target = info['main'] if use_main else info['release']
     is_newer = newer(target or '0', info['installed'])
-    if not is_newer:
-        if not use_main and info.get('main') and newer(info['main'], info['installed']):
+    if use_main:
+        # the development branch is asked for by NAME, to try a fix: its number moves only at a release, so "is it newer"
+        # says nothing about it — it is installed (pip rebuilds a source archive whatever its version)
+        if a.check:
+            print('the development branch says %s, this copy %s — `pxrd update --main` installs it whatever the numbers (unreleased work).'
+                  % (target or 'a version that could not be read', info['installed']))
+            return 1 if is_newer else 0
+        print('installing the development branch (%s) — unreleased work; `pxrd update --force` returns to the latest release' % (target or 'version not read'))
+    elif not is_newer:
+        if info.get('main') and newer(info['main'], info['installed']):
             print('the latest release (%s) is not newer than this copy (%s) — nothing to install. (The development branch is '
                   'ahead, %s: unreleased work — `pxrd update --main` only when asked to try it.)' % (target, info['installed'], info['main']))
         elif not newer(info['installed'], target or '0'):
             print('up to date — nothing to install.')
         else:
-            print('this copy (%s) is AHEAD of %s (%s) — nothing to install.'
-                  % (info['installed'], 'the development branch' if use_main else 'the latest release', target))
-        if not a.force:
+            print('this copy (%s) is AHEAD of the latest release (%s) — nothing to install.' % (info['installed'], target))
+        if not a.force or a.check:
             return 0
-        print('(--force: installing %s over it)' % target)
+        print('(--force: installing the release %s over it)' % target)
     elif a.check:
-        print('NEWER: %s — run  pxrd update%s  to install it' % (target, ' --main' if use_main else ''))
+        print('NEWER: %s — run  pxrd update  to install it' % target)
         return 1
     else:
         print('newer: %s — installing' % target)
     cmd = pip_command('main' if use_main else 'release', info)
+    if a.force and not use_main:
+        # pip installs nothing when the wheel's version is the one in place: forced, the tool alone is put back (its
+        # libraries were resolved when it was installed)
+        cmd = cmd[:-1] + ['--force-reinstall', '--no-deps', cmd[-1]]
     shown = ' '.join(cmd).replace(sys.executable, 'python')
     print('running:  %s' % shown, flush=True)
     if os.name == 'nt' and os.environ.get('PXRD_LAUNCHER') == '1':
         # the running `pxrd` launcher locks Scripts\\pxrd.exe: hand pip to a fresh console that
         # starts after this process has gone
-        line = ' '.join('"%s"' % c if ' ' in c else c for c in cmd)
+        line = ' '.join('"%s"' % c for c in cmd)
+        # '&&' / '||': "Done" is said only when pip succeeded — after a failure (a hash that does not match) it said Done too
         subprocess.Popen(['cmd', '/c', 'start', '"pxrd update"', 'cmd', '/k',
-                          'timeout /t 2 >nul & %s & echo. & echo Done - close this window and start the tool again.' % line])
+                          'timeout /t 2 >nul & %s && (echo. & echo Done - close this window and start the tool again.) '
+                          '|| (echo. & echo The update FAILED - nothing was changed. Close this window.)' % line])
         print('pip is running in a new window; when it finishes, start the tool again.')
         return 0
     rc = subprocess.call(cmd)

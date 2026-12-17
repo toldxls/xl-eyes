@@ -103,9 +103,11 @@ port; extra flags (`--id`, `--port`, …) pass through. Without installing, run
 
 **Staying current.** The GUI header shows the installed version; at launch the server checks GitHub
 once (the version on `main` and the latest release, nothing sent) and the chip turns amber when a
-newer version exists, with the upgrade command in its tooltip. `pxrd update` installs it
-(`--check` only reports; `--release` uses the release's hash-pinned wheel; nothing is installed when
-the copy is current, and on a git checkout it pulls with git instead of pip). `PXRD_NO_UPDATE_CHECK=1`
+newer RELEASE exists, with the upgrade command in its tooltip. `pxrd update` installs that release's
+wheel, checked against its SHA-256 (`--check` only reports; `--force` puts the latest release back over
+this copy; `--main` is the development branch, unreleased work; nothing is installed when the copy is
+current, and on a git checkout it pulls with git instead of pip). The packaged builds (`xl-eyes.exe`,
+`xl-eyes.app` — `packaging/README.md`) never upgrade in place: their chip links the download. `PXRD_NO_UPDATE_CHECK=1`
 disables the check. Reviewers' install and upgrade steps: `INSTALL.md`.
 
 ## Run
@@ -136,7 +138,7 @@ preferred** over `_Supp`/`_TableS1` files (those often omit the cell or hold a
 different phase's table) — pairing the wrong file was the main cause of
 "no cell found" misses.
 
-Dependencies: PyMuPDF (`import pymupdf`; 1.24.3 or newer, where the module took its own name from the deprecated `fitz` alias). docx is parsed directly from `word/document.xml`.
+Dependencies: PyMuPDF (`import pymupdf`; 1.24.3 or newer and below 2 — the 1.x line, see `packaging/pin.py`; 1.24.3 is where the module took its own name from the deprecated `fitz` alias). docx is parsed directly from `word/document.xml`.
 
 ## Manuscript reference check (`pxrd refs`) — citations vs the reference list
 

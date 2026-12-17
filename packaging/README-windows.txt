@@ -15,17 +15,22 @@ The first time, Windows may say "Windows protected your PC" (SmartScreen): the t
 signed with a paid certificate. Click  More info  ->  Run anyway.  To be sure the download is the
 one that was published, compare its SHA-256 with the one on the release page:
      certutil -hashfile xl-eyes-@VERSION@-windows-x64.zip SHA256
+If there is NO "Run anyway" — a work computer whose rules block unsigned programs, or Windows 11
+with Smart App Control on — this download cannot be used there, and an antivirus may set it aside
+for the same reason. The tool can still be installed the other way, with Python and pip:
+     https://github.com/toldxls/xl-eyes/blob/main/INSTALL.md
 
 Your files are never changed. Everything the tool writes goes into a "review_out" folder next
 to the entries, as copies. Its settings and caches live in  %USERPROFILE%\.pxrd_review  — not in
 this folder — so replacing this folder with a newer version loses nothing.
 
 A newer version: the chip at the top right of the review window turns amber and links the
-download. Unzip the new folder and use it in place of this one; delete the old one.
+download (the zip, for a copy that was unzipped). Unzip the new folder and use it in place of this
+one; delete the old one. Windows asks about the new one once more, as it did for this.
 
 The command line still works, for those who use it:
      xl-eyes.exe gui "C:\path\to\entries"      xl-eyes.exe review "C:\path\to\entries"
      xl-eyes.exe --version                     xl-eyes.exe selftest      (is this copy complete?)
 
 A paper is read on this machine only: nothing of it is sent anywhere.
-Source, licence and issues: https://github.com/toldxls/xl-eyes   (see THIRD-PARTY.txt in _internal)
+Source, licences and issues: https://github.com/toldxls/xl-eyes   (THIRD-PARTY.txt and licenses\ in _internal)

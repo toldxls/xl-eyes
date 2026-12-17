@@ -52,16 +52,14 @@ site to check. You do **not** need a GitHub account.
 
 ### A — the install line of the latest release (recommended)
 
-Open the release page above. Its notes END with one ready-to-paste line, of this shape:
-```
-pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/tags/v<version>.zip#sha256=<hash>"
-```
+Open the release page above. Its notes END with one ready-to-paste line that starts with
+`pip install --upgrade "https://github.com/toldxls/xl-eyes/…` and ends with `#sha256=<a long fingerprint>"`.
 Copy it **from the page** (not from here: the version and the fingerprint are that release's) and paste it into the
 Command Prompt. You do **not** need `git` installed.
 
-> **Why from the release.** A release is a version that was tagged, checked on every system, and published with
-> its fingerprint: pip refuses the install if a single byte of the download differs from it. The tool itself
-> upgrades the same way (see *Upgrading* below).
+> **Why from the release.** A release is a version that was tagged and published with its fingerprint: pip
+> refuses the install if a single byte of the download differs from it. It is marked **Latest** only after it
+> was checked on every system. The tool itself upgrades the same way (see *Upgrading* below).
 >
 > There is also a development copy — `pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/heads/main.zip"`.
 > It is whatever was last worked on, between releases, and nothing has vouched for it. Use it only when you are
@@ -104,8 +102,9 @@ Two ways, both fine:
   only looks.
 - Or paste the install line of the newest release (**A**).
 
-A tool older than 0.23 upgrades from the development copy instead (that is how it was built); after that
-one upgrade it follows the releases.
+A tool of version 0.22.1 or older upgrades from the development copy instead (that is how it was built);
+after that one upgrade it follows the releases. `pxrd update --force` puts the latest release back over a
+copy that was moved to the development version to try a fix.
 
 You do not have to remember to look: the tool's header shows its version (top right), and the chip
 turns **amber** with an arrow — `⬆ v0.5.1 → 0.5.2` — when GitHub has something newer. Click it and
@@ -214,6 +213,7 @@ python -m pxrd_review.mindat --status
 | The path has spaces and it fails | Put **double quotes** around the whole path. |
 | A docx won't open / "locked" | Close the file in Word (and the Explorer preview pane), then rerun. |
 | `mindat cache: MISSING` in the header | Reinstall — the snapshot ships inside the package. |
+| After an upgrade pip prints a red `ERROR: pip's dependency resolver … pymupdf4llm … requires pymupdf==2.2` | Expected once, and harmless: the upgrade DID install. A copy installed in late 2026 had picked up a newer PDF library with two add-ons the tool never uses; the tool now stays on the earlier line of that library, and pip remarks that the add-ons no longer match. To tidy up (optional): `pip uninstall pymupdf4llm pymupdf-layout onnxruntime`. |
 
 **Upgrades never touch your data.** The API key, the caches, your entries folders and every
 `review_out\` folder (triage, edited docx) live outside the installed package and survive every
@@ -237,8 +237,8 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 ## Maintainer — cutting a release
 
 > Every step matters. Reviewers install and upgrade from **`/releases/latest`** (the wheel and its
-> SHA-256), and a tool older than 0.23 still upgrades from **`main`** — so a release that is not pushed,
-> or that carries the wrong `.whl`, silently serves an **old tool**.
+> SHA-256), and a tool of version 0.22.1 or older still upgrades from **`main`** — so a release that is
+> not pushed, or that carries the wrong `.whl`, silently serves an **old tool**.
 >
 > **The version moves with every release.** An upgrade is offered, and pip installs the wheel, only when
 > its version is HIGHER than the one installed: a wheel re-issued under the same number installs nothing.
@@ -255,8 +255,10 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 2. Bump the version in **both** `pyproject.toml` and `pxrd_review/__init__.py`; update
    `CHANGELOG.md`; run the regression suite (`pxrd check "<fixtures>"` — every case must PASS).
 
-3. **Commit and push `main`.** This is what ships: the one-line install in §2A and the
-   `Download ZIP` route both take whatever `main` currently holds.
+3. **Commit and push `main`.** An older tool (0.22.1 and before) upgrades from `main` the moment main's
+   version is higher than its own, so the commit that moves the version must BE the release: bump the
+   version in the last commit before the tag, never earlier, and never put a release-candidate number
+   (`…rc1`) on `main` — the old updater takes it for newer than the release that follows.
    ```
    git commit -am "…"
    git push origin main
@@ -289,23 +291,26 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
    gh release create v<version> \
        dist/<version>/pxrd_review-<version>-py3-none-any.whl \
        dist/<version>/SHA256SUMS.txt \
-       --latest --title "v<version> — <headline>" --notes "…"
+       --prerelease --title "v<version> — <headline>" --notes "…"
    ```
-   The notes **must** end with a ready-to-paste, hash-pinned install line — §2A sends reviewers
-   here for it, and it is the only install path pip actually verifies:
-   ```
-   Source archive SHA-256 (v<version>.zip):
-   pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/tags/v<version>.zip#sha256=<hash>"
-   ```
-   Get that hash *after* pushing the tag:
-   ```
-   curl -sL -o /tmp/src.zip https://github.com/toldxls/xl-eyes/archive/refs/tags/v<version>.zip
-   shasum -a 256 /tmp/src.zip
-   ```
+   **Publish it as a pre-release** (`--prerelease`, not `--latest`): the workflow below marks it Latest
+   itself, once every check passed — until then no reviewer is offered it.
 
-   Publishing starts **Actions > Packaged builds** on the tag: the Windows zip / installer and the two macOS
-   disk images are built, tested, and attached to the release by that run — only if every job passed
-   (`packaging/README.md`). Nothing to upload by hand; wait for it to go green before announcing the release.
+   The notes **must** end with a ready-to-paste, hash-pinned install line — §2A sends reviewers here for
+   it. Pin the **wheel** (an uploaded file never changes; a generated source archive can), with the hash
+   that is in `SHA256SUMS.txt`:
+   ```
+   pip install --upgrade "https://github.com/toldxls/xl-eyes/releases/download/v<version>/pxrd_review-<version>-py3-none-any.whl#sha256=<hash>"
+   ```
+   and carry a line on licences: *"The packaged builds contain PyMuPDF and MuPDF and are distributed under
+   the AGPL-3.0; THIRD-PARTY.txt inside each names every component and where its source is."*
+
+   Publishing starts **Actions > Packaged builds** on the tag. That run checks the wheel just uploaded
+   (its SHA-256, its version, and the same feature checks a build passes), builds and tests the Windows
+   zip / installer and the two macOS disk images, attaches them — and only then marks the release
+   **Latest**. Nothing to upload by hand. If a job fails, nothing is attached and the release stays a
+   pre-release that no tool is offered: fix, and release again under a new version (`packaging/README.md`).
+   GitHub's Apple-silicon runners are sometimes not available and cancel a job: `gh run rerun <id> --failed`.
 
 7. **Verify what you actually published** — the check that catches every mistake above at once:
    ```

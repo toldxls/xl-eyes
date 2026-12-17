@@ -39,11 +39,13 @@ def windows(v):
     src = os.path.join(DIST, 'xl-eyes')
     if not os.path.isfile(os.path.join(src, 'xl-eyes.exe')):
         sys.exit('no build at %s — run pyinstaller packaging/pxrd.spec first' % src)
-    with open(os.path.join(src, 'READ ME FIRST.txt'), 'w', encoding='utf-8', newline='\r\n') as f:
-        f.write(readme('README-windows.txt', v))
     out = os.path.join(OUT, 'xl-eyes-%s-windows-x64.zip' % v)
     top = 'xl-eyes-%s' % v
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        # the zip's read-me goes into the ZIP, not into the build folder: the installer packs that folder, and "unzip
+        # the whole folder" is not what an installed copy should say (it has its own, README-windows-installed.txt).
+        # With a byte-order mark and CRLF: Notepad on older Windows reads it as UTF-8 only then.
+        z.writestr(top + '/READ ME FIRST.txt', ('\ufeff' + readme('README-windows.txt', v).replace('\n', '\r\n')).encode('utf-8'))
         for d, dirs, files in os.walk(src):
             dirs.sort()
             for fn in sorted(files):
@@ -73,6 +75,13 @@ def macos(v):
     return [out]
 
 
+def installer_readme(v):
+    """The read-me the Windows installer puts beside the installed tool (dist/installer/READ ME.txt)."""
+    d = os.path.join(DIST, 'installer'); os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'READ ME.txt'), 'wb') as f:
+        f.write(('\ufeff' + readme('README-windows-installed.txt', v).replace('\n', '\r\n')).encode('utf-8'))
+
+
 def sums():
     """SHA256SUMS over everything in dist/out (the installer is added after this ran once: run it again with --sums)."""
     names = sorted(n for n in os.listdir(OUT) if not n.startswith('SHA256SUMS') and os.path.isfile(os.path.join(OUT, n)))
@@ -96,7 +105,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     if '--sums' not in sys.argv:
         if sys.platform == 'win32':
-            windows(v)
+            windows(v); installer_readme(v)
         elif sys.platform == 'darwin':
             macos(v)
         else:

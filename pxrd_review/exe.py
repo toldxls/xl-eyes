@@ -9,9 +9,11 @@ answers them the same way: the packaged build and a pip install are ONE tool, an
 the same commands, modules, window routes and data files, byte for byte (packaging/smoke.py compares the two).
 
 A frozen build has no Python beside it: `sys.executable` IS the tool. The code that starts one of its own modules in a
-fresh process — the GUI's Rerun (`annotate_review`), the relaunch after an update — does so as `<python> -m <module>`,
-so the exe answers that one form itself (`run_module`), and ONLY for the modules the launcher can start: it is not a
-Python interpreter, and `xl-eyes.exe -m pip`, `-m http.server` or `-c "…"` are refused.
+fresh process — the GUI's Rerun (`annotate_review`), the relaunch after an update — asks `paths.module_argv`, which for
+a packaged build is `<exe> -m <module>`; the exe answers that one form itself (`run_module`), and ONLY for the modules
+the launcher can start. `xl-eyes.exe -m pip`, `-m http.server` or `-c "…"` are refused (here, and for the forms
+multiprocessing reserves, in packaging/pxrd_entry.py before anything runs). That is tidiness, not a wall: whoever can
+start the exe can start anything else too.
 
 Nothing here but `selftest` and `manifest` runs in an ordinary install.
 """
@@ -40,23 +42,29 @@ def run_module(mod, args):
 
 def _own_console():
     """True when the console window belongs to this process alone (Windows, double-clicked or a folder dropped on the
-    exe): it closes the moment the process ends, taking any message with it."""
+    exe): it closes the moment the process ends, taking any message with it. Asked ONCE, at the start — later the pdf
+    workers share the console and the count says nothing — and only of a window someone can see and type into: a
+    hidden console (a scheduled task) would wait for a key for ever."""
     if os.name != 'nt':
         return False
     try:
         import ctypes
+        k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
         buf = (ctypes.c_uint * 4)()
-        return ctypes.windll.kernel32.GetConsoleProcessList(buf, 4) <= 1
+        if k32.GetConsoleProcessList(buf, 4) > 1:
+            return False
+        win = k32.GetConsoleWindow()
+        return bool(win) and bool(u32.IsWindowVisible(win)) and sys.stdin is not None and sys.stdin.isatty()
     except Exception:
         return False
 
 
-def _hold(code, log=None):
-    """A failure is never silent: in a console window of its own it is kept on screen until a key is pressed; from the
-    macOS app, which has no window at all, an alert names the log."""
+def _hold(code, log=None, own=False):
+    """A failure is never silent: in a console window of its own (`own`, found at the start) it is kept on screen until
+    a key is pressed; from the macOS app, which has no window at all, an alert names the log."""
     if code in (0, None):
         return
-    if _own_console():
+    if own:
         try:
             input('\nThe tool stopped (see above). Press Enter to close this window. ')
         except Exception:
@@ -73,17 +81,27 @@ def _hold(code, log=None):
 
 def _windowless_log(argv):
     """The macOS app opened from the Finder has no terminal: what the tool prints goes to a log in its state folder
-    (pxrd.log, this launch only). The file is the owner's alone — the launch line carries the session token."""
+    (pxrd.log, this launch only). "From the Finder" is told by the parent process being launchd — a run in a terminal
+    whose output is piped or redirected keeps its output. The file is the owner's alone (the launch line carries the
+    session token), is never written THROUGH a link, and takes the process's own stdout and stderr too, so that what
+    the pdf workers and MuPDF print lands in it as well."""
     from pxrd_review import paths as P
     if not (P.frozen() and sys.platform == 'darwin') or any(not a.startswith('-psn') for a in argv):
         return None
     try:
-        if sys.stdout is not None and sys.stdout.isatty():
+        if os.getppid() != 1 or (sys.stdout is not None and sys.stdout.isatty()):
             return None
         os.makedirs(P.data_home(), exist_ok=True)
         path = os.path.join(P.data_home(), 'pxrd.log')
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.chmod(path, 0o600)                                # an older log may have been left readable
+        if os.path.islink(path):
+            os.unlink(path)                                  # the link goes, not what it points at
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        os.fchmod(fd, 0o600)                                 # an older log may have been left readable
+        for std in (1, 2):
+            try:
+                os.dup2(fd, std)
+            except OSError:
+                pass
         f = os.fdopen(fd, 'w', buffering=1, encoding='utf-8', errors='replace')
         sys.stdout = sys.stderr = f
         return path
@@ -94,6 +112,7 @@ def _windowless_log(argv):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     code = 0
+    own = _own_console()                                     # before anything is started in this console
     log = _windowless_log(argv)
     argv = [x for x in argv if not x.startswith('-psn')]     # an old Finder's process serial number
     try:
@@ -115,8 +134,10 @@ def main(argv=None):
             if not argv:
                 argv = ['gui']                               # double-clicked: nothing was typed in any folder
                 cli.USE_CWD = False
-            elif len(argv) == 1 and os.path.isdir(argv[0]):
-                argv = ['gui', argv[0]]                      # a folder dropped on the exe
+            elif len(argv) == 1 and os.path.isabs(argv[0]) and os.path.isdir(argv[0]) and argv[0] not in cli.MODULE:
+                # a folder dropped on the exe arrives as a full path. A bare word is a command even when the folder it
+                # is typed in holds one of that name ('review' beside a Review/ — the window opened on the subfolder)
+                argv = ['gui', argv[0]]
             sys.argv = [sys.argv[0]] + argv
             cli.main()
     except SystemExit as ex:
@@ -128,17 +149,36 @@ def main(argv=None):
     except BaseException:
         import traceback
         traceback.print_exc(); code = 1
-    _hold(code, log)
+    _hold(code, log, own)
     return code or 0
 
 
 # ------------------------------------------------------------------ manifest
-LIBRARIES = ('PyMuPDF', 'python-docx', 'lxml', 'openpyxl', 'Flask', 'Werkzeug', 'Jinja2', 'certifi')
+LIBRARIES = ('PyMuPDF', 'python-docx', 'lxml', 'openpyxl', 'et_xmlfile', 'typing_extensions', 'Flask', 'Werkzeug', 'Jinja2',
+             'MarkupSafe', 'itsdangerous', 'click', 'blinker', 'certifi')
+SOURCES_DIGEST = 'pxrd-sources.sha256'                       # written into a packaged build by packaging/pxrd.spec
+
+
+def source_digest(pkg):
+    """One SHA-256 over every .py of the package (path and bytes, in order): what the CODE is. A packaged build keeps
+    its modules compiled in an archive, so the build recipe writes this number beside them at the moment it packs the
+    sources — two copies with the same modules, routes and data files but different code no longer look the same."""
+    import hashlib
+    h = hashlib.sha256()
+    for d, dirs, names in os.walk(pkg):
+        dirs[:] = sorted(x for x in dirs if x != '__pycache__' and not x.startswith('.'))
+        for fn in sorted(names):
+            if fn.endswith('.py'):
+                path = os.path.join(d, fn)
+                with open(path, 'rb') as f:
+                    h.update(('%s\0' % os.path.relpath(path, pkg).replace(os.sep, '/')).encode()); h.update(f.read()); h.update(b'\0')
+    return h.hexdigest()
 
 
 def manifest():
     """What this copy of the tool IS, in a form two copies can be compared by: its version, the launcher's commands,
-    every module, every route of the window, every data file with its SHA-256, the libraries it runs on. A packaged
+    every module, one digest of the modules' source, every route of the window, every data file with its SHA-256, the
+    libraries it runs on, and the folder it runs from. A packaged
     build and the source it was made from must give the same answer (the libraries apart, for an unpinned install)."""
     import hashlib, importlib.metadata, pkgutil, platform
     import pxrd_review
@@ -154,6 +194,14 @@ def manifest():
             path = os.path.join(d, fn)
             with open(path, 'rb') as f:
                 files[os.path.relpath(path, pkg).replace(os.sep, '/')] = hashlib.sha256(f.read()).hexdigest()
+    if P.frozen():
+        try:
+            with open(os.path.join(getattr(sys, '_MEIPASS', ''), SOURCES_DIGEST), encoding='utf-8') as f:
+                code = f.read().strip()
+        except OSError:
+            code = None
+    else:
+        code = source_digest(pkg)
     libs = {}
     for name in LIBRARIES:
         try:
@@ -162,7 +210,7 @@ def manifest():
             libs[name] = None
     routes = sorted('%s %s' % (','.join(sorted(r.methods - {'HEAD', 'OPTIONS'})), r.rule) for r in G.app.url_map.iter_rules())
     return {'version': pxrd_review.__version__, 'frozen': P.frozen(), 'platform': sys.platform, 'machine': platform.machine(),
-            'python': platform.python_version(),
+            'python': platform.python_version(), 'package': pkg, 'code': code,
             'commands': sorted(cli.MODULE) + ['manifest', 'selftest'],
             'modules': ['pxrd_review'] + sorted(m.name for m in pkgutil.walk_packages(pxrd_review.__path__, prefix='pxrd_review.')),
             'routes': routes, 'files': files, 'libraries': libs}
@@ -191,7 +239,9 @@ def selftest(out=None):
         try:
             got = fn()
             ok, detail = (got if isinstance(got, tuple) else (bool(got), ''))
-        except BaseException as ex:                          # a missing library raises at import: that IS the finding
+        except KeyboardInterrupt:
+            raise                                            # Ctrl-C stops the selftest, it is not one more failed check
+        except (Exception, SystemExit) as ex:                # a missing library raises at import: that IS the finding
             ok, detail = False, '%s: %s' % (type(ex).__name__, ex)
         results.append(ok)
         print('%s  %s%s' % ('ok  ' if ok else 'FAIL', name, (' — ' + str(detail)) if detail else ''), file=out, flush=True)
@@ -280,17 +330,20 @@ def selftest(out=None):
         import subprocess
         from pxrd_review import paths as P
         env = dict(os.environ, PYTHONUTF8='1')
-        r = subprocess.run([sys.executable, '-m', 'pxrd_review.bands', 'CaCO3'], capture_output=True, encoding='utf-8', errors='replace', timeout=120, env=env)
+        r = subprocess.run(P.module_argv('pxrd_review.bands') + ['CaCO3'], capture_output=True, encoding='utf-8', errors='replace', timeout=120, env=env)
         if r.returncode != 0 or 'CO3' not in r.stdout:
             return (False, 'exit %s: %s' % (r.returncode, (r.stderr or r.stdout)[-300:]))
         if not P.frozen():
             return (True, 'a module started in a fresh process (not a frozen copy: the refusals are not tried)')
         refused = []
-        for bad in (['-m', 'pip', '--version'], ['-m', 'http.server', '--help'], ['-c', 'print(1)'], ['-m', 'pxrd_review.exe']):
+        # … and the form multiprocessing reserves, with something else on the end of it: it used to RUN
+        tracker = 'from multiprocessing.resource_tracker import main;import sys;sys.exit(0)'
+        for bad in (['-m', 'pip', '--version'], ['-m', 'http.server', '--help'], ['-c', 'print(1)'], ['-m', 'pxrd_review.exe'],
+                    ['-B', '-S', '-I', '-c', tracker], ['--multiprocessing-fork', 'x=1;y']):
             r2 = subprocess.run([sys.executable] + bad, capture_output=True, encoding='utf-8', errors='replace', timeout=60, env=env)
             if r2.returncode != 2:
                 refused.append('%s -> exit %s' % (' '.join(bad), r2.returncode))
-        return (not refused, 'its own modules start; pip, http.server and -c are refused' if not refused else 'NOT refused: ' + '; '.join(refused))
+        return (not refused, 'its own modules start; pip, http.server, -c and a borrowed multiprocessing command are refused' if not refused else 'NOT refused: ' + '; '.join(refused))
 
     def writable_home():
         from pxrd_review import paths as P

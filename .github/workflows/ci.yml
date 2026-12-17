@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:        # also a job of packaged-builds.yml: a release is not marked Latest before this passed on its tag
 
 # NOTE: the full regression suite (pxrd_review.regression_check) validates check *behaviour*
 # against a PRIVATE ICDD review batch that is deliberately not in this repo, so it cannot run

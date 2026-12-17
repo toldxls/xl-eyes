@@ -20,6 +20,27 @@ def frozen():
     """True inside the frozen bundle (xl-eyes.exe): there `sys.executable` is the tool itself, not a Python."""
     return bool(getattr(sys, 'frozen', False))
 
+# How the tool starts one of its own modules in a fresh process. NOT `python -m <module>`: that puts the folder the
+# command was typed in at the head of sys.path, and the folder is a batch someone sent — a `json.py` or `docx.py` lying
+# in it was imported in place of the library. The module is run by name from a one-line start that first drops that
+# entry ('' is what `-c` puts there); everything else about it is `-m` (it runs as __main__, its exit code is its own,
+# a worker process re-imports it by name).
+_START = ("import sys, runpy; sys.path[:] = [p for p in sys.path if p]; m = sys.argv[1]; del sys.argv[0]; "
+          "runpy.run_module(m, run_name='__main__', alter_sys=True)")
+
+def module_argv(module):
+    """The argv that starts `module` as a program: [python, …, module] — the caller appends the module's arguments.
+    A packaged build has no Python beside it and answers `-m` itself, for the launcher's modules only (pxrd_review.exe)."""
+    if frozen():
+        return [sys.executable, '-m', module]
+    return [sys.executable, '-c', _START, module]
+
+def clean_pythonpath(first=None):
+    """PYTHONPATH for a child: `first` (the folder that holds this package) and then whatever was set — WITHOUT empty
+    entries, each of which Python reads as 'the current folder'."""
+    parts = ([first] if first else []) + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p.strip()]
+    return os.pathsep.join(parts)
+
 def repo_root():
     """The directory that contains the pxrd_review package."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

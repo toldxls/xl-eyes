@@ -24,8 +24,11 @@ A packaged build is the SAME code frozen, never a second edition. What keeps the
 - **The same checks on both.** `smoke.py --installed "$(which pxrd)"` runs the feature checks on a pip install; the
   workflow's `command-line` job does it on Linux, Windows and macOS — on the oldest supported Python, the one the
   builds freeze and the newest — with the libraries pip resolves that day, and again every Monday.
-- **The same PyMuPDF.** `pyproject.toml` holds pip below 2 and `pin.py` pins the same 1.x for the builds
-  (`pin.py --check` holds the two in step; the reasons are in `pin.py`).
+- **The same line of PyMuPDF.** `pyproject.toml` holds pip below 2 and `pin.py` pins the newest 1.x for the builds
+  (`pin.py --check` holds the two in step; the reasons, and where the versions still differ — Python 3.9, an old
+  macOS, a copy installed earlier — are in `pin.py`).
+- **The code itself.** `pxrd manifest` carries one digest of every `.py`; the spec writes it into a build at the
+  moment it packs the sources, so a build made from other code than its tag does not look like it.
 - **Upgrades are tried, not assumed.** The `upgrade` job installs an old release (the latest, and 0.11.0), uses
   it, upgrades to the code under test, and runs `upgrade_test.py`: the remembered folder, the reviewed copies and
   a file kept beside them must survive, and the upgraded copy must pass what a fresh install passes.
@@ -40,30 +43,47 @@ outside the package-data patterns (extend them in `pyproject.toml`), or starts a
 ## A release
 
 An installed copy follows RELEASES (`pxrd update`, the window's Update now: the latest release's wheel, checked
-against its SHA-256); `main` reaches nobody by itself. So a release is the one moment anything ships — and its
-version must be higher than the last one's, or pip installs nothing and no upgrade is offered.
+against its SHA-256 — no hash, no install). So a release is the one moment anything ships, and its version must be
+higher than the last one's, or pip installs nothing and no upgrade is offered. One exception to keep in mind:
+a tool of version 0.22.1 or older still upgrades from `main.zip` whenever main's version number is higher than
+its own — the commit that moves the number on `main` has to BE the release.
 
-Publishing a GitHub release runs the workflow on its tag. Only when every leg of `build`, `command-line` and
-`upgrade` passed does the `attach` job add the four packaged files and `SHA256SUMS-packaged.txt` to the release — after
-checking that the code's version is the tag's, that exactly the expected files exist, and that each matches its
-SHA-256. So:
+**Publish as a pre-release** (INSTALL.md, Maintainer): `/releases/latest` — what every tool asks — never serves a
+pre-release. Publishing runs the workflow on the tag:
 
-1. release as INSTALL.md says (wheel, tag, `gh release create`);
-2. watch **Actions > Packaged builds** for that release: all jobs green, then the files appear on the release page;
-3. if a leg failed, nothing was attached — fix, and re-run the workflow for the release (`gh run rerun`).
+| job | what it settles |
+|---|---|
+| `unit` | the Linux unit suite on three Pythons (`ci.yml`), with the XML / zip / worker invariants |
+| `wheel` | the wheel that was uploaded by hand: one, named for the tag, matching `SHA256SUMS.txt`, installed clean and put through the smoke test — its code digest against the tag's source; and that the updater finds its hash |
+| `command-line` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python |
+| `upgrade` | an old release installed, used, upgraded: state kept, the new code in place |
+| `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, and tested again as packed |
+| `attach` | only if ALL of the above passed: the four files verified as a set, the tag still the commit that was built, nothing already published replaced — attached, and a final version marked **Latest** |
 
-Checked on every build, as built: `selftest` (13), the manifest against the source and the pins, what is packed,
-the refusals, a planted module, a review written, the window's gate / CSRF / bind address / path handling, a pdf
-read and rendered in a worker, an entry rerun by the exe starting itself, an update that installs nothing, a kill
-that leaves no process, a double-click from a drive root; then the launch as a person makes it (LaunchServices /
-a console of its own), the unit suite on the pinned libraries, the installer installed and uninstalled, the zip
-unpacked and tested again, the disk image verified and run read-only.
+1. release as INSTALL.md says (wheel, tag, `gh release create … --prerelease`);
+2. watch **Actions > Packaged builds** for that release: all jobs green, the files appear, the release turns Latest;
+3. if a job failed, nothing was attached and the release is still a pre-release nobody is offered. A runner that
+   was not available (Apple silicon, often): `gh run rerun <id> --failed`. A real failure: fix it and release
+   again under a NEW version — a re-run rebuilds the same commit, and a tag is never moved.
+
+A release candidate (`1.2.3rc1`) goes through the same gate and stays a pre-release. Never put an `rc` number on
+`main`: an old updater takes `0.23.0rc1` for newer than `0.23.0`.
+
+Checked on every build, as built: `selftest` (13), the manifest against the source and the pins (modules, code
+digest, routes, data bytes, library versions), what is packed and the licences in it, the refusals, a planted
+module, a review that reads the paper, the window's gate / cookie / Host / CSRF / bind address / path handling
+and how soon it answers, a pdf read and rendered in a worker, an entry rerun by the exe starting itself, a kill
+that leaves no process, a double-click from a folder that holds a batch, a bundle left byte-for-byte as it was;
+then the launch as a person makes it (LaunchServices / a console of its own), the unit suite on the pinned
+libraries, the installer installed, installed over itself and uninstalled, the zip unpacked and tested again,
+the disk image verified and run read-only.
 
 ## By hand
 
 ```
 python -m venv .venv-build && . .venv-build/bin/activate          # Windows: .venv-build\Scripts\activate
 pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt
+python packaging/pin.py --check                                    # the file is PINS, and pyproject.toml's dependencies are all in it
 pyinstaller packaging/pxrd.spec --noconfirm
 python packaging/smoke.py dist/xl-eyes.app/Contents/MacOS/xl-eyes # Windows: dist\xl-eyes\xl-eyes.exe
 python packaging/package.py                                        # -> dist/out/
@@ -76,11 +96,20 @@ python packaging/package.py                                        # -> dist/out
 - `pxrd_entry.py` — the frozen script; hands over to `pxrd_review/exe.py` (the dispatch, `selftest`).
 - `requirements-build.txt` — every wheel of a build, by version and SHA-256. Written by `pin.py`; to move a
   version edit `PINS` there, run it, rebuild, and run the smoke test and the unit suite on the result.
-  PyMuPDF is held below 2.0 on purpose (see `pin.py`).
-- `smoke.py` — the gate. The frozen tool, as built: it works (`selftest`, a review written, the window serving,
-  reading a pdf in a worker, rerunning an entry by starting itself), it is not a Python interpreter, a module
-  planted beside it is never imported, the window answers nobody but its own page, nothing private is packed,
-  and killing it leaves no process behind.
+  `--check` (offline) refuses a line that is not in PINS, a dependency of `pyproject.toml` that is not pinned,
+  and a pin the project's own range does not allow; `--verify` compares every hash with PyPI; `--outdated`
+  lists pins that have a newer release — the Monday run prints them as warnings (a library's security release
+  should not wait for someone to look). PyMuPDF is held below 2.0 on purpose (see `pin.py`).
+- `licenses/` — the AGPL-3.0 and Apache-2.0 texts that go into every build. The spec adds each library's own
+  licence file and Python's, and WRITES `THIRD-PARTY.txt` from the versions it actually packed.
+- `verify_assets.py` — the four packaged files of a release as a set: all there, nothing else, each matching the
+  SHA-256 its own build recorded. The last check before anything is attached.
+- `smoke.py` — the gate. The frozen tool, as built: it works (`selftest`, a review that pairs the paper and
+  writes the finding, the window serving, reading a pdf in a worker, rerunning an entry by starting itself), it
+  takes no interpreter command (`-m pip`, `-c`, a borrowed multiprocessing line), a module planted in the
+  working folder is never imported, the window answers nobody but its own page (token, cookie, Host, Origin,
+  bind address, paths), the licences are inside, nothing private is packed, and killing it leaves no process
+  behind. Every line was written to FAIL on a named breakage: when adding one, break the product and watch it.
 - `upgrade_test.py` — the upgrade from an old release, before and after (see above).
 - `package.py` — the zip / the .dmg and their SHA-256. `windows-installer.iss` — the installer (Inno Setup).
 - `README-windows.txt`, `README-macos.txt` — the read-me a reviewer finds in the download. `THIRD-PARTY.txt` —
@@ -90,12 +119,19 @@ python packaging/package.py                                        # -> dist/out
 ## What a packaged build does differently
 
 - `xl-eyes.exe` with no arguments opens the review window; a folder dropped on it opens that folder.
-- It starts its own modules (`-m pxrd_review.…`, the GUI's Rerun) and nothing else.
+- It starts its own modules (`paths.module_argv`: for a build `-m pxrd_review.…`, the GUI's Rerun) and no other
+  interpreter command. That is tidiness, not a security boundary: whoever can start it can start anything.
 - It never upgrades itself: the version chip compares with the latest RELEASE and links the download.
 - State (settings, caches, the Mindat key) is in `~/.pxrd_review`, never in the bundle.
 
 ## Not done
 
-The builds are not code-signed. Windows shows SmartScreen's "protected your PC" once, macOS refuses the first
-launch until it is allowed in System Settings > Privacy & Security. The read-me in each download says so, and
-each download has a published SHA-256.
+- **Not code-signed.** Windows shows SmartScreen's "protected your PC", macOS refuses the first launch until it is
+  allowed in System Settings > Privacy & Security — once per version. On a managed machine (AppLocker, Smart App
+  Control, a managed Mac) there may be no way past it: the read-mes say so and point to the pip install.
+- **Python 3.12 is frozen in**, and 3.12 no longer gets Windows / macOS installers, so the interpreter inside a
+  build cannot be newer than 3.12.10. Moving the builds to a line that still gets installers (3.14) needs one
+  round of its own: the version in the workflow, `cp312` in `pin.py`'s `wheel_ok`, and a full run.
+- **Not reproducible** byte for byte, and the actions are pinned by tag, not by commit.
+- **Never run on a machine that is not a build runner**: an old Windows, a locked-down office PC. One reviewer
+  per system should try a release candidate before a release is announced.

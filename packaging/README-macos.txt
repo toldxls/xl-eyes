@@ -6,9 +6,16 @@ xl-eyes @VERSION@ — macOS
      folder that holds the entry .docx and the paper .pdf files.
   3. To stop: close the browser tab — the tool closes itself a little later.
 
-The FIRST time, macOS will refuse: "xl-eyes cannot be opened because Apple could not verify
-it". The tool is not signed with a paid Apple certificate. Once only:
-     System Settings -> Privacy & Security -> scroll down -> "xl-eyes was blocked" -> Open Anyway.
+The FIRST time, macOS will refuse — a message that Apple could not verify xl-eyes, with the buttons
+Done and Move to Trash. Choose DONE (not the Trash). The tool is not signed with a paid Apple
+certificate. Then, within the hour:
+     System Settings -> Privacy & Security -> scroll down -> "xl-eyes was blocked" -> Open Anyway
+     (it asks for the password of an administrator of this Mac).
+On macOS 12 and older the same button is under System Preferences -> Security & Privacy -> General.
+This is asked once for each version: a newer download is a new program to macOS.
+If the Mac is managed and there is no Open Anyway, this download cannot be used there; the tool
+can still be installed the other way, with Python and pip:
+     https://github.com/toldxls/xl-eyes/blob/main/INSTALL.md
 To be sure the download is the one that was published, compare its SHA-256 with the one on the
 release page:
      shasum -a 256 ~/Downloads/xl-eyes-@VERSION@-macos-*.dmg
@@ -28,4 +35,5 @@ The command line still works, for those who use it:
      /Applications/xl-eyes.app/Contents/MacOS/xl-eyes selftest      (is this copy complete?)
 
 A paper is read on this machine only: nothing of it is sent anywhere.
-Source, licence and issues: https://github.com/toldxls/xl-eyes   (THIRD-PARTY.txt is inside the app)
+Source, licences and issues: https://github.com/toldxls/xl-eyes
+(THIRD-PARTY.txt and the licence texts are inside the app: xl-eyes.app/Contents/Resources)

@@ -4,6 +4,28 @@ Notable changes to the PXRD review tool. The format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); the version is the `pxrd-review`
 package version in `pyproject.toml`.
 
+## Unreleased — packaged builds, and updates that follow releases
+
+- **Packaged builds.** The tool frozen with its Python and libraries, for a machine without Python: Windows
+  (`xl-eyes.exe` in a zip, and a per-user installer) and macOS (`xl-eyes.app` in a disk image, Apple silicon and
+  Intel). The same tool as the pip install — `pxrd manifest` and the build's smoke test hold the two to the same
+  commands, modules, window routes, code and data files. Unsigned: Windows and macOS ask once before the first
+  launch. A build contains PyMuPDF / MuPDF and is distributed under the AGPL-3.0 (`THIRD-PARTY.txt`, `licenses/`).
+- **Updates follow releases.** `pxrd update`, the window's Update now and the version chip install the latest
+  RELEASE's wheel, checked against its SHA-256 — no hash, no install. `--force` puts the release back over this
+  copy; `--main` is the development branch, by name only. A packaged build never upgrades in place: its chip
+  links the download. Tools of 0.22.1 and older keep upgrading from `main` until they have this version.
+- **`pxrd selftest`** (is this copy whole?) and **`pxrd manifest`** (what it is), in both forms.
+- **PyMuPDF stays on its 1.x line** (`PyMuPDF<2`): 2.x has no build for Intel Macs or Python below 3.11 and
+  brings a layout-model stack the tool never loads. A copy that had picked up 2.2 is moved back on upgrade; pip
+  prints one harmless dependency remark about the two add-ons it leaves behind (`INSTALL.md`, Troubleshooting).
+- **A module in the batch folder is no longer imported.** The launcher started its modules with `python -m`, which
+  puts the folder a command is typed in on the import path: a `json.py` lying in a batch was loaded in place of
+  the library. Modules are now started without that folder.
+- Fixed: a pdf worker outlived a tool that was killed (it now stops with it, however the tool ended); two RRUFF
+  store builds inside one second shared a file name, which Windows refused to replace; the window's first answer
+  could take half a minute on networks where a reverse lookup of 127.0.0.1 is slow.
+
 | version | | one line |
 |---|---|---|
 | [0.22.1](#0221--2026-12-13) | 13 Dec | A review of the whole codebase, every finding reproduced before it was fixed and the fixes gated on the corpus: the entry writer never touches a source under a `Review_out` folder and keeps a tracked Reject and a retyped reference fix; radiation, Z, IMA-number, analysis-count and optics flags that were another mineral's or a misread; a paper-check line's grade is carried by an explicit mark, so notes and doubts are no longer findings (finding-grade lines 906 → 588 over the corpus); the manuscript checks' false comments (site labels, refinement numbers, densities, bond distances, citations); a verdict clicked while the next entry loads is saved under its own entry; CI runs the unit tests |

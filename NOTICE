@@ -3,8 +3,11 @@ PXRD review tool — NOTICE (third-party licenses & data provenance)
 
 This project is licensed under the MIT License (see LICENSE). This NOTICE records the
 third-party dependency licenses and the data-provenance statement (below). The packages
-below carry their own licenses; they are NOT bundled with this repository — they are
-installed separately via pip (see requirements.txt).
+below carry their own licenses. In the SOURCE repository and in a pip install they are not
+bundled: pip installs them separately (see requirements.txt). The PACKAGED builds (xl-eyes.exe,
+xl-eyes.app) do contain them, and are therefore distributed under the AGPL-3.0: the file
+THIRD-PARTY.txt and the folder licenses/ inside each build list what is there, with each
+licence text and where its source is.
 
   python-docx   MIT
   lxml          BSD-3-Clause
