@@ -59,6 +59,20 @@ class FolderGuard(unittest.TestCase):
         G = self.G
         # a slow (network) drive: the look runs out of time on a real batch. Below zero, not zero: Windows' clock ticks every
         # ~16 ms, and a look that fast measures as no time at all
+        # a first read that WAITS (macOS asking whether the program may read the folder) is not the folder being slow
+        # — whichever call makes that first read: the wait is on the folder, not on one function
+        import time
+        first = [True]; real_list, real_scan = os.listdir, os.scandir
+        def wait_once():
+            if first[0]:
+                first[0] = False; time.sleep(0.7)
+        def listing(p):
+            wait_once(); return real_list(p)
+        def scanning(p):
+            wait_once(); return real_scan(p)
+        with mock.patch.object(G, '_SURVEY_SECONDS', 0.5), mock.patch.object(os, 'listdir', listing), mock.patch.object(os, 'scandir', scanning):
+            sv = G.folder_survey(self.root)
+        self.assertFalse(sv['capped'] or sv['broad'], sv)
         with mock.patch.object(G, '_SURVEY_SECONDS', -1.0):
             sv = G.folder_survey(self.root)
         self.assertTrue(sv['broad'])                                         # still asked about …

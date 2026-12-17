@@ -277,7 +277,10 @@ def _resolve_folder(sub, rest):
     if not os.path.isdir(folder):
         raise SystemExit("pxrd %s: remembered folder no longer exists: %s" % (sub, folder))
     # say so: the folder opened is not the one the command was typed in
-    print("pxrd %s: no entries under %s — using the remembered folder: %s" % (sub, cwd, folder), file=sys.stderr)
+    if USE_CWD:
+        print("pxrd %s: no entries under %s — using the remembered folder: %s" % (sub, cwd, folder), file=sys.stderr)
+    else:                                       # opened by a double-click: there is no folder it was 'typed in'
+        print("pxrd %s: opening the remembered folder: %s" % (sub, folder), file=sys.stderr)
     return folder, rest
 
 # How each sub-command wants a single entry id. The launcher advertises a bare trailing id

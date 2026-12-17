@@ -187,7 +187,12 @@ def folder_survey(folder):
     folder or a corpus root, typed by accident as the place `pxrd gui` was run from. `broad` = ask before doing that:
     a home folder or a drive root, more than SURVEY_MAX_DOCX documents, or a tree too large to count in the time allowed."""
     from pxrd_review import cli as CLI
-    path = os.path.abspath(folder); n = seen = 0; dirs = set(); capped = slow = False; t0 = time.monotonic()
+    path = os.path.abspath(folder); n = seen = 0; dirs = set(); capped = slow = False
+    try:
+        os.listdir(path)           # the FIRST read of a Desktop / Documents folder waits on macOS's own question (may this program
+    except OSError:                # read the folder?) for as long as the answer takes: that wait says nothing about the drive, so
+        pass                       # it is spent before the clock starts — a 27-document folder was once called too slow to count
+    t0 = time.monotonic()
     # counted as `discover` will walk it — links to folders followed (once each), only 'review_out' and hidden folders left
     # out: counted more narrowly, a folder linking to a 400-entry tree, or one with hundreds of copies in 'review_out_ours',
     # surveyed as a small batch and was then indexed whole
