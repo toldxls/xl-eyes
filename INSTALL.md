@@ -307,8 +307,8 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 
    Publishing starts **Actions > Packaged builds** on the tag. That run checks the wheel just uploaded
    (its SHA-256, its version, and the same feature checks a build passes), builds and tests the Windows
-   zip / installer and the two macOS disk images, attaches them — and only then marks the release
-   **Latest**. Nothing to upload by hand. If a job fails, nothing is attached and the release stays a
+   zip / installer and the two macOS disk images, attaches them, has each build update itself from the
+   release as a reviewer's copy will — and only then marks the release **Latest**. Nothing to upload by hand. If a job fails, nothing is attached and the release stays a
    pre-release that no tool is offered: fix, and release again under a new version (`packaging/README.md`).
    GitHub's Apple-silicon runners are sometimes not available and cancel a job: `gh run rerun <id> --failed`.
 

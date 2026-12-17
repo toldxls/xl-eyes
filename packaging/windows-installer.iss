@@ -59,6 +59,7 @@ Type: filesandordirs; Name: "{app}\_internal"; Check: EarlierCopyHere
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\.xl-eyes-update"
 Type: filesandordirs; Name: "{app}\.xl-eyes-old"
+Type: filesandordirs; Name: "{app}\.xl-eyes-new"
 
 [Files]
 Source: "..\dist\xl-eyes\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

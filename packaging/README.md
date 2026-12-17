@@ -131,8 +131,9 @@ python packaging/package.py                                        # -> dist/out
   `update`, the same Update now. The release's build for this system is downloaded, checked against the SHA-256
   the release publishes (none, no update), unpacked beside the copy and asked for its `selftest`; nothing of the
   running copy is touched until then. The NEW copy's finish step (`update --finish`, refused to any other copy)
-  waits for the tool to close, moves the old entries aside, copies the new ones in, asks the result for its
-  version — anything wrong and the old entries go back — and opens the tool again on the same port. macOS: the
+  waits for the tool to close, copies the new entries beside the old ones (`.xl-eyes-new`), then exchanges them
+  entry by entry with two renames (the old into `.xl-eyes-old`), asks the result for its version — anything
+  wrong and the old entries go back — and opens the tool again on the same port. macOS: the
   app in its folder (not from the disk image, not while macOS runs it from a translocated place); Windows: the
   exe and `_internal` in their folder, the installer's own files left alone, the version Windows lists kept
   true. Where it cannot, or when it fails, the chip links the download as before. `PXRD_UPDATE_PRE=1` /

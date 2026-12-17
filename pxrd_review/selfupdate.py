@@ -8,9 +8,10 @@ from, so the same "Update now" is done in three steps, by two copies of the tool
   stage    the RUNNING tool. The release's build for this system is downloaded, its SHA-256 compared with the one the
            release publishes (no hash, no update), unpacked BESIDE this copy, and asked to test itself (`selftest`).
            Nothing of the running copy is touched: whatever goes wrong ends here, and the old copy goes on as it was.
-  finish   the NEW copy, started from where it was unpacked, once the old tool has closed. The old files are moved
-           aside, the new ones copied into their place and asked for their version. Anything wrong, and the old files
-           go back. Then the tool is opened again, on the same port, so the open tab finds it.
+  finish   the NEW copy, started from where it was unpacked, once the old tool has closed. The new files are copied
+           beside the old ones; then each old entry is moved aside and the new one into its place (two renames), and
+           the result is asked for its version. Anything wrong, and the old files go back. Then the tool is opened
+           again, on the same port, so the open tab finds it.
   sweep    the tool, at its next start: what the two steps left beside it is removed.
 
 Where "beside" is:   macOS    the folder that holds xl-eyes.app (Applications)         — the entry replaced is the app
@@ -22,7 +23,7 @@ The finish step is Python, not a shell script: one code path on both systems, an
 """
 import os, sys, json, time, shutil, hashlib, zipfile, tempfile, subprocess, urllib.request
 
-STAGE, OLD = '.xl-eyes-update', '.xl-eyes-old'      # beside the copy; removed by sweep()
+STAGE, NEW, OLD = '.xl-eyes-update', '.xl-eyes-new', '.xl-eyes-old'      # beside the copy; removed by sweep()
 LOCK = '.stager.pid'                                # in STAGE: the process that is staging there
 APP, EXE = 'xl-eyes.app', 'xl-eyes.exe'
 MAX_BYTES = 600 * 1000 * 1000                       # no build is near this: a download that passes it is not one
@@ -498,43 +499,50 @@ def _registry_version(box, version):
 
 
 def swap(box, src, pairs, exe, version, ask=None, copy=None):
-    """The exchange itself: every old entry moved into OLD, every new one copied into place, the result asked for its
-    version. Returns '' — or the error, with the old entries back where they were."""
+    """The exchange itself, in two parts. The slow one first: the new entries are COPIED beside the old ones (into NEW;
+    the unpacked copy cannot be moved — it is the program running this), with nothing of the old copy touched. Then,
+    entry by entry, the old one is moved into OLD and the new one into its place: two renames, so the time during
+    which the folder holds no complete copy is as short as it can be made. The result is asked for its version.
+    Returns '' — or the error, with the old entries back where they were."""
     ask = ask or ask_version; copy = copy or _copy
-    old = os.path.join(box, OLD)
+    old, new = os.path.join(box, OLD), os.path.join(box, NEW)
     moved, placed = [], []
     try:
-        if not _clear(old):
-            raise UpdateError('what an earlier update left could not be removed: %s' % old)
-        os.mkdir(old)
+        for d in (old, new):
+            if not _clear(d):
+                raise UpdateError('what an earlier update left could not be removed: %s' % d)
+            os.mkdir(d)
         for s, d in pairs:
             if not os.path.lexists(os.path.join(src, s)):
                 raise UpdateError('the new copy is missing %s' % s)
         for s, d in pairs:
+            copy(os.path.join(src, s), os.path.join(new, d))
+        for s, d in pairs:
             if os.path.lexists(os.path.join(box, d)):
                 _retry(os.rename, os.path.join(box, d), os.path.join(old, d))
                 moved.append(d)
-        for s, d in pairs:
             placed.append(d)
-            copy(os.path.join(src, s), os.path.join(box, d))
+            _retry(os.rename, os.path.join(new, d), os.path.join(box, d))
         got = ask(os.path.join(box, exe))
         if got != version:
             raise UpdateError('the copy put in place answers %s, not %s' % (got or 'nothing', version))
     except Exception as ex:
         for d in placed:
-            _clear(os.path.join(box, d))
+            if d not in moved or os.path.lexists(os.path.join(old, d)):       # never clear an entry whose old one is not safely aside
+                _clear(os.path.join(box, d))
         back = []
         for d in reversed(moved):
             try:
                 _retry(os.rename, os.path.join(old, d), os.path.join(box, d), seconds=10.0)
             except OSError as ex2:
                 back.append('%s (%s)' % (d, ex2))
+        _clear(new)
         msg = str(ex) if isinstance(ex, UpdateError) else ('the files could not be exchanged (%s) — is another xl-eyes window open?' % ex)
         if back:
             return msg + ' — AND the old copy could not be put back: %s; it is in %s' % ('; '.join(back), old)
         _clear(old)
-        return msg + ' — the old copy was put back'
-    _clear(old)
+        return msg + (' — the old copy was put back' if moved else ' — the old copy was not touched')
+    _clear(old); _clear(new)
     return ''
 
 
@@ -631,7 +639,7 @@ def sweep(delay=5.0, tries=4):
         for _ in range(tries):
             time.sleep(delay)
             left = False
-            for name in (STAGE, OLD):
+            for name in (STAGE, NEW, OLD):
                 p = os.path.join(box, name)
                 if not os.path.lexists(p) or (name == STAGE and stager_alive(p)):
                     continue

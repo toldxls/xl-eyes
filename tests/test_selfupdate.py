@@ -204,11 +204,28 @@ class Swap(unittest.TestCase):
         def half(src, dst):                                  # the copy stops part-way: something of the new copy is on disk
             os.makedirs(dst) if os.path.isdir(src) else None
             raise OSError('disk full')
-        for kw, why in (({'copy': half}, 'could not be exchanged'), ({'ask': lambda exe: None}, 'answers nothing'), ({'ask': lambda exe: '8.0.0'}, 'answers 8.0.0')):
+        real = os.rename
+        def second_move_fails(a, b):                         # _internal is exchanged, then the exe cannot be moved in
+            if os.path.basename(b) == 'xl-eyes.exe' and S.NEW in a:
+                raise OSError('in use')
+            return real(a, b)
+        with mock.patch.object(S.os, 'rename', second_move_fails), mock.patch.object(S.os, 'name', 'posix'):
+            err = S.swap(self.box, self.src, self.PAIRS, 'xl-eyes.exe', '9.0.0', ask=lambda exe: '9.0.0')
+        self.assertIn('could not be exchanged', err); self.assertIn('the old copy was put back', err)
+        self.assertEqual(self.beside(), before, 'half exchanged')
+        for kw, why, said in (({'copy': half}, 'could not be exchanged', 'the old copy was not touched'), ({'ask': lambda exe: None}, 'answers nothing', 'the old copy was put back'),
+                              ({'ask': lambda exe: '8.0.0'}, 'answers 8.0.0', 'the old copy was put back')):
             err = S.swap(self.box, self.src, self.PAIRS, 'xl-eyes.exe', '9.0.0', **dict({'ask': lambda exe: '9.0.0'}, **kw))
-            self.assertIn(why, err); self.assertIn('the old copy was put back', err)
+            self.assertIn(why, err); self.assertIn(said, err)
             self.assertEqual(self.beside(), before, why)
-            self.assertFalse(os.path.exists(os.path.join(self.box, S.OLD)))
+            self.assertFalse(os.path.exists(os.path.join(self.box, S.OLD))); self.assertFalse(os.path.exists(os.path.join(self.box, S.NEW)))
+        # the slow part — the copying — is done before anything of the old copy is moved
+        order = []
+        def copying(src, dst):
+            order.append(('copy', sorted(k for k in listing(self.box) if not k.startswith('.'))) ); S._copy(src, dst)
+        self.assertEqual(S.swap(self.box, self.src, self.PAIRS, 'xl-eyes.exe', '9.0.0', ask=lambda exe: '9.0.0', copy=copying), '')
+        self.assertTrue(order and all(seen == sorted(before) for _, seen in order), order)
+        tree(self.box, self.OLD); S._clear(os.path.join(self.box, '_internal', 'b.dll'))    # back to the old copy for what follows
         # an entry the new copy does not have: seen BEFORE anything is moved
         err = S.swap(self.box, self.src, self.PAIRS + [['nowhere', 'nowhere']], 'xl-eyes.exe', '9.0.0', ask=lambda exe: '9.0.0')
         self.assertIn('missing nowhere', err); self.assertEqual(self.beside(), before)
@@ -358,7 +375,7 @@ class Sweep(unittest.TestCase):
     def test_what_an_update_left_is_removed_at_the_next_start(self):
         self.assertIsNone(S.sweep())                                              # not a packaged build: nothing is looked at
         with tempfile.TemporaryDirectory() as box:
-            tree(box, {'xl-eyes.exe': 'x', S.STAGE + '/top/xl-eyes.exe': 'staged', S.OLD + '/xl-eyes.exe': 'old', 'keep.txt': 'k'})
+            tree(box, {'xl-eyes.exe': 'x', S.STAGE + '/top/xl-eyes.exe': 'staged', S.OLD + '/xl-eyes.exe': 'old', S.NEW + '/xl-eyes.exe': 'half', 'keep.txt': 'k'})
             with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S, 'layout', return_value={'container': box, 'exe': 'xl-eyes.exe', 'entry': None}):
                 S.sweep(delay=0.01).join(10)
                 self.assertEqual(sorted(os.listdir(box)), ['keep.txt', 'xl-eyes.exe'])
