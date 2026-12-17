@@ -1,0 +1,193 @@
+"""The packaged build's front door (pxrd_review.exe) and what changes when the tool is frozen.
+
+    python3 -m unittest tests.test_exe -v
+
+What must hold: the exe starts the tool's own modules and NOTHING else (it is not a Python interpreter); a packaged
+copy never runs pip or restarts itself for an "update" — it names the download; the launcher runs a sub-command in
+process there; and a pdf worker never outlives the tool, however the tool ended. The frozen binary itself is tried by
+packaging/smoke.py on the build machine — here `paths.frozen` is patched.
+"""
+import contextlib, io, json, os, signal, subprocess, sys, tempfile, time, unittest
+from unittest import mock
+
+from pxrd_review import cli, exe, paths as P, update as U, __version__
+
+
+def _quiet(fn, *a, **k):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = fn(*a, **k)
+    return rc, out.getvalue(), err.getvalue()
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        self.argv = list(sys.argv)
+        self.addCleanup(lambda: sys.argv.__setitem__(slice(None), self.argv))
+
+    def test_only_the_launchers_own_modules_start(self):
+        self.assertEqual(exe.modules(), set(cli.MODULE.values()))
+        self.assertIn('pxrd_review.annotate_review', exe.modules())          # the GUI's Rerun
+        self.assertIn('pxrd_review.gui.review_gui', exe.modules())           # the relaunch
+        with mock.patch('runpy.run_module', side_effect=AssertionError('started')) as started:
+            for bad in ('pip', 'http.server', 'venv', 'ensurepip', 'pxrd_review', 'pxrd_review.exe', 'pxrd_review.paths',
+                        'pxrd_review.bands; import os', '../pxrd_review/bands', ''):
+                rc, _, err = _quiet(exe.run_module, bad, [])
+                self.assertEqual(rc, 2, bad)
+                self.assertIn('only the tool', err)
+            self.assertFalse(started.called)
+
+    def test_interpreter_flags_are_refused(self):
+        with mock.patch('runpy.run_module', side_effect=AssertionError('started')), mock.patch.object(cli, 'main', side_effect=AssertionError('launched')):
+            for argv in (['-m'], ['-m', 'pip', 'install', 'x'], ['-c', 'print(1)'], ['-I', '-c', 'x'], ['-X', 'utf8'], ['-u', 'script.py']):
+                rc, _, err = _quiet(exe.main, argv)
+                self.assertEqual(rc, 2, argv)
+
+    def test_a_module_runs_as_main_with_its_arguments(self):
+        rc, out, _ = _quiet(exe.main, ['-m', 'pxrd_review.bands', 'CaCO3'])
+        self.assertEqual(rc, 0)
+        self.assertIn('CO3', out)
+
+    def test_double_click_and_a_dropped_folder_open_the_window(self):
+        seen = []
+        with mock.patch.object(cli, 'main', side_effect=lambda: seen.append(list(sys.argv[1:]))):
+            _quiet(exe.main, [])
+            with tempfile.TemporaryDirectory() as d:
+                _quiet(exe.main, [d])
+                _quiet(exe.main, ['review', d])
+                self.assertEqual(seen, [['gui'], ['gui', d], ['review', d]])
+
+    def test_exit_codes_and_messages_come_back(self):
+        with mock.patch.object(cli, 'main', side_effect=SystemExit('pxrd review: not a folder: x')):
+            rc, _, err = _quiet(exe.main, ['review', 'x'])
+        self.assertEqual(rc, 1); self.assertIn('not a folder', err)
+        with mock.patch.object(cli, 'main', side_effect=SystemExit(3)):
+            self.assertEqual(_quiet(exe.main, ['check'])[0], 3)
+        with mock.patch.object(cli, 'main', side_effect=RuntimeError('boom')):
+            rc, _, err = _quiet(exe.main, ['gui'])
+        self.assertEqual(rc, 1); self.assertIn('boom', err)
+
+    def test_nothing_is_held_or_logged_outside_a_frozen_build(self):
+        with mock.patch('builtins.input', side_effect=AssertionError('asked for a key')), mock.patch.object(subprocess, 'run', side_effect=AssertionError('alert')):
+            exe._hold(1); exe._hold(0, 'x.log')
+        self.assertIsNone(exe._windowless_log([]))
+
+    def test_the_launcher_runs_in_process_when_frozen(self):
+        ran = []
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(exe, 'run_module', side_effect=lambda m, a: ran.append((m, a)) or 0), \
+                mock.patch.object(subprocess, 'run', side_effect=AssertionError('a child')), mock.patch.object(os, 'execv', side_effect=AssertionError('exec')), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            sys.argv = ['pxrd', 'bands', 'CaCO3']
+            with self.assertRaises(SystemExit) as ex:
+                cli.main()
+        self.assertEqual(ex.exception.code, 0)
+        self.assertEqual(ran, [('pxrd_review.bands', ['CaCO3'])])
+
+
+class FrozenUpdate(unittest.TestCase):
+    """A packaged build is replaced by a download: never pip, never a restart, and main is not 'newer' for it."""
+    RELEASE = {'tag_name': 'v99.0.0', 'html_url': 'https://github.com/x/releases/tag/v99.0.0', 'assets': [
+        {'name': 'pxrd_review-99.0.0-py3-none-any.whl', 'browser_download_url': 'https://dl/whl'},
+        {'name': 'pxrd-review-99.0.0-windows-x64.zip', 'browser_download_url': 'https://dl/win.zip'},
+        {'name': 'pxrd-review-99.0.0-windows-x64-setup.exe', 'browser_download_url': 'https://dl/setup.exe'},
+        {'name': 'pxrd-review-99.0.0-macos-arm64.dmg', 'browser_download_url': 'https://dl/arm.dmg'},
+        {'name': 'pxrd-review-99.0.0-macos-x86_64.dmg', 'browser_download_url': 'https://dl/intel.dmg'}]}
+
+    def fetch(self, main='99.9.9', release=None):
+        rel = self.RELEASE if release is None else release
+        def f(url, timeout=None):
+            if url == U.MAIN_INIT: return '__version__ = "%s"\n' % main
+            if url == U.RELEASE_API: return json.dumps(rel)
+            raise OSError(url)
+        return f
+
+    def test_the_download_is_named_per_system(self):
+        self.assertEqual(U.bundle_suffixes('win32'), ('-windows-x64-setup.exe', '-windows-x64.zip'))
+        self.assertEqual(U.bundle_suffixes('darwin', 'arm64'), ('-macos-arm64.dmg',))
+        self.assertEqual(U.bundle_suffixes('darwin', 'x86_64'), ('-macos-x86_64.dmg',))
+        self.assertEqual(U.bundle_suffixes('linux'), ())
+        for plat, machine, want in (('win32', 'AMD64', 'https://dl/setup.exe'), ('darwin', 'arm64', 'https://dl/arm.dmg'), ('darwin', 'x86_64', 'https://dl/intel.dmg')):
+            with mock.patch.object(U.sys, 'platform', plat), mock.patch('platform.machine', return_value=machine):
+                self.assertEqual(U.check(self.fetch())['bundle'], want)
+        with mock.patch.object(U.sys, 'platform', 'win32'):                   # no installer attached: the zip
+            rel = dict(self.RELEASE, assets=[a for a in self.RELEASE['assets'] if 'setup' not in a['name']])
+            self.assertEqual(U.check(self.fetch(release=rel))['bundle'], 'https://dl/win.zip')
+
+    def test_main_is_not_newer_for_a_packaged_build(self):
+        old = {'tag_name': 'v0.0.1', 'assets': []}
+        self.assertTrue(U.check(self.fetch(release=old))['newer'])                              # an install: main is ahead
+        with mock.patch.object(P, 'frozen', return_value=True):
+            r = U.check(self.fetch(release=old))
+            self.assertEqual((r['newer'], r['newest']), (False, '0.0.1'))                       # packaged: the release alone
+            r = U.check(self.fetch(main='0.0.1'))
+            self.assertEqual((r['newer'], r['newest']), (True, '99.0.0'))
+
+    def test_update_now_installs_nothing(self):
+        saved = dict(U._run)
+        self.addCleanup(lambda: U._run.update(saved))
+        U._run.update(state='idle', log='', rc=None, how=None)
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.subprocess, 'run', side_effect=AssertionError('ran')), \
+                mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('spawned')), mock.patch.object(U.os, '_exit', side_effect=AssertionError('exit')), \
+                mock.patch.object(U.threading, 'Thread', side_effect=AssertionError('worked')):
+            r = U.gui_update(['folder'], {'PXRD_GUI_TOKEN': 't'})
+            st = U.status()
+        self.assertEqual((r['state'], r['how']), ('failed', 'download'))
+        self.assertIn(U.RELEASES_URL, r['log'])
+        self.assertTrue(st['frozen']); self.assertIsNone(st['checkout'])
+        self.assertNotIn('pip', st['pip']); self.assertEqual(st['command'], U.RELEASES_URL)
+        self.assertNotIn('frozen', U.status())                                 # an ordinary install says nothing of it
+
+    def test_the_command_line_names_the_download(self):
+        info = lambda: dict(U.check(self.fetch()))
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.sys, 'platform', 'win32'):
+            got = info()
+            with mock.patch.object(U, 'check', return_value=got), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')), \
+                    mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('pip in a window')):
+                for argv, want in (([], 0), (['--check'], 1), (['--force'], 0), (['--release'], 0)):
+                    rc, out, _ = _quiet(U.main, argv)
+                    self.assertEqual(rc, want, argv)
+                    self.assertIn('https://dl/setup.exe', out); self.assertIn('packaged build', out)
+                    self.assertNotIn('installing', out)
+            with mock.patch.object(U, 'check', return_value=dict(got, newer=False, newest=__version__)), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')):
+                rc, out, _ = _quiet(U.main, ['--force'])
+                self.assertEqual(rc, 0); self.assertIn('up to date', out)
+
+
+@unittest.skipIf(os.name == 'nt', 'the liveness probe is POSIX (os.kill(pid, 0)); packaging/smoke.py checks Windows on the build')
+class WorkersFollowTheTool(unittest.TestCase):
+    def test_a_killed_tool_leaves_no_pdf_worker(self):
+        # a stand-in tool: starts the pool, says which process its worker is, and waits — then it is killed outright,
+        # as a closed window or a Force Quit ends it: no shutdown code runs
+        code = ('import os, sys, time\n'
+                'from pxrd_review.gui import _pdf_worker as PW\n'
+                'if __name__ == "__main__":\n'
+                '    print(PW.run(os.getpid), flush=True)\n'
+                '    time.sleep(120)\n')
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, PYTHONPATH=root + os.pathsep + os.environ.get('PYTHONPATH', ''))
+        p = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env, cwd=root)
+        try:
+            worker = int(p.stdout.readline().strip())
+            self.assertNotEqual(worker, p.pid)
+            os.kill(worker, 0)                                   # alive, and idle
+            p.kill(); p.wait(20)
+            gone = False
+            for _ in range(60):
+                try:
+                    os.kill(worker, 0)
+                except ProcessLookupError:
+                    gone = True; break
+                except PermissionError:
+                    pass
+                time.sleep(0.25)
+            if not gone:
+                os.kill(worker, signal.SIGKILL)
+            self.assertTrue(gone, 'the pdf worker outlived the tool that started it')
+        finally:
+            if p.poll() is None:
+                p.kill()
+            p.stdout.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

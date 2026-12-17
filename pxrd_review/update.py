@@ -14,6 +14,11 @@ after a few seconds when offline, and PXRD_NO_UPDATE_CHECK=1 turns it off altoge
 Why main and not only the releases: the recommended install line pulls main.zip, so "newest" is
 whatever main holds; the releases page lags it (and carries the hash-pinned wheel for those who
 want pip to verify the download).
+
+A PACKAGED build (the frozen pxrd.exe / pxrd-review.app, `paths.frozen()`) has no pip and cannot rewrite
+itself: it is replaced, not upgraded. There "newest" is the latest RELEASE alone (main has no download
+to offer), nothing is ever installed from here, and the chip, the panel and `pxrd update` name the
+download for this platform (`bundle`) or the release page.
 """
 import os, re, sys, json, time, argparse, threading, subprocess, urllib.request
 
@@ -27,6 +32,20 @@ TIMEOUT = 5.0
 def installed():
     from pxrd_review import __version__
     return __version__
+
+def frozen():
+    from pxrd_review import paths as P
+    return P.frozen()
+
+def bundle_suffixes(platform=None, machine=None):
+    """How a release names the packaged build for this machine (packaging/README.md), preferred first."""
+    import platform as _pf
+    platform = platform or sys.platform
+    if platform == 'win32':
+        return ('-windows-x64-setup.exe', '-windows-x64.zip')
+    if platform == 'darwin':
+        return ('-macos-%s.dmg' % ('arm64' if (machine or _pf.machine()) == 'arm64' else 'x86_64'),)
+    return ()
 
 def vtuple(v):
     """'v0.3.4' -> (0, 3, 4); '0.5.1+dirty' -> (0, 5, 1); '' -> ()"""
@@ -60,7 +79,8 @@ def check(fetch=_get):
     """What GitHub holds vs what is installed. Never raises: an unreachable network leaves the
     fields None and `error` set."""
     out = {'installed': installed(), 'main': None, 'release': None, 'release_url': RELEASES_URL,
-           'wheel': None, 'wheel_name': None, 'sha256': None, 'newest': None, 'newer': False, 'error': None}
+           'wheel': None, 'wheel_name': None, 'sha256': None, 'bundle': None, 'bundle_name': None,
+           'newest': None, 'newer': False, 'error': None}
     errors = []
     try:
         out['main'] = parse_init(fetch(MAIN_INIT))
@@ -73,6 +93,11 @@ def check(fetch=_get):
         assets = j.get('assets') or []
         whl = next((a for a in assets if str(a.get('name', '')).endswith('.whl')), None)
         sums = next((a for a in assets if 'sha256' in str(a.get('name', '')).lower()), None)
+        for suffix in bundle_suffixes():
+            b = next((a for a in assets if str(a.get('name', '')).endswith(suffix) and a.get('browser_download_url')), None)
+            if b:
+                out['bundle'] = b['browser_download_url']; out['bundle_name'] = b['name']
+                break
         if whl:
             out['wheel'] = whl.get('browser_download_url'); out['wheel_name'] = whl.get('name')
             if sums and sums.get('browser_download_url'):
@@ -81,7 +106,8 @@ def check(fetch=_get):
                     out['sha256'] = m.group(1).lower()
     except Exception as ex:
         errors.append('release: %s' % ex)
-    cands = [v for v in (out['main'], out['release']) if v]
+    # a packaged build is replaced by a release's download: main, which has none, is not "newer" for it
+    cands = [v for v in ((out['release'],) if frozen() else (out['main'], out['release'])) if v]
     if cands:
         out['newest'] = max(cands, key=vtuple)
         out['newer'] = newer(out['newest'], out['installed'])
@@ -148,6 +174,10 @@ def by_hand(co=None, source='main', info=None):
 def status():
     co = checkout()
     with _lock:
+        if frozen():
+            # nothing to run: the newer copy is downloaded (the page links it) and this one replaced
+            return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': None,
+                    'frozen': True, 'command': RELEASES_URL, 'pip': RELEASES_URL, 'releases_url': RELEASES_URL}
         return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': co,
                 'command': 'pxrd update',
                 'pip': by_hand(co),
@@ -169,6 +199,11 @@ def gui_update(gui_argv, env_extra):
     parent) locks its own exe, so a helper waits for the tool to exit, runs pip, then reopens it."""
     with _run_lock:
         if _run['state'] in ('running', 'restarting'):
+            return dict(_run)
+        if frozen():
+            # never pip, never a restart: the exe would be asked to run `-m pip`, refuse, and leave the tool closed
+            _run.update(state='failed', rc=1, how='download',
+                        log='This is a packaged build: it is replaced, not upgraded in place. Download the newer one: %s' % RELEASES_URL)
             return dict(_run)
         _run.update(state='running', log='', rc=None, how=None)
     def work():
@@ -241,11 +276,23 @@ def main(argv=None):
     a = ap.parse_args(argv)
     info = check()
     co = checkout()
-    print('installed: pxrd-review %s%s' % (info['installed'], (' (running from the source checkout %s)' % co) if co else ''))
+    print('installed: pxrd-review %s%s' % (info['installed'], (' (running from the source checkout %s)' % co) if co
+                                             else ' (a packaged build)' if frozen() else ''))
     if info['error']:
         print('could not reach GitHub (%s)\ncheck by hand: %s' % (info['error'], RELEASES_URL))
         return 2
     print('on GitHub: main %s, latest release %s' % (info['main'] or '?', info['release'] or 'none'))
+    if frozen():
+        # a packaged build installs nothing from here, whatever the flags: it names the download
+        if not info['newer']:
+            print('up to date — the latest release is not newer than this copy.')
+            return 0
+        print('NEWER: %s — a packaged build is replaced, not upgraded in place. Download\n  %s\nand use it in place of this copy '
+              '(settings, caches and every review_out folder are kept: they live outside it).'
+              % (info['newest'], info.get('bundle') or info.get('release_url') or RELEASES_URL))
+        if not info.get('bundle'):
+            print('(that release lists no packaged build for this system yet: see its page.)')
+        return 1 if a.check else 0
     if co and not a.force:
         # a checkout is updated by git, not pip (pip would replace the live link with a plain copy)
         if a.check:

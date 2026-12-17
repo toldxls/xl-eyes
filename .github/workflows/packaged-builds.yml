@@ -1,0 +1,151 @@
+name: Packaged builds
+
+# The tool frozen with its Python and libraries, for reviewers who should not have to install Python:
+#   Windows   a zipped folder (pxrd.exe + _internal) and an installer made from the same folder
+#   macOS     pxrd-review.app in a .dmg, one for Apple silicon and one for Intel
+# Each is BUILT from hash-pinned wheels (packaging/requirements-build.txt), then TESTED as built
+# (packaging/smoke.py: it works, it is not a Python interpreter, nothing private is packed, the window
+# is closed to everything but its own page), and only then uploaded as the run's artifacts.
+#
+# Runs on main, by hand (Actions > Packaged builds > Run workflow), and on any branch named
+# packaging/… — the way to try a change to the build without touching main.
+
+on:
+  push:
+    branches: [main, 'packaging/**']
+    paths:
+      - 'pxrd_review/**'
+      - 'packaging/**'
+      - '.github/workflows/packaged-builds.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaged-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64 }
+          - { os: macos-latest,   name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+    env:
+      PXRD_NO_UPDATE_CHECK: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # Every wheel by version AND hash, binaries only: nothing is compiled here and nothing unpinned can arrive.
+      # The tool itself is not installed — the spec reads the checkout.
+      - name: Install the pinned build set
+        run: |
+          python packaging/pin.py --check
+          python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt
+          python -m pip list
+
+      - name: Freeze
+        run: pyinstaller packaging/pxrd.spec --noconfirm
+
+      - name: Smoke test — the frozen tool, as built (Windows)
+        if: runner.os == 'Windows'
+        run: python packaging/smoke.py dist\pxrd-review\pxrd.exe
+
+      - name: Smoke test — the frozen tool, as built (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python packaging/smoke.py dist/pxrd-review.app/Contents/MacOS/pxrd
+          file dist/pxrd-review.app/Contents/MacOS/pxrd
+          codesign --verify --deep --strict --verbose=2 dist/pxrd-review.app
+
+      - name: Package
+        run: python packaging/package.py
+
+      # The .dmg as a reviewer gets it: mounted read-only, the app run straight from the image.
+      - name: Test the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          dmg=$(ls dist/out/*.dmg)
+          hdiutil verify "$dmg"
+          mnt=$(mktemp -d)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mnt"
+          trap 'hdiutil detach "$mnt" -force || true' EXIT
+          test -L "$mnt/Applications"
+          test -f "$mnt/READ ME FIRST.txt"
+          codesign --verify --deep --strict "$mnt/pxrd-review.app"
+          export PXRD_REVIEW_HOME="$RUNNER_TEMP/dmg-home"; mkdir -p "$PXRD_REVIEW_HOME"
+          "$mnt/pxrd-review.app/Contents/MacOS/pxrd" --version
+          "$mnt/pxrd-review.app/Contents/MacOS/pxrd" selftest
+
+      # The installer: built, then really installed (silently, per-user), the installed copy tested, then
+      # uninstalled — and the folder must be gone.
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (python packaging/package.py --print-version).Trim()
+          $env:PXRD_VERSION = $v
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          & $iscc packaging\windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
+          $setup = "dist\out\pxrd-review-$v-windows-x64-setup.exe"
+          $dir = Join-Path $env:RUNNER_TEMP 'installed pxrd'
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=`"$dir`"",'/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "the installer exited $($p.ExitCode)" }
+          $env:PXRD_REVIEW_HOME = Join-Path $env:RUNNER_TEMP 'installed-home'
+          New-Item -ItemType Directory -Force $env:PXRD_REVIEW_HOME | Out-Null
+          & "$dir\pxrd.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'the installed copy does not start' }
+          & "$dir\pxrd.exe" selftest
+          if ($LASTEXITCODE -ne 0) { throw 'the installed copy fails its selftest' }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\pxrd-review.lnk'
+          if (-not (Test-Path $lnk)) { throw 'no Start-menu entry' }
+          $un = Get-ChildItem "$dir\unins*.exe" | Select-Object -First 1
+          $p = Start-Process -FilePath $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep -Seconds 5
+          if (Test-Path "$dir\pxrd.exe") { throw 'the uninstaller left the tool behind' }
+          if (Test-Path $lnk) { throw 'the uninstaller left the Start-menu entry' }
+          python packaging/package.py --sums
+
+      # The zip as a reviewer gets it: unpacked somewhere else, with a space in the path, and run from there.
+      - name: Test the zip (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = (Get-ChildItem dist\out\*.zip | Select-Object -First 1).FullName
+          $to = Join-Path $env:RUNNER_TEMP 'unzipped here'
+          Expand-Archive -Path $zip -DestinationPath $to
+          $exe = (Get-ChildItem "$to\*\pxrd.exe" | Select-Object -First 1).FullName
+          if (-not (Test-Path (Join-Path (Split-Path $exe) 'READ ME FIRST.txt'))) { throw 'no read-me in the zip' }
+          python packaging/smoke.py "$exe"
+
+      - name: Checksums
+        shell: bash
+        run: cat dist/out/SHA256SUMS-*.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pxrd-review-${{ matrix.name }}
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 30

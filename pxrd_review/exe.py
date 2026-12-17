@@ -1,0 +1,274 @@
+"""The front door of the frozen build — the zipped folder holding `pxrd.exe` (packaging/pxrd.spec).
+
+    pxrd.exe                         double-clicked: the review window (`pxrd gui`), on its folder chooser
+    pxrd.exe "C:\\…\\Part 1"           a folder dragged onto it: the review window on that folder
+    pxrd.exe review "C:\\…\\Part 1"    every `pxrd` sub-command, as the installed launcher takes it
+    pxrd.exe selftest                is this copy whole? (data files, libraries, the pdf workers, its own relaunch)
+
+A frozen build has no Python beside it: `sys.executable` IS the tool. The code that starts one of its own modules in a
+fresh process — the GUI's Rerun (`annotate_review`), the relaunch after an update — does so as `<python> -m <module>`,
+so the exe answers that one form itself (`run_module`), and ONLY for the modules the launcher can start: it is not a
+Python interpreter, and `pxrd.exe -m pip`, `-m http.server` or `-c "…"` are refused.
+
+Nothing here runs in an ordinary install except `selftest`, which is harmless anywhere.
+"""
+import os, sys
+
+USAGE_M = 'pxrd: only the tool\'s own modules can be started this way (-m pxrd_review.…), not %r'
+
+
+def modules():
+    """The modules `-m` may start: exactly what the launcher's sub-commands map to."""
+    from pxrd_review import cli
+    return set(cli.MODULE.values())
+
+
+def run_module(mod, args):
+    """`python -m mod args…`, in this process. The module runs as __main__, so its own exit code and its own
+    `if __name__ == '__main__'` path are the ones an installed copy takes."""
+    if mod not in modules():
+        print(USAGE_M % mod, file=sys.stderr)
+        return 2
+    import runpy
+    sys.argv = [mod] + list(args)
+    runpy.run_module(mod, run_name='__main__', alter_sys=True)
+    return 0
+
+
+def _own_console():
+    """True when the console window belongs to this process alone (Windows, double-clicked or a folder dropped on the
+    exe): it closes the moment the process ends, taking any message with it."""
+    if os.name != 'nt':
+        return False
+    try:
+        import ctypes
+        buf = (ctypes.c_uint * 4)()
+        return ctypes.windll.kernel32.GetConsoleProcessList(buf, 4) <= 1
+    except Exception:
+        return False
+
+
+def _hold(code, log=None):
+    """A failure is never silent: in a console window of its own it is kept on screen until a key is pressed; from the
+    macOS app, which has no window at all, an alert names the log."""
+    if code in (0, None):
+        return
+    if _own_console():
+        try:
+            input('\nThe tool stopped (see above). Press Enter to close this window. ')
+        except Exception:
+            pass
+    elif log:
+        try:
+            import subprocess
+            subprocess.run(['osascript', '-e', 'on run argv', '-e',
+                            'display alert "pxrd-review stopped" message ("What went wrong is written in " & item 1 of argv) as critical',
+                            '-e', 'end run', log], capture_output=True, timeout=120)
+        except Exception:
+            pass
+
+
+def _windowless_log(argv):
+    """The macOS app opened from the Finder has no terminal: what the tool prints goes to a log in its state folder
+    (pxrd.log, this launch only). The file is the owner's alone — the launch line carries the session token."""
+    from pxrd_review import paths as P
+    if not (P.frozen() and sys.platform == 'darwin') or any(not a.startswith('-psn') for a in argv):
+        return None
+    try:
+        if sys.stdout is not None and sys.stdout.isatty():
+            return None
+        os.makedirs(P.data_home(), exist_ok=True)
+        path = os.path.join(P.data_home(), 'pxrd.log')
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.chmod(path, 0o600)                                # an older log may have been left readable
+        f = os.fdopen(fd, 'w', buffering=1, encoding='utf-8', errors='replace')
+        sys.stdout = sys.stderr = f
+        return path
+    except Exception:
+        return None
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    code = 0
+    log = _windowless_log(argv)
+    argv = [x for x in argv if not x.startswith('-psn')]     # an old Finder's process serial number
+    try:
+        if argv and argv[0] == '-m':
+            if len(argv) < 2:
+                print(USAGE_M % '', file=sys.stderr); code = 2
+            else:
+                code = run_module(argv[1], argv[2:])
+        elif argv and argv[0] in ('-c', '-I', '-E', '-s', '-S', '-B', '-u', '-X', '-W'):
+            # an interpreter flag: something took the exe for a Python. (multiprocessing's own children never get here —
+            # freeze_support() in the entry script answers them first.)
+            print('pxrd: this is the review tool, not a Python interpreter (%s is not a command)' % argv[0], file=sys.stderr); code = 2
+        elif argv and argv[0] == 'selftest':
+            code = selftest()
+        else:
+            if not argv:
+                argv = ['gui']                               # double-clicked
+            elif len(argv) == 1 and os.path.isdir(argv[0]):
+                argv = ['gui', argv[0]]                      # a folder dropped on the exe
+            from pxrd_review import cli
+            sys.argv = [sys.argv[0]] + argv
+            cli.main()
+    except SystemExit as ex:
+        code = ex.code
+        if isinstance(code, str):                            # sys.exit('message'): the message is the error
+            print(code, file=sys.stderr); code = 1
+    except KeyboardInterrupt:
+        code = 130
+    except BaseException:
+        import traceback
+        traceback.print_exc(); code = 1
+    _hold(code, log)
+    return code or 0
+
+
+# ------------------------------------------------------------------ selftest
+def _end_worker(*_):
+    """Runs IN a pdf worker: the process stops dead, mid-call, as it does when MuPDF faults on a malformed page."""
+    os._exit(70)
+
+
+def selftest(out=None):
+    """Every part a frozen copy can lose in the packing, tried once: each module imports, each data file loads, the
+    document libraries find their own templates, a pdf is read in a worker process (and a worker that crashes costs one
+    call, not the tool), and the exe can start its own modules. Prints a line per check; 0 when all pass."""
+    out = out or sys.stdout
+    results = []
+
+    def check(name, fn):
+        try:
+            got = fn()
+            ok, detail = (got if isinstance(got, tuple) else (bool(got), ''))
+        except BaseException as ex:                          # a missing library raises at import: that IS the finding
+            ok, detail = False, '%s: %s' % (type(ex).__name__, ex)
+        results.append(ok)
+        print('%s  %s%s' % ('ok  ' if ok else 'FAIL', name, (' — ' + str(detail)) if detail else ''), file=out, flush=True)
+
+    def every_module():
+        import importlib, pkgutil, pxrd_review
+        names = sorted(m.name for m in pkgutil.walk_packages(pxrd_review.__path__, prefix='pxrd_review.'))
+        for n in names:
+            importlib.import_module(n)
+        missing = sorted(modules() - set(names))
+        return (len(names) >= 30 and not missing, '%d modules%s' % (len(names), ('; not packed: ' + ', '.join(missing)) if missing else ''))
+
+    def data_files():
+        from pxrd_review import symops, bv_check, gd, mindat, spectro, bands
+        here = os.path.dirname(os.path.abspath(symops.__file__))
+        want = [symops._data_file(), bv_check.PARAM_FILE, gd.CONST_FILE, spectro.WINDOWS_FILE, bands.LIBRARY_FILE,
+                os.path.join(here, 'data', 'ff_it92.json.gz'), os.path.join(here, 'data', 'mu_moka.json'),
+                os.path.join(here, 'gui', 'index.html'), os.path.join(here, 'gui', 'spectra.html'),
+                os.path.join(here, 'gui', 'static', 'app.js')]
+        gone = [os.path.relpath(p, here) for p in want if not os.path.isfile(p)]
+        seeds = [f for f in os.listdir(mindat.SEED_DIR) if f.startswith('mindat') and f.endswith('.json.gz')]
+        if not seeds:
+            gone.append('data/mindat*.json.gz (the bundled Mindat snapshot)')
+        return (not gone, 'missing: ' + ', '.join(gone) if gone else '%d files' % (len(want) + len(seeds)))
+
+    def mindat_offline():
+        from pxrd_review import mindat
+        rec = mindat.lookup('Quartz')
+        return (bool(rec), 'Quartz found in the snapshot' if rec else 'the snapshot does not answer')
+
+    def symmetry():
+        from pxrd_review import symops
+        sets = symops.lookup('P21/c')                         # one operator list per setting
+        return (bool(sets) and len(sets[0]) == 4, 'P21/c: %s operators' % (len(sets[0]) if sets else 'no'))
+
+    def word():
+        import io, docx
+        d = docx.Document()                                  # python-docx opens its own packaged template
+        t = d.add_table(rows=1, cols=2); t.rows[0].cells[0].text = 'Mineral'; t.rows[0].cells[1].text = 'Testite'
+        run = d.add_paragraph('a').runs[0]
+        d.add_comment(run, text='selftest', author='pxrd', initials='px')   # the comments part has a template too
+        buf = io.BytesIO(); d.save(buf); buf.seek(0)
+        back = docx.Document(buf)
+        return (back.tables[0].rows[0].cells[1].text == 'Testite', 'a table and a comment written and read back')
+
+    def excel():
+        import io, openpyxl
+        wb = openpyxl.Workbook(); wb.active['A1'] = 1.5; wb.active['A2'] = '=A1*2'
+        buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+        return (openpyxl.load_workbook(buf).active['A1'].value == 1.5, 'a workbook written and read back')
+
+    def xml_guards():
+        from pxrd_review import regression_check as R
+        return (R._xxe_blocked() and R._zip_bomb_blocked(), 'an external entity is not resolved; an oversized part is not read')
+
+    def pdf_worker():
+        from pxrd_review import regression_check as R
+        return (R._pdf_text_worker_isolated(), 'a pdf read in a worker process; a failed read comes back as the default')
+
+    def pdf_crash():
+        from pxrd_review.gui import _pdf_worker as PW
+        # the worker is ended outright, not crashed: a real fault has the same effect on the pool (the process is gone
+        # mid-call) but makes the operating system put a crash report on the screen
+        got = PW.run(_end_worker, default='survived', timeout=60)
+        from pxrd_review import regression_check as R
+        return (got == 'survived' and R._pdf_text_worker_isolated(), 'a worker that crashes costs one call; the next pdf is read')
+
+    def page():
+        from pxrd_review.gui import review_gui as G
+        c = G.app.test_client()
+        keep = (G._ALLOWED_HOSTS, G._AUTH_TOKEN)
+        G._ALLOWED_HOSTS, G._AUTH_TOKEN = set(), None
+        try:
+            a, b = c.get('/'), c.get('/static/app.js')
+        finally:
+            G._ALLOWED_HOSTS, G._AUTH_TOKEN = keep
+        return (a.status_code == 200 and b.status_code == 200 and len(b.data) > 10000, 'the page and its script are served')
+
+    def certificates():
+        from pxrd_review import update as U
+        import certifi
+        U._ssl_context()
+        return (os.path.isfile(certifi.where()), 'the certificate bundle is packed (nothing was fetched)')
+
+    def relaunch():
+        import subprocess
+        from pxrd_review import paths as P
+        env = dict(os.environ, PYTHONUTF8='1')
+        r = subprocess.run([sys.executable, '-m', 'pxrd_review.bands', 'CaCO3'], capture_output=True, encoding='utf-8', errors='replace', timeout=120, env=env)
+        if r.returncode != 0 or 'CO3' not in r.stdout:
+            return (False, 'exit %s: %s' % (r.returncode, (r.stderr or r.stdout)[-300:]))
+        if not P.frozen():
+            return (True, 'a module started in a fresh process (not a frozen copy: the refusals are not tried)')
+        refused = []
+        for bad in (['-m', 'pip', '--version'], ['-m', 'http.server', '--help'], ['-c', 'print(1)'], ['-m', 'pxrd_review.exe']):
+            r2 = subprocess.run([sys.executable] + bad, capture_output=True, encoding='utf-8', errors='replace', timeout=60, env=env)
+            if r2.returncode != 2:
+                refused.append('%s -> exit %s' % (' '.join(bad), r2.returncode))
+        return (not refused, 'its own modules start; pip, http.server and -c are refused' if not refused else 'NOT refused: ' + '; '.join(refused))
+
+    def writable_home():
+        from pxrd_review import paths as P
+        import tempfile
+        d = P.cache_dir(); os.makedirs(d, exist_ok=True)
+        fd, p = tempfile.mkstemp(dir=d, suffix='.selftest'); os.close(fd); os.remove(p)
+        inside = P.frozen() and os.path.abspath(d).startswith(os.path.abspath(os.path.dirname(sys.executable)) + os.sep)
+        return (not inside, 'state is kept in %s%s' % (P.data_home(), ' — INSIDE the bundle: an unzip over it would lose it' if inside else ''))
+
+    from pxrd_review import __version__, paths as P
+    print('pxrd-review %s — selftest (%s)' % (__version__, 'frozen build' if P.frozen() else 'an ordinary install'), file=out, flush=True)
+    for name, fn in (('every module imports', every_module), ('data files', data_files), ('Mindat snapshot, offline', mindat_offline),
+                     ('space-group table', symmetry), ('Word documents', word), ('Excel workbooks', excel),
+                     ('XML / zip guards', xml_guards), ('pdf worker', pdf_worker), ('pdf worker crash isolation', pdf_crash),
+                     ('review window', page), ('TLS certificates', certificates), ('starts its own modules', relaunch),
+                     ('state folder', writable_home)):
+        check(name, fn)
+    try:
+        from pxrd_review.gui import _pdf_worker as PW
+        PW.shutdown()
+    except Exception:
+        pass
+    bad = results.count(False)
+    print('%d checks, %s' % (len(results), 'all passed' if not bad else '%d FAILED' % bad), file=out, flush=True)
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

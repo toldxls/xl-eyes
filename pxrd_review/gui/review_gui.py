@@ -681,6 +681,8 @@ def _code_fingerprint():
         files += [getattr(_mindat, '__file__', None), _mindat.CACHE, _mindat.STRUCT_CACHE]
     except Exception:
         pass
+    if P.frozen():
+        files.append(sys.executable)                 # a frozen build carries no .py to stamp: the exe itself is the code
     h = hashlib.md5()
     for f in files:
         try:

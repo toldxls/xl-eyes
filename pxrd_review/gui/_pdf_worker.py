@@ -8,6 +8,7 @@ such an image, so they all run here, in a pooled subprocess. If a worker segfaul
 future reports it, the request degrades gracefully, and the server keeps running. Workers
 persist (one `pymupdf` import each), so page navigation stays responsive.
 """
+import os
 import threading
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, CancelledError, TimeoutError as _Timeout
@@ -18,10 +19,26 @@ _pool = None
 _lock = threading.Lock()
 
 
+def _follow_parent():
+    """Runs once in each worker: a worker never outlives the tool. shutdown() ends the workers when the tool closes by
+    itself, but a tool that is KILLED (its window closed, Force Quit, a terminate) runs no shutdown — and an idle worker
+    waits on a queue it holds open itself, so it never saw the tool go: each one stayed, with its MuPDF, until logout.
+    The worker watches the tool's process instead and stops with it, however it ended."""
+    parent = mp.parent_process()
+    if parent is None:
+        return
+    def watch():
+        try:
+            parent.join()
+        finally:
+            os._exit(0)
+    threading.Thread(target=watch, daemon=True, name='pxrd-parent-watch').start()
+
+
 def _pool_get():
     global _pool
     if _pool is None:
-        _pool = ProcessPoolExecutor(max_workers=2, mp_context=_ctx)
+        _pool = ProcessPoolExecutor(max_workers=2, mp_context=_ctx, initializer=_follow_parent)
     return _pool
 
 
@@ -59,7 +76,7 @@ def _retire(pool):
 def _run_alone(fn, args, default, timeout):
     """One call in a worker of its own. A native crash breaks the WHOLE shared pool, so the call in the other worker
     fails with it and nothing says which of the two crashed; alone, a second failure is this call's own."""
-    solo = ProcessPoolExecutor(max_workers=1, mp_context=_ctx)
+    solo = ProcessPoolExecutor(max_workers=1, mp_context=_ctx, initializer=_follow_parent)
     with _lock:
         _solo.add(solo)
     try:

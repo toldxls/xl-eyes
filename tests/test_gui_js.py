@@ -82,7 +82,8 @@ class AppFlows(unittest.TestCase):
             'folder_chip_follows_the_mode_on_screen', 'manuscript_poll_survives_a_failed_request', 'ms_verdict_while_next_paper_loads_goes_to_its_own_paper',
             'ms_next_paper_opens_with_its_own_record', 'ms_companion_click_while_next_paper_loads', 'ms_run_reply_goes_to_the_paper_that_ran',
             'ms_view_rendered_again_on_reopen', 'ms_run_without_a_copy_says_so',
-            'ms_only_citation_findings_of_a_docx_are_comments', 'information_lines_are_not_findings')
+            'ms_only_citation_findings_of_a_docx_are_comments', 'information_lines_are_not_findings',
+            'packaged_build_offers_the_download_and_never_updates_in_place')
 
     @classmethod
     def setUpClass(cls):

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Turn a finished PyInstaller build (dist/) into what a reviewer downloads, in dist/out/:
+
+    Windows   pxrd-review-<version>-windows-x64.zip           the folder, with its read-me — unzip anywhere and run pxrd.exe
+              (the installer, -setup.exe, is made from the same folder by packaging/windows-installer.iss)
+    macOS     pxrd-review-<version>-macos-<arm64|x86_64>.dmg  the app, a shortcut to Applications, its read-me
+
+and a SHA256SUMS file beside them. The names are the ones `pxrd_review.update.bundle_suffixes` looks for in a release.
+
+    python packaging/package.py            # after: pyinstaller packaging/pxrd.spec --noconfirm
+"""
+import hashlib, os, platform, re, shutil, subprocess, sys, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+DIST = os.path.join(ROOT, 'dist')
+OUT = os.path.join(DIST, 'out')
+
+
+def version():
+    with open(os.path.join(ROOT, 'pxrd_review', '__init__.py'), encoding='utf-8') as f:
+        return re.search(r'__version__\s*=\s*["\']([^"\']+)', f.read()).group(1)
+
+
+def readme(name, v):
+    with open(os.path.join(HERE, name), encoding='utf-8') as f:
+        return f.read().replace('@VERSION@', v)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def windows(v):
+    src = os.path.join(DIST, 'pxrd-review')
+    if not os.path.isfile(os.path.join(src, 'pxrd.exe')):
+        sys.exit('no build at %s — run pyinstaller packaging/pxrd.spec first' % src)
+    with open(os.path.join(src, 'READ ME FIRST.txt'), 'w', encoding='utf-8', newline='\r\n') as f:
+        f.write(readme('README-windows.txt', v))
+    out = os.path.join(OUT, 'pxrd-review-%s-windows-x64.zip' % v)
+    top = 'pxrd-review-%s' % v
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for d, dirs, files in os.walk(src):
+            dirs.sort()
+            for fn in sorted(files):
+                p = os.path.join(d, fn)
+                z.write(p, os.path.join(top, os.path.relpath(p, src)).replace(os.sep, '/'))
+    return [out]
+
+
+def macos(v):
+    app = os.path.join(DIST, 'pxrd-review.app')
+    if not os.path.isdir(app):
+        sys.exit('no build at %s — run pyinstaller packaging/pxrd.spec first' % app)
+    arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
+    stage = os.path.join(DIST, 'dmg')
+    shutil.rmtree(stage, ignore_errors=True); os.makedirs(stage)
+    # ditto keeps the bundle exactly (symlinks, permissions, the signature's extended attributes)
+    subprocess.run(['ditto', app, os.path.join(stage, 'pxrd-review.app')], check=True)
+    os.symlink('/Applications', os.path.join(stage, 'Applications'))
+    with open(os.path.join(stage, 'READ ME FIRST.txt'), 'w', encoding='utf-8') as f:
+        f.write(readme('README-macos.txt', v))
+    out = os.path.join(OUT, 'pxrd-review-%s-macos-%s.dmg' % (v, arch))
+    if os.path.exists(out):
+        os.remove(out)
+    subprocess.run(['hdiutil', 'create', '-volname', 'pxrd-review %s' % v, '-srcfolder', stage, '-fs', 'HFS+', '-format', 'UDZO',
+                    '-imagekey', 'zlib-level=9', '-ov', out], check=True, stdout=subprocess.DEVNULL)
+    shutil.rmtree(stage, ignore_errors=True)
+    return [out]
+
+
+def sums():
+    """SHA256SUMS over everything in dist/out (the installer is added after this ran once: run it again with --sums)."""
+    names = sorted(n for n in os.listdir(OUT) if not n.startswith('SHA256SUMS') and os.path.isfile(os.path.join(OUT, n)))
+    tag = 'windows-x64' if sys.platform == 'win32' else 'macos-%s' % ('arm64' if platform.machine() == 'arm64' else 'x86_64')
+    path = os.path.join(OUT, 'SHA256SUMS-%s.txt' % tag)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        for n in names:
+            f.write('%s  %s\n' % (sha256(os.path.join(OUT, n)), n))
+    for n in names:
+        print('%s  %s  (%.1f MB)' % (sha256(os.path.join(OUT, n)), n, os.path.getsize(os.path.join(OUT, n)) / 1e6))
+    return path
+
+
+def main():
+    v = version()
+    if '--print-version' in sys.argv:
+        print(v); return
+    os.makedirs(OUT, exist_ok=True)
+    if '--sums' not in sys.argv:
+        if sys.platform == 'win32':
+            windows(v)
+        elif sys.platform == 'darwin':
+            macos(v)
+        else:
+            sys.exit('packaged builds are made on Windows and macOS')
+    sums()
+
+
+if __name__ == '__main__':
+    main()

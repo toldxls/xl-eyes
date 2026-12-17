@@ -141,18 +141,21 @@ function renderVersionChip(r) {
   const chip = $('#version-chip');
   if (!chip || !r) return;
   const v = r.installed || '?', res = r.result || {};
-  const upgradeHow = 'To upgrade, in a Command Prompt / terminal run:\n  ' + r.command +
-    '\n(click to copy — then close and start the tool again)\n\nThe same, spelled out:\n  ' + r.pip;
+  // a packaged build (pxrd.exe / the .app) is replaced by a download, never upgraded by a command
+  const upgradeHow = r.frozen
+    ? 'This is a packaged build: to upgrade, download the newer one and use it in place of this copy:\n  ' + (res.bundle || res.release_url || r.releases_url)
+    : 'To upgrade, in a Command Prompt / terminal run:\n  ' + r.command +
+      '\n(click to copy — then close and start the tool again)\n\nThe same, spelled out:\n  ' + r.pip;
   let text = 'v' + v, title, warn = false, onclick = null;
   if (r.status === 'done' && res.newer) {
     text = '⬆ v' + v + ' → ' + res.newest;
     warn = true;
-    title = 'A newer pxrd-review is on GitHub: ' + res.newest + ' (installed ' + v + ').\n\nClick for Update now.\n\n' + upgradeHow +
+    title = 'A newer pxrd-review is on GitHub: ' + res.newest + ' (installed ' + v + ').\n\nClick for ' + (r.frozen ? 'the download' : 'Update now') + '.\n\n' + upgradeHow +
       '\n\nWhat changed: ' + (res.release_url || r.releases_url);
     onclick = () => openUpdatePanel(r);
   } else if (r.status === 'done' && !res.error) {
     text = 'v' + v + ' ✓';
-    title = 'pxrd-review ' + v + ' — up to date (GitHub: main ' + (res.main || '?') + ', latest release ' + (res.release || 'none') + ').\n\n' + upgradeHow;
+    title = 'pxrd-review ' + v + ' — up to date (GitHub: ' + (r.frozen ? '' : 'main ' + (res.main || '?') + ', ') + 'latest release ' + (res.release || 'none') + ').\n\n' + upgradeHow;
     onclick = () => openUpdatePanel(r);
   } else if (r.status === 'done') {
     title = 'pxrd-review ' + v + ' — could not reach GitHub to check for a newer version.\nCheck by hand: ' + r.releases_url + '\n(click to open)\n\n' + upgradeHow;
@@ -179,14 +182,28 @@ function openUpdatePanel(r) {
   html += newer ? 'A newer version is available: <b>' + esc(res.newest) + '</b>.'
                 : (co ? 'Update now pulls the checkout (git pull).' : 'Nothing newer to install.');
   html += '<br><span class="muted">Command: ' + esc(r.command) + '</span>';
+  if (r.frozen) {
+    // a packaged build: nothing is installed from here — the button opens the download for this system
+    html = 'Installed: <b>' + esc(r.installed) + '</b> (a packaged build)<br>GitHub: latest release ' + esc(res.release || 'none') + '.<br>' +
+      (newer ? 'A newer version is available: <b>' + esc(res.newest) + '</b>. Download it and use it in place of this copy — settings, caches and every review_out folder are kept.' +
+               (res.bundle ? '' : '<br><span class="muted">That release lists no packaged build for this system yet: see its page.</span>')
+             : 'Nothing newer to download.');
+  }
   $('#upd-text').innerHTML = html;
-  $('#upd-now').disabled = !(newer || co);
-  $('#upd-now').textContent = co ? 'Pull now' : 'Update now';
+  $('#upd-now').disabled = r.frozen ? !newer : !(newer || co);
+  $('#upd-now').textContent = r.frozen ? 'Download ↗' : co ? 'Pull now' : 'Update now';
+  if (r.frozen) $('#upd-now').title = 'open the download of the newer packaged build in the browser';
+  $('#upd-copy').classList.toggle('hidden', !!r.frozen);
   $('#upd-log').classList.add('hidden'); $('#upd-log').textContent = '';
   $('#settings').classList.add('hidden');
   panel.classList.remove('hidden');
 }
 async function runUpdate() {
+  if (UPD && UPD.frozen) {                         // a packaged build installs nothing: the download, in the browser
+    const res = UPD.result || {};
+    window.open(res.bundle || res.release_url || UPD.releases_url, '_blank', 'noopener');
+    return;
+  }
   const btn = $('#upd-now'); btn.disabled = true; btn.textContent = 'Updating…';
   const log = $('#upd-log'); log.classList.remove('hidden'); log.textContent = 'starting…';
   let r;

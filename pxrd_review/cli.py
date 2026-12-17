@@ -323,6 +323,11 @@ def main():
         if sub == 'pxrd' and not rest:
             raise SystemExit("pxrd pxrd: give the observed and calculated peak lists, e.g.  pxrd pxrd obs.txt calc.txt --word")
 
+    if P.frozen():
+        # the frozen build (pxrd.exe) has no Python to hand the module to: it IS the tool, and runs the module itself
+        from pxrd_review import exe
+        os.environ['PXRD_LAUNCHER'] = '1'
+        raise SystemExit(exe.run_module(MODULE[sub], args))
     # the child is a fresh interpreter: ensure the package is importable even when
     # not pip-installed (running via the repo's ./pxrd dev shim)
     os.environ['PYTHONPATH'] = P.repo_root() + os.pathsep + os.environ.get('PYTHONPATH', '')

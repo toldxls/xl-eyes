@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Write packaging/requirements-build.txt: every package a packaged build is made from, at ONE version, with the
+SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure-Python; CPython 3.12).
+
+    python packaging/pin.py            # rewrite the file from PINS below (asks pypi.org for the hashes)
+    python packaging/pin.py --check    # do the file's versions still match PINS? (no network)
+
+The build installs with `pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt`, so
+what is frozen into a reviewer's copy is exactly these files: a new release of a library, or a wheel replaced upstream,
+cannot slip in. To move a version, edit PINS, run this, build, and run packaging/smoke.py and the unit suite on it.
+
+Why these versions. The libraries a READING depends on (PyMuPDF, python-docx, lxml, openpyxl) stay at the versions the
+corpus gates were run with. PyMuPDF in particular is held below 2.0: the 2.x line installs a layout-model stack
+(onnxruntime, numpy, pymupdf-layout) that the readers were never measured against and that would triple the download.
+The web stack and the certificate bundle are current as of the pin.
+"""
+import json, os, re, sys, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, 'requirements-build.txt')
+WIN, MAC = "sys_platform == 'win32'", "sys_platform == 'darwin'"
+PINS = [
+    # --- what a reading depends on: the versions the gates were run with
+    ('PyMuPDF', '1.27.2.3', None),
+    ('python-docx', '1.2.0', None),
+    ('lxml', '6.1.1', None),
+    ('openpyxl', '3.1.5', None),
+    ('et_xmlfile', '2.0.0', None),
+    ('typing_extensions', '4.16.0', None),
+    # --- the review window (localhost only) and HTTPS to Mindat / GitHub
+    ('Flask', '3.1.3', None),
+    ('Werkzeug', '3.1.9', None),
+    ('Jinja2', '3.1.6', None),
+    ('MarkupSafe', '3.0.4', None),
+    ('itsdangerous', '2.2.0', None),
+    ('click', '8.5.1', None),
+    ('blinker', '1.9.0', None),
+    ('certifi', '2026.11.20', None),
+    # --- the freezer (build time only; none of it is packed except the bootloader)
+    ('pyinstaller', '6.22.3', None),
+    ('pyinstaller-hooks-contrib', '2026.11', None),
+    ('altgraph', '0.17.5', None),
+    ('packaging', '26.4', None),
+    ('setuptools', '84.2.1', None),
+    ('macholib', '1.16.4', MAC),
+    ('pefile', '2024.8.26', WIN),
+    ('pywin32-ctypes', '0.2.3', WIN),
+]
+PY_OK = re.compile(r'^(py3|py2\.py3|cp312|cp3(\d+))$')
+
+
+def wheel_ok(filename):
+    """A wheel CPython 3.12 can install on Windows x64 or macOS."""
+    m = re.match(r'^.+?-[^-]+?(?:-\d[^-]*)?-([^-]+)-([^-]+)-([^-]+)\.whl$', filename)
+    if not m:
+        return False
+    py, abi, plat = m.groups()
+    ok_py = False
+    for tag in py.split('.'):
+        g = PY_OK.match(tag)
+        if g and (tag in ('py3', 'cp312') or (g.group(2) and abi == 'abi3' and int(g.group(2)) <= 12)):
+            ok_py = True
+    if py == 'py2.py3':
+        ok_py = True
+    return ok_py and (plat == 'any' or 'win_amd64' in plat or 'macosx' in plat)
+
+
+def _ssl_context():
+    """python.org's macOS builds ship without CA certificates: certifi's bundle when it is there. Verification is never
+    turned off — these hashes are what the build trusts."""
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def fetch(name, version):
+    url = 'https://pypi.org/pypi/%s/json' % name if version is None else 'https://pypi.org/pypi/%s/%s/json' % (name, version)
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'pin.py'}), timeout=30, context=_ssl_context()) as r:
+        return json.load(r)
+
+
+def main():
+    if '--check' in sys.argv:
+        with open(OUT, encoding='utf-8') as f:
+            have = dict((n.lower().replace('_', '-'), v) for n, v in re.findall(r'^([A-Za-z0-9_.-]+)==(\S+)', f.read(), re.M))
+        bad = [(n, v, have.get(n.lower().replace('_', '-'))) for n, v, _ in PINS if v and have.get(n.lower().replace('_', '-')) != v]
+        for n, v, h in bad:
+            print('%s: PINS says %s, the file says %s' % (n, v, h))
+        print('requirements-build.txt %s' % ('is out of step with PINS' if bad else 'matches PINS (%d packages)' % len(have)))
+        return 1 if bad else 0
+    lines = ['# Written by packaging/pin.py — do not edit by hand. Every package of a packaged build, one version each,',
+             '# with the SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure Python; CPython 3.12).',
+             '#   pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt', '']
+    for name, version, marker in PINS:
+        j = fetch(name, version)
+        version = version or j['info']['version']
+        files = [u for u in j['urls'] if u['packagetype'] == 'bdist_wheel' and wheel_ok(u['filename']) and not u.get('yanked')]
+        if not files:
+            sys.exit('%s %s: no wheel for CPython 3.12 on Windows x64 / macOS' % (name, version))
+        lines.append('%s==%s%s \\' % (name, version, ' ; ' + marker if marker else ''))
+        hashes = sorted(set(u['digests']['sha256'] for u in files))
+        lines += ['    --hash=sha256:%s%s' % (h, ' \\' if i < len(hashes) - 1 else '') for i, h in enumerate(hashes)]
+        print('%-28s %-12s %d wheels' % (name, version, len(hashes)))
+    with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+    print('wrote %s' % OUT)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

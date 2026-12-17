@@ -10,8 +10,15 @@ findable in every install mode, so an existing .mindat_key / .cache keeps workin
   3. ~/.pxrd_review/ — for a wheel install into site-packages. (Checked by marker,
      not writability: per-user Pythons have a WRITABLE site-packages, and state
      scattered there would silently vanish on upgrade/reinstall.)
+
+A frozen build (the zipped-folder pxrd.exe, `pxrd_review.exe`) has no checkout and no site-packages:
+its code sits read-only inside the bundle, so it always lands on 1 or 3.
 """
-import os
+import os, sys
+
+def frozen():
+    """True inside the frozen bundle (pxrd.exe): there `sys.executable` is the tool itself, not a Python."""
+    return bool(getattr(sys, 'frozen', False))
 
 def repo_root():
     """The directory that contains the pxrd_review package."""

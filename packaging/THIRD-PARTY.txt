@@ -1,0 +1,34 @@
+pxrd-review — packaged build: what is inside, and under which licence
+====================================================================
+
+This folder (pxrd.exe + _internal on Windows, pxrd-review.app on macOS) is the PXRD review tool
+frozen together with the Python runtime and the libraries it needs, so that it runs without a
+Python installation. The tool's own code is MIT-licensed (see LICENSE); its source, and the
+recipe this build was made with (packaging/pxrd.spec, .github/workflows/packaged-builds.yml),
+are public:
+
+    https://github.com/toldxls/xl-eyes
+
+Bundled components (each under its own licence):
+
+  Python runtime        PSF License
+  PyMuPDF / MuPDF       GNU AGPL-3.0 (or a commercial licence from Artifex)      <-- read below
+  python-docx           MIT
+  lxml                  BSD-3-Clause   (bundles libxml2 / libxslt, MIT)
+  Flask, Werkzeug,
+  Jinja2, MarkupSafe,
+  itsdangerous, click,
+  blinker               BSD-3-Clause
+  openpyxl, et-xmlfile  MIT
+  certifi               MPL-2.0
+  typing_extensions     PSF License
+  PyInstaller bootloader  GPL-2.0 with the bootloader exception (it may be shipped with any program)
+
+PyMuPDF is licensed under the GNU Affero General Public License, version 3. Because this build
+CONTAINS PyMuPDF, the build as a whole is distributed under the terms of the AGPL-3.0: anyone who
+receives it may have the complete corresponding source — which is the public repository above
+(the tool, MIT, a licence compatible with the AGPL) together with PyMuPDF's own source
+(https://github.com/pymupdf/PyMuPDF). Nothing in the build is modified from those sources.
+The full text of the AGPL-3.0: https://www.gnu.org/licenses/agpl-3.0.txt
+
+See NOTICE (beside this file) for the data-provenance statement of the tables the tool ships.
