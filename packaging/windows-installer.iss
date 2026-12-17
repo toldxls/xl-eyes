@@ -10,6 +10,11 @@
 #if AppVersion == ""
   #error PXRD_VERSION is not set
 #endif
+; Windows' own version field takes four numbers only: a release candidate (0.23.0rc1) is no such thing
+#define AppVersionNumeric GetEnv("PXRD_VERSION_NUMERIC")
+#if AppVersionNumeric == ""
+  #define AppVersionNumeric AppVersion
+#endif
 
 [Setup]
 AppId={{FFB1BAE6-2872-4719-A8AB-12FE52E8B996}
@@ -19,7 +24,7 @@ AppVerName=xl-eyes {#AppVersion}
 AppPublisherURL=https://github.com/toldxls/xl-eyes
 AppSupportURL=https://github.com/toldxls/xl-eyes/issues
 AppUpdatesURL=https://github.com/toldxls/xl-eyes/releases/latest
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\xl-eyes
 DisableProgramGroupPage=yes

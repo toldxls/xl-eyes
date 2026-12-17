@@ -22,7 +22,13 @@ A packaged build is the SAME code frozen, never a second edition. What keeps the
 - **`pxrd manifest`** (both forms) prints what a copy is: version, commands, modules, window routes, every data
   file's SHA-256, the libraries. `smoke.py` requires a build's manifest to equal its source's.
 - **The same checks on both.** `smoke.py --installed "$(which pxrd)"` runs the feature checks on a pip install; the
-  workflow's `command-line` job does it on Linux, Windows and macOS with the libraries pip resolves that day.
+  workflow's `command-line` job does it on Linux, Windows and macOS — on the oldest supported Python, the one the
+  builds freeze and the newest — with the libraries pip resolves that day, and again every Monday.
+- **The same PyMuPDF.** `pyproject.toml` holds pip below 2 and `pin.py` pins the same 1.x for the builds
+  (`pin.py --check` holds the two in step; the reasons are in `pin.py`).
+- **Upgrades are tried, not assumed.** The `upgrade` job installs an old release (the latest, and 0.11.0), uses
+  it, upgrades to the code under test, and runs `upgrade_test.py`: the remembered folder, the reviewed copies and
+  a file kept beside them must survive, and the upgraded copy must pass what a fresh install passes.
 - **Unit tests** (`tests.test_exe.OneTool`): a module the tool starts by itself must be startable in a packaged
   build; a data file must be covered by a package-data pattern; `pin.py --check` fails when a dependency of
   `pyproject.toml` is not pinned for the build.
@@ -33,8 +39,12 @@ outside the package-data patterns (extend them in `pyproject.toml`), or starts a
 
 ## A release
 
-Publishing a GitHub release runs the workflow on its tag. Only when every leg of `build` and `command-line`
-passed does the `attach` job add the four packaged files and `SHA256SUMS-packaged.txt` to the release — after
+An installed copy follows RELEASES (`pxrd update`, the window's Update now: the latest release's wheel, checked
+against its SHA-256); `main` reaches nobody by itself. So a release is the one moment anything ships — and its
+version must be higher than the last one's, or pip installs nothing and no upgrade is offered.
+
+Publishing a GitHub release runs the workflow on its tag. Only when every leg of `build`, `command-line` and
+`upgrade` passed does the `attach` job add the four packaged files and `SHA256SUMS-packaged.txt` to the release — after
 checking that the code's version is the tag's, that exactly the expected files exist, and that each matches its
 SHA-256. So:
 
@@ -71,6 +81,7 @@ python packaging/package.py                                        # -> dist/out
   reading a pdf in a worker, rerunning an entry by starting itself), it is not a Python interpreter, a module
   planted beside it is never imported, the window answers nobody but its own page, nothing private is packed,
   and killing it leaves no process behind.
+- `upgrade_test.py` — the upgrade from an old release, before and after (see above).
 - `package.py` — the zip / the .dmg and their SHA-256. `windows-installer.iss` — the installer (Inno Setup).
 - `README-windows.txt`, `README-macos.txt` — the read-me a reviewer finds in the download. `THIRD-PARTY.txt` —
   what is bundled, under which licence (PyMuPDF is AGPL-3.0, so a build is distributed under it; the source is

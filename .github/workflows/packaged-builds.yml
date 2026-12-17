@@ -194,6 +194,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $v = (python packaging/package.py --print-version).Trim()
           $env:PXRD_VERSION = $v
+          $env:PXRD_VERSION_NUMERIC = (python packaging/package.py --print-version-numeric).Trim()
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
           if (-not (Test-Path $iscc)) {

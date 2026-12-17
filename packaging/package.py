@@ -90,6 +90,9 @@ def main():
     v = version()
     if '--print-version' in sys.argv:
         print(v); return
+    if '--print-version-numeric' in sys.argv:
+        # four numbers, for Windows' version fields: 0.23.0 -> 0.23.0.0, 0.23.0rc1 -> 0.23.0.1
+        print('.'.join((re.findall(r'\d+', v) + ['0', '0', '0', '0'])[:4])); return
     os.makedirs(OUT, exist_ok=True)
     if '--sums' not in sys.argv:
         if sys.platform == 'win32':
