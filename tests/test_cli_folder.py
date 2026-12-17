@@ -93,7 +93,8 @@ class FolderMemory(unittest.TestCase):
             self.assertEqual(os.path.realpath(cli._resolve_folder('gui', [])[0]), os.path.realpath(home))       # the GUI is handed it — and asks
             link = os.path.join(self.t.name, 'link'); os.symlink(home, link)
             self.assertTrue(cli.is_broad_path(link))                                                            # a link to home is home
-        self.assertTrue(cli.is_broad_path('/Volumes/Backup')); self.assertFalse(cli.is_broad_path('/Volumes/Backup/Part 1'))
+        if os.name != 'nt':                                              # the macOS drives folder: on Windows '/Volumes' is a folder of the current drive
+            self.assertTrue(cli.is_broad_path('/Volumes/Backup')); self.assertFalse(cli.is_broad_path('/Volumes/Backup/Part 1'))
 
     def test_a_memory_file_that_is_not_the_memory(self):
         for junk in ('[1, 2]', 'null', '"str"', '{"recent": "abc"}'):

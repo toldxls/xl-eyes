@@ -57,7 +57,9 @@ class FolderGuard(unittest.TestCase):
 
     def test_out_of_time_is_not_a_large_tree(self):
         G = self.G
-        with mock.patch.object(G, '_SURVEY_SECONDS', 0.0):                   # a slow (network) drive: the look runs out of time on a real batch
+        # a slow (network) drive: the look runs out of time on a real batch. Below zero, not zero: Windows' clock ticks every
+        # ~16 ms, and a look that fast measures as no time at all
+        with mock.patch.object(G, '_SURVEY_SECONDS', -1.0):
             sv = G.folder_survey(self.root)
         self.assertTrue(sv['broad'])                                         # still asked about …
         self.assertIn('could not be counted', sv['why']); self.assertNotIn('not a batch', sv['why'])   # … but never called what it is not

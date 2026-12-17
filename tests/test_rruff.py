@@ -37,7 +37,8 @@ class Fetch(unittest.TestCase):
         zipped(os.path.join(src, 'infrared', 'RAW.zip'), [
             member('Calcite', 'R040070', '', 'raw', xb, gauss(xb, [1420, 875], [1, 0.3]), chem='CaCO_3_', tech='Infrared')])
         cls.keep = (R.SOURCE, os.environ.get('PXRD_RRUFF_STORE'))
-        R.SOURCE = 'file://' + src + '/'
+        import pathlib
+        R.SOURCE = pathlib.Path(src).as_uri() + '/'                    # file:///C:/… on Windows: a path glued to 'file://' is no URL there
         cls.store = os.path.join(cls.tmp, 'store'); os.environ['PXRD_RRUFF_STORE'] = cls.store
         R._STORE.clear(); R.PROGRESS.clear()
 

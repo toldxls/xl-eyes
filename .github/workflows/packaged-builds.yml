@@ -83,9 +83,7 @@ jobs:
           python -m pip list
 
       # The unit suite on exactly the libraries that are about to be frozen (the jsdom flows skip themselves).
-      # On Windows it informs for now: the suite has only ever been required to pass on Linux and macOS.
       - name: Unit suite on the pinned libraries
-        continue-on-error: ${{ runner.os == 'Windows' }}
         shell: bash
         run: |
           export PXRD_REVIEW_HOME="$RUNNER_TEMP/unit-home"; mkdir -p "$PXRD_REVIEW_HOME"
@@ -266,9 +264,11 @@ jobs:
           python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
 
   # A published release gets its packaged builds here, and only here: after every leg above passed on its tag.
+  # On a packaging/… branch the same job REHEARSES: it collects and verifies the files exactly as for a release
+  # and attaches nothing — so the gate itself has run before the release that depends on it.
   attach:
     name: attach to the release
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/heads/packaging/')
     needs: [build, command-line]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -289,6 +289,7 @@ jobs:
         run: |
           set -euo pipefail
           v="${TAG#v}"
+          if [ -z "$v" ]; then v=$(python3 packaging/package.py --print-version); echo "a rehearsal, for version $v"; fi
           cd got
           ls -la
           for f in "pxrd-review-$v-windows-x64.zip" "pxrd-review-$v-windows-x64-setup.exe" "pxrd-review-$v-macos-arm64.dmg" "pxrd-review-$v-macos-x86_64.dmg"; do
@@ -300,6 +301,7 @@ jobs:
           rm SHA256SUMS-windows-x64.txt SHA256SUMS-macos-*.txt
 
       - name: Attach
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
