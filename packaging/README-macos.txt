@@ -13,6 +13,9 @@ To be sure the download is the one that was published, compare its SHA-256 with 
 release page:
      shasum -a 256 ~/Downloads/pxrd-review-@VERSION@-macos-*.dmg
 
+macOS may also ask, once per place, whether pxrd-review may access files in your Desktop,
+Documents or Downloads folder: that is the folder of entries being opened — choose Allow.
+
 Your files are never changed. Everything the tool writes goes into a "review_out" folder next
 to the entries, as copies. Its settings, caches and the log of the last launch (pxrd.log) live in
 ~/.pxrd_review — not in the app — so replacing the app with a newer version loses nothing.

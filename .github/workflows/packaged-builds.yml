@@ -70,6 +70,44 @@ jobs:
           file dist/pxrd-review.app/Contents/MacOS/pxrd
           codesign --verify --deep --strict --verbose=2 dist/pxrd-review.app
 
+      # Opened the way the Finder opens it (LaunchServices: no terminal, the working folder is '/').
+      - name: Open the app like the Finder (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/finder-home"; mkdir -p "$home"
+          open -n dist/pxrd-review.app --env BROWSER=/usr/bin/true --env PXRD_NO_UPDATE_CHECK=1 --env PXRD_REVIEW_HOME="$home" --env PXRD_GUI_EXIT_GRACE=600
+          for i in $(seq 1 60); do
+            if [ -f "$home/pxrd.log" ] && grep -q 'serving on' "$home/pxrd.log"; then break; fi
+            sleep 1
+          done
+          sed 's/t=[A-Za-z0-9_-]*/t=<token>/' "$home/pxrd.log" || true
+          grep -q 'serving on' "$home/pxrd.log"
+          test "$(stat -f '%Lp' "$home/pxrd.log")" = "600"
+          port=$(grep -o '127.0.0.1:[0-9]*' "$home/pxrd.log" | head -1 | cut -d: -f2)
+          # the line is printed a moment before the port is bound: retried until it answers
+          test "$(curl -s -o /dev/null -w '%{http_code}' --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/api/entries")" = "403"
+          pkill -f 'pxrd-review.app/Contents/MacOS/pxrd'
+          sleep 3
+          ! pgrep -f 'pxrd-review.app/Contents/MacOS/pxrd'
+
+      # Double-clicked, pxrd.exe has a console window of its own: a failure must stay on screen (it waits for Enter),
+      # a success must not.
+      - name: A window of its own (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path dist\pxrd-review\pxrd.exe).Path
+          $env:PXRD_REVIEW_HOME = Join-Path $env:RUNNER_TEMP 'own-console-home'
+          New-Item -ItemType Directory -Force $env:PXRD_REVIEW_HOME | Out-Null
+          $ok = Start-Process -FilePath $exe -ArgumentList '--version' -PassThru
+          if (-not $ok.WaitForExit(60000)) { $ok.Kill(); throw 'a successful command did not close its window' }
+          $bad = Start-Process -FilePath $exe -ArgumentList 'review','C:\no\such\folder' -PassThru
+          if ($bad.WaitForExit(15000)) { throw "a failed command closed its window at once (exit $($bad.ExitCode)): the message is lost" }
+          $bad.Kill()
+          Write-Host 'a failure keeps its window open; a success closes it'
+
       - name: Package
         run: python packaging/package.py
 

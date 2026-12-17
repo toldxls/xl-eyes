@@ -50,12 +50,27 @@ class Dispatch(unittest.TestCase):
 
     def test_double_click_and_a_dropped_folder_open_the_window(self):
         seen = []
-        with mock.patch.object(cli, 'main', side_effect=lambda: seen.append(list(sys.argv[1:]))):
-            _quiet(exe.main, [])
+        self.addCleanup(setattr, cli, 'USE_CWD', True)
+        with mock.patch.object(cli, 'main', side_effect=lambda: seen.append((list(sys.argv[1:]), cli.USE_CWD))):
             with tempfile.TemporaryDirectory() as d:
                 _quiet(exe.main, [d])
                 _quiet(exe.main, ['review', d])
-                self.assertEqual(seen, [['gui'], ['gui', d], ['review', d]])
+                _quiet(exe.main, ['gui'])
+                self.assertEqual(seen, [(['gui', d], True), (['review', d], True), (['gui'], True)])     # typed: the working folder counts
+                _quiet(exe.main, [])
+                self.assertEqual(seen[-1], (['gui'], False))                                           # double-clicked: it does not
+
+    def test_a_double_click_never_looks_through_the_working_folder(self):
+        # from the Finder the working folder is '/': the launcher must go straight to the remembered folder or the chooser
+        self.addCleanup(setattr, cli, 'USE_CWD', True)
+        cli.USE_CWD = False
+        with mock.patch.object(cli, '_has_entry_docx', side_effect=AssertionError('looked through the working folder')), \
+                mock.patch.object(cli, '_load', return_value={}):
+            folder, rest = _quiet(cli._resolve_folder, 'gui', [])[0]
+        self.assertIsNone(folder)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, '_has_entry_docx', side_effect=AssertionError('looked')), \
+                mock.patch.object(cli, '_load', return_value={'gui': d}):
+            self.assertEqual(_quiet(cli._resolve_folder, 'gui', [])[0][0], d)                          # the remembered folder still opens
 
     def test_exit_codes_and_messages_come_back(self):
         with mock.patch.object(cli, 'main', side_effect=SystemExit('pxrd review: not a folder: x')):

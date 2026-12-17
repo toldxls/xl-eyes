@@ -106,11 +106,12 @@ def main(argv=None):
         elif argv and argv[0] == 'selftest':
             code = selftest()
         else:
+            from pxrd_review import cli
             if not argv:
-                argv = ['gui']                               # double-clicked
+                argv = ['gui']                               # double-clicked: nothing was typed in any folder
+                cli.USE_CWD = False
             elif len(argv) == 1 and os.path.isdir(argv[0]):
                 argv = ['gui', argv[0]]                      # a folder dropped on the exe
-            from pxrd_review import cli
             sys.argv = [sys.argv[0]] + argv
             cli.main()
     except SystemExit as ex:

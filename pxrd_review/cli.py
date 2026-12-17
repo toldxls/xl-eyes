@@ -227,6 +227,11 @@ def _has_entry_docx(folder):
 
 ENTRY_ID = re.compile(r'[A-Za-z]\d{4,6}')      # e.g. I003448 / O12345 — an id, not a folder
 
+# Whether the folder a command was typed in may be taken as the entries folder. False for a packaged build that was
+# double-clicked (pxrd_review.exe): nothing was typed anywhere — the working folder is '/' from the macOS Finder and the
+# tool's own folder on Windows, and looking through '/' for entries can stall on a mount before any window opens.
+USE_CWD = True
+
 def _resolve_folder(sub, rest):
     """explicit arg > cwd-with-docx (not for `check`) > remembered
     (`check` slots $PXRD_REGRESSION_DIR between the explicit arg and the memory)."""
@@ -240,7 +245,9 @@ def _resolve_folder(sub, rest):
         # an entry id: leave it in rest (passes through to the module) and resolve
         # the folder as usual below
     cwd = os.getcwd()
-    if sub not in ('check', 'gui') and is_broad_path(cwd) and _has_entry_docx(cwd):
+    if not USE_CWD:
+        pass                                    # a double-clicked packaged build: the remembered folder, else the chooser
+    elif sub not in ('check', 'gui') and is_broad_path(cwd) and _has_entry_docx(cwd):
         # typed in the home folder with an entry somewhere one level down (a download): the one-level-down rule made the
         # whole home folder the batch, and `review` walks it recursively. The GUI asks; a console tool cannot, so it does not guess
         print("pxrd %s: %s is a home folder or a drive, not a batch — it is not taken as the entries folder; pass the folder itself to use it" % (sub, cwd), file=sys.stderr)

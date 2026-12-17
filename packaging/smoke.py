@@ -128,9 +128,11 @@ def scan_bundle(exe):
         line(any(f.rsplit('/', 1)[-1] == need for f in files), 'licence file packed: ' + need)
 
     # the builder's own folders and secrets must not be readable in the packed code
-    needles = {}
+    needles = {'the folder the build was made in': ROOT.encode()}
     home = os.path.expanduser('~')
-    if len(home) > 6:
+    # On a hosted runner the home folder is the same '/Users/runner' the libraries' own wheels were built under, and
+    # their binaries carry it: not this build's path. There the checkout folder above is the one that is ours.
+    if len(home) > 6 and not os.environ.get('GITHUB_ACTIONS'):
         needles['the home folder of the build'] = home.encode()
     key = os.path.join(ROOT, '.mindat_key')
     if os.path.isfile(key):
@@ -269,6 +271,57 @@ def lan_address():
         s.close()
 
 
+def double_click(exe, env, tmp):
+    """Started with no argument from a folder that is no batch — '/' is what the macOS Finder gives, a drive root the
+    worst Windows can: the window must come up on its chooser at once, without looking through that folder."""
+    root = os.path.abspath(os.sep)
+    home = os.path.join(tmp, 'home_dc'); os.makedirs(home)
+    env = dict(env, PXRD_REVIEW_HOME=home, PXRD_GUI_EXIT_GRACE='600',
+               BROWSER='cmd /c rem %s' if os.name == 'nt' else '/usr/bin/true')          # no browser tab on the build machine
+    log = os.path.join(home, 'pxrd.log')
+    p = subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace', env=env, cwd=root)
+    lines = []
+    threading.Thread(target=lambda: lines.extend(p.stdout), daemon=True).start()
+    try:
+        text = ''; t0 = time.time()
+        while time.time() - t0 < 60 and p.poll() is None:
+            text = ''.join(lines)
+            if os.path.isfile(log):
+                with open(log, encoding='utf-8', errors='replace') as f:
+                    text += f.read()
+            if 'serving on' in text:
+                break
+            time.sleep(0.25)
+        took = time.time() - t0
+        line('serving on' in text and 'folder chooser' in text, 'double-clicked from %s: the window is up, on its chooser' % root,
+             '%.1f s' % took if 'serving on' in text else 'nothing after %.0f s: %s' % (took, text[-300:]))
+        if sys.platform == 'darwin':
+            # no terminal: what it prints is in the state folder's log, readable by its owner alone (the launch line has the token)
+            mode = os.stat(log).st_mode & 0o777 if os.path.isfile(log) else None
+            line(mode == 0o600 and not ''.join(lines).strip(), 'with no terminal it logs to its state folder, privately', oct(mode) if mode is not None else 'no log')
+        m = re.search(r'127\.0\.0\.1:(\d+)/\?t=', text)
+        if m:
+            st = None
+            for _ in range(40):                              # the line is printed a moment before the port is bound
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:%s/api/entries' % m.group(1), timeout=20) as r:
+                        st = r.status
+                except urllib.error.HTTPError as ex:
+                    st = ex.code
+                except OSError:
+                    time.sleep(0.25); continue
+                break
+            line(st == 403, 'and that window too answers nobody without the token', st)
+    finally:
+        if p.poll() is None:
+            p.kill(); p.wait(30)
+        for _ in range(20):
+            if still_running(exe) == 0:
+                break
+            time.sleep(0.5)
+        line(still_running(exe) == 0, 'nothing is left of it')
+
+
 def window(exe, folder, env, entry):
     line(still_running(exe) == 0, 'nothing of the tool is running before the window starts', '%d process(es)' % still_running(exe) if still_running(exe) else '')
     w = Window(exe, folder, env)
@@ -398,6 +451,7 @@ def main():
         folder2 = os.path.join(tmp, 'batch 2')
         entry2, _ = make_batch(folder2)
         window(exe, folder2, env, entry2)
+        double_click(exe, env, tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     bad = RESULTS.count(False)
