@@ -601,7 +601,7 @@ jobs:
                   best = (t, name)
           print(' '.join(best) if best else '')
           PY
-          read -r old_tag old_name < older.txt || true
+          read -r old_tag old_name < <(tr -d '\r' < older.txt) || true      # Windows' Python ends the line with a CR
           if [ -n "${old_tag:-}" ]; then
             gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D older
             echo "FROM=older/$old_name" >> "$GITHUB_ENV"
@@ -609,8 +609,12 @@ jobs:
           else
             echo "no earlier release has a build that updates itself: this build is put over itself only"
           fi
+      # GitHub rations anonymous API questions per address, and a build machine shares its address with many others
+      # (a macOS runner was refused for six minutes): the tool sends this run's token with its question.
       - name: It updates itself from the release
         shell: bash
+        env:
+          PXRD_GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           this=$(ls got/xl-eyes-*-${{ matrix.name }}.${{ matrix.ext }})

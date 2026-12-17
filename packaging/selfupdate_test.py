@@ -283,12 +283,24 @@ def live(artifact, older, tmp):
     port, token = free_port(), 'live-%d' % os.getpid()
     win = start_window(exe, batch, port, token, env2)
     page = Page(port, token)
-    ver = {}
-    end = time.time() + 420
+    ver = {}; rationed = 0
+    end = time.time() + 900
     while time.time() < end:
         code, ver = page.get('/api/version', wait=120)
         if ver.get('status') == 'done' and (ver.get('result') or {}).get('newer'):
             break
+        if ver.get('status') == 'done' and 'rate limit' in str((ver.get('result') or {}).get('error')):
+            # the copy asks once per start. GitHub rations anonymous questions per address, and a build before 0.23.0rc5
+            # cannot send a token: it is opened again a few times — and if this address stays refused, that is said and
+            # the rest is not run (it needs GitHub's answer; the build did nothing wrong)
+            rationed += 1
+            stop_all(exe)
+            if rationed > 5:
+                print('  --    SKIPPED: GitHub answers this machine\'s address "rate limit exceeded", and the older build (%s) has no token to send' % old_v, flush=True)
+                return
+            time.sleep(75)
+            win = start_window(exe, batch, port, token, env2)
+            continue
         time.sleep(3)
     resv = ver.get('result') or {}
     line(ver.get('installed') == old_v and resv.get('newer') and resv.get('newest') == want and ver.get('in_place') is True,

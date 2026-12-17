@@ -124,6 +124,31 @@ class WhatARelaseOffers(unittest.TestCase):
         self.assertEqual(U.check(self.fetch(final, [self.release('v9.1.0rc1', pre=True), self.release('v9.1.0')]), pre=True)['release'], '9.1.0')   # the release outranks its candidates
 
 
+class TheQuestion(unittest.TestCase):
+    def test_a_token_goes_to_the_api_and_nowhere_else(self):
+        asked = []
+        class Answer(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def urlopen(req, timeout=None, context=None):
+            asked.append((req.full_url, {k.lower(): v for k, v in req.header_items()}))
+            return Answer(b'{}')
+        with mock.patch.object(U.urllib.request, 'urlopen', urlopen):
+            with mock.patch.dict(os.environ, {'PXRD_GITHUB_TOKEN': ' secret-token\n'}):
+                for url in (U.RELEASE_API, U.RELEASES_API, U.MAIN_INIT, PREFIX + 'v9.0.0/SHA256SUMS.txt', 'https://api.github.com.evil.example/x'):
+                    U._get(url)
+                with tempfile.TemporaryDirectory() as d, self.assertRaises(S.UpdateError):       # (the hash is not this answer's: only the question is looked at)
+                    S.download(PREFIX + 'v9.0.0/xl-eyes-9.0.0-macos-arm64.dmg', os.path.join(d, 'x.dmg'), 'a' * 64, opener=lambda req: urlopen(req))
+            with_token = [u for u, h in asked if 'authorization' in h]
+            self.assertEqual(with_token, [U.RELEASE_API, U.RELEASES_API])
+            self.assertTrue(all(h['authorization'] == 'Bearer secret-token' for u, h in asked if 'authorization' in h))
+            asked.clear()
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('PXRD_GITHUB_TOKEN', None)
+                U._get(U.RELEASE_API)
+            self.assertNotIn('authorization', asked[0][1])                                       # none set, none sent
+
+
 class Download(unittest.TestCase):
     def opener(self, data):
         return lambda req: io.BytesIO(data)

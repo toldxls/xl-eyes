@@ -138,6 +138,8 @@ python packaging/package.py                                        # -> dist/out
   exe and `_internal` in their folder, the installer's own files left alone, the version Windows lists kept
   true. Where it cannot, or when it fails, the chip links the download as before. `PXRD_UPDATE_PRE=1` /
   `update --pre` count release candidates (to try one); `update --from-file F --sha256 H` is the build's test.
+  `PXRD_GITHUB_TOKEN`, when set, goes with the release question to api.github.com and nowhere else: GitHub rations
+  anonymous questions per address, and a build machine's shared address is refused (the `self-update` job sets it).
 - State (settings, caches, the Mindat key) is in `~/.pxrd_review`, never in the bundle.
 
 ## Not done

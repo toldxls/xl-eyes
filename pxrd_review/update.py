@@ -11,7 +11,8 @@ The GUI's version chip (top right) runs check() once per session in a background
 amber when GitHub has a newer version; its tooltip carries the command above. The check sends
 nothing but anonymous GETs (the version file on main, the latest-release record, that release's
 checksum file); it gives up after a few seconds when offline, and PXRD_NO_UPDATE_CHECK=1 turns it
-off altogether.
+off altogether. (PXRD_GITHUB_TOKEN, when set, goes with the release question to api.github.com — for a
+machine whose address GitHub has stopped answering anonymously, such as a build machine.)
 
 Releases, not main: an installed copy follows the latest RELEASE — a tagged version whose wheel carries
 a published SHA-256 (no hash, no install) and which the release workflow checked before marking it the
@@ -94,8 +95,17 @@ def _ssl_context():
     except Exception:
         return ssl.create_default_context()
 
+API = 'https://api.github.com/'
+
 def _get(url, timeout=TIMEOUT):
-    req = urllib.request.Request(url, headers={'User-Agent': 'pxrd-review/%s' % installed(), 'Accept': '*/*'})
+    headers = {'User-Agent': 'pxrd-review/%s' % installed(), 'Accept': '*/*'}
+    # GitHub rations anonymous questions per network address (60 an hour): a build machine shares its address with many
+    # others and is refused. PXRD_GITHUB_TOKEN, when set, is sent with the question — to api.github.com only, never
+    # with a download or to any other host.
+    token = (os.environ.get('PXRD_GITHUB_TOKEN') or '').strip()
+    if token and url.startswith(API):
+        headers['Authorization'] = 'Bearer ' + token
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
         return r.read().decode('utf-8', 'replace')
 
