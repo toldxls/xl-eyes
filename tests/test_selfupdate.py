@@ -32,13 +32,14 @@ def listing(root):
 
 class Where(unittest.TestCase):
     def test_the_copy_and_the_folder_it_is_replaced_in(self):
-        self.assertEqual(S.layout('/Applications/xl-eyes.app/Contents/MacOS/xl-eyes', 'darwin'),
-                         {'container': '/Applications', 'exe': 'xl-eyes.app/Contents/MacOS/xl-eyes', 'entry': 'xl-eyes.app'})
-        self.assertEqual(S.layout('/Users/a/Apps/xl-eyes 2.app/Contents/MacOS/xl-eyes', 'darwin')['entry'], 'xl-eyes 2.app')   # renamed: it keeps its name
-        self.assertIsNone(S.layout('/usr/local/bin/xl-eyes', 'darwin'))                  # not an app bundle
-        w = S.layout(os.path.join(os.sep, 'p', 'xl-eyes', 'xl-eyes.exe'), 'win32')
-        self.assertEqual((w['container'], w['exe'], w['entry']), (os.path.join(os.sep, 'p', 'xl-eyes'), 'xl-eyes.exe', None))
-        self.assertIsNone(S.layout('/opt/xl-eyes/xl-eyes', 'linux'))                     # no build is made there
+        j = lambda *parts: os.path.join(os.path.abspath(os.sep), *parts)                  # the same shapes under this system's separators
+        self.assertEqual(S.layout(j('Applications', 'xl-eyes.app', 'Contents', 'MacOS', 'xl-eyes'), 'darwin'),
+                         {'container': j('Applications'), 'exe': os.path.join('xl-eyes.app', 'Contents', 'MacOS', 'xl-eyes'), 'entry': 'xl-eyes.app'})
+        self.assertEqual(S.layout(j('Users', 'a', 'Apps', 'xl-eyes 2.app', 'Contents', 'MacOS', 'xl-eyes'), 'darwin')['entry'], 'xl-eyes 2.app')   # renamed: it keeps its name
+        self.assertIsNone(S.layout(j('usr', 'local', 'bin', 'xl-eyes'), 'darwin'))       # not an app bundle
+        w = S.layout(j('p', 'xl-eyes', 'xl-eyes.exe'), 'win32')
+        self.assertEqual((w['container'], w['exe'], w['entry']), (j('p', 'xl-eyes'), 'xl-eyes.exe', None))
+        self.assertIsNone(S.layout(j('opt', 'xl-eyes', 'xl-eyes'), 'linux'))             # no build is made there
 
     def test_the_file_a_copy_updates_from(self):
         self.assertEqual(S.asset_suffix('win32'), '-windows-x64.zip')                    # also for an INSTALLED copy: its contents are replaced

@@ -82,7 +82,7 @@ def why_not(exe=None):
         return ('macOS is running this copy from a temporary place, because it was opened from where it was downloaded: '
                 'drag xl-eyes into Applications and open it from there')
     if not os.access(box, os.W_OK):
-        if sys.platform == 'darwin' and box.startswith('/Volumes/'):
+        if sys.platform == 'darwin' and (box.startswith('/Volumes/') or _read_only(box)):
             return 'this copy is running from the disk image: drag xl-eyes into Applications and open it from there'
         return 'the folder this copy is in cannot be written to from this account: %s' % box
     try:
@@ -91,6 +91,13 @@ def why_not(exe=None):
     except OSError:
         pass
     return ''
+
+
+def _read_only(path):
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        return False
 
 
 # ------------------------------------------------------------------ processes
@@ -243,6 +250,28 @@ def download(url, dest, sha256, size=None, say=None, opener=None):
     return dest
 
 
+# A disk image is opened hidden (no Finder window, nothing on the desktop) and read-only, at a folder of our own.
+# hdiutil first; macOS 27 calls it deprecated and names diskutil's form, which older systems do not have: so both.
+ATTACH = (lambda a, m: ['/usr/bin/hdiutil', 'attach', a, '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', m],
+          lambda a, m: ['/usr/sbin/diskutil', 'image', 'attach', '--mountOptions', 'nobrowse', '--readOnly', '--mountPoint', m, a])
+DETACH = (lambda a, m: ['/usr/bin/hdiutil', 'detach', m, '-force'],
+          lambda a, m: ['/usr/sbin/diskutil', 'eject', 'force', m])
+
+
+def _image(ways, archive, mnt):
+    """Run the first of `ways` that works. None when one did — else what the last one said."""
+    said = 'no tool to open it'
+    for way in ways:
+        try:
+            r = subprocess.run(way(archive, mnt), capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as ex:
+            said = str(ex); continue
+        if r.returncode == 0:
+            return None
+        said = (r.stderr or r.stdout or '').strip()[-200:]
+    return said
+
+
 def unpack(archive, stage):
     """The build inside a downloaded file, into `stage`. Returns the folder that holds its entries (the app, or
     xl-eyes.exe and _internal)."""
@@ -262,17 +291,16 @@ def unpack(archive, stage):
     if low.endswith('.dmg'):
         mnt = tempfile.mkdtemp(prefix='xl-eyes-image-')
         try:
-            r = subprocess.run(['/usr/bin/hdiutil', 'attach', archive, '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mnt],
-                               capture_output=True, text=True, timeout=300)
-            if r.returncode != 0:
-                raise UpdateError('the disk image could not be opened (%s)' % (r.stderr or r.stdout).strip()[-200:])
+            said = _image(ATTACH, archive, mnt)
+            if said is not None:
+                raise UpdateError('the disk image could not be opened (%s)' % said)
             try:
                 app = os.path.join(mnt, APP)
                 if os.path.islink(app) or not os.path.isdir(app):
                     raise UpdateError('the disk image does not hold the app')
                 _copy(app, os.path.join(stage, APP))
             finally:
-                subprocess.run(['/usr/bin/hdiutil', 'detach', mnt, '-force'], capture_output=True, timeout=120)
+                _image(DETACH, archive, mnt)
         finally:
             try:
                 os.rmdir(mnt)
@@ -572,13 +600,14 @@ def finish_main(a):
     try:
         pairs = json.loads(a.pairs); relaunch = json.loads(a.relaunch) if a.relaunch else None
         box = os.path.abspath(a.container); src = os.path.abspath(a.src)
-        stage_dir = os.path.realpath(os.path.join(box, STAGE)) + os.sep
+        canon = lambda p: os.path.normcase(os.path.realpath(p))            # one spelling of a path: links, short names, case
+        stage_dir = canon(os.path.join(box, STAGE)) + os.sep
         plain = lambda n: isinstance(n, str) and n and n not in ('.', '..') and not any(c in n for c in '/\\') and not n.startswith('.')
         ok = (isinstance(pairs, list) and pairs and all(isinstance(p, list) and len(p) == 2 and plain(p[0]) and plain(p[1]) for p in pairs)
-              and (os.path.realpath(src) + os.sep).startswith(stage_dir)
-              and (os.path.realpath(sys.executable)).startswith(os.path.realpath(src) + os.sep)
+              and (canon(src) + os.sep).startswith(stage_dir)
+              and canon(sys.executable).startswith(canon(src) + os.sep)
               and (relaunch is None or (isinstance(relaunch, list) and relaunch and all(isinstance(x, str) for x in relaunch)
-                                        and os.path.realpath(relaunch[0]) == os.path.realpath(os.path.join(box, a.exe))))
+                                        and canon(relaunch[0]) == canon(os.path.join(box, a.exe))))
               and not os.path.isabs(a.exe) and '..' not in a.exe.replace('\\', '/').split('/') and int(a.pid) > 0)
     except (TypeError, ValueError):
         ok = False
