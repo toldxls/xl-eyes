@@ -333,6 +333,19 @@ class Stage(unittest.TestCase):
         self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')                # staging changed nothing of the running copy
         with open(os.path.join(self.box, S.STAGE, S.LOCK)) as f:
             self.assertEqual(f.read(), str(os.getpid()))
+        self.assertTrue(S.stager_alive(os.path.join(self.box, S.STAGE)))         # in use, also for this process's own sweep
+        with mock.patch.object(S.subprocess, 'Popen', return_value=mock.Mock(pid=os.getppid())) as started, mock.patch.object(S, '_MINE', set()):
+            S.launch_finish(st, relaunch=[os.path.join(self.box, 'xl-eyes.exe'), 'gui'], env_extra={'PXRD_GUI_PORT': '8123'})
+            with open(os.path.join(self.box, S.STAGE, S.LOCK)) as f:
+                self.assertEqual(f.read(), str(os.getppid()))                     # handed on: marked with the finish step's process
+            self.assertTrue(S.stager_alive(os.path.join(self.box, S.STAGE)))
+        cmd, kw = started.call_args[0][0], started.call_args[1]
+        self.assertEqual(cmd[:3], [st['new_exe'], 'update', '--finish'])
+        self.assertEqual(cmd[cmd.index('--pid') + 1], str(os.getpid()))
+        self.assertEqual(json.loads(cmd[cmd.index('--relaunch') + 1]), [os.path.join(self.box, 'xl-eyes.exe'), 'gui'])
+        self.assertEqual((kw['env']['PXRD_GUI_PORT'], kw['env']['PYINSTALLER_RESET_ENVIRONMENT']), ('8123', '1'))
+        self.assertFalse((os.path.realpath(kw['cwd']) + os.sep).startswith(os.path.realpath(self.box) + os.sep))   # never started from inside what is moved
+        S._MINE.clear()
 
     def test_every_failure_leaves_the_copy_as_it_was_and_nothing_beside_it(self):
         before = listing(self.box)
@@ -385,6 +398,12 @@ class Sweep(unittest.TestCase):
                 tree(box, {S.STAGE + '/' + S.LOCK: str(os.getpid())})             # … a stale mark of this very process is not one
                 S.sweep(delay=0.01, tries=1).join(10)
                 self.assertEqual(sorted(os.listdir(box)), ['keep.txt', 'xl-eyes.exe'])
+                # … but the copy this process is preparing NOW is: the sweep starts seconds after the tool opens, and
+                # an update begun in those seconds lost its unpacked copy to it
+                tree(box, {S.STAGE + '/top/xl-eyes.exe': 'being staged'})
+                with mock.patch.object(S, '_MINE', {os.path.realpath(os.path.join(box, S.STAGE))}):
+                    S.sweep(delay=0.01, tries=1).join(10)
+                    self.assertEqual(sorted(os.listdir(box)), [S.STAGE, 'keep.txt', 'xl-eyes.exe'])
 
     def test_a_link_is_unlinked_never_followed(self):
         if os.name == 'nt':

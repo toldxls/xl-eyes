@@ -213,6 +213,8 @@ def offline(artifact, tmp):
     line(ver.get('in_place') is True and (ver.get('last') or {}).get('ok') is True, 'it says it can update itself here, and that the last update went through',
          {k: ver.get(k) for k in ('in_place', 'why_not', 'last')})
     S._clear(stage_dir); os.mkdir(stage_dir)
+    with open(os.path.join(stage_dir, S.LOCK), 'w') as f:    # as stage() marks it: in use — the open window's sweep leaves it
+        f.write(str(os.getpid()))
     src = S.unpack(artifact, stage_dir)
     new_exe = os.path.join(src, S.APP, 'Contents', 'MacOS', 'xl-eyes') if lay['entry'] else os.path.join(src, S.EXE)
     pairs = [[S.APP, lay['entry']]] if lay['entry'] else [['_internal', '_internal'], [S.EXE, S.EXE]]
@@ -223,8 +225,10 @@ def offline(artifact, tmp):
                                '--pid', str(win.pid), '--version', v, '--was', v, '--relaunch', json.dumps(relaunch), '--cwd', tmp],
                               env=dict(env, PXRD_GUI_TOKEN=token, PXRD_GUI_PORT=str(port), PYINSTALLER_RESET_ENVIRONMENT='1'),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace')
-    time.sleep(3)
-    line(identity(exe) == was and helper.poll() is None, 'while the window is open the finish step waits, and touches nothing')
+    with open(os.path.join(stage_dir, S.LOCK), 'w') as f:    # as launch_finish hands it on
+        f.write(str(helper.pid))
+    time.sleep(25)                                           # longer than the open window's sweep keeps trying
+    line(identity(exe) == was and helper.poll() is None and os.path.isfile(new_exe), 'while the window is open the finish step waits, and nothing is touched — the unpacked copy neither')
     win.kill(); win.wait(60)                                 # the tool closes (os._exit after Update now)
     try:
         out, _ = helper.communicate(timeout=600)

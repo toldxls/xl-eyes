@@ -380,6 +380,7 @@ def stage(info=None, archive=None, sha256=None, say=None):
     if not _clear(sdir):
         raise UpdateError('what an earlier update left could not be removed: %s' % sdir)
     os.mkdir(sdir, 0o700)
+    _MINE.add(os.path.realpath(sdir))                       # this process's own sweep must not take it either
     try:
         with open(os.path.join(sdir, LOCK), 'w') as f:
             f.write(str(os.getpid()))
@@ -417,12 +418,19 @@ def stage(info=None, archive=None, sha256=None, say=None):
         tell('the new copy (%s) passed its test' % version)
         return {'container': box, 'src': src, 'pairs': _pairs(src, box, lay), 'exe': lay['exe'], 'new_exe': new_exe, 'version': version}
     except BaseException:
+        _MINE.discard(os.path.realpath(sdir))
         _clear(sdir)
         raise
 
 
+_MINE = set()                                               # the stage folders THIS process is preparing, or has handed on
+
+
 def stager_alive(sdir):
-    """Is another process staging into `sdir` right now?"""
+    """Is `sdir` in use right now — being prepared by this process or another, or run from by a finish step? (The
+    tool's sweep starts a few seconds after it opens: an update begun in those seconds lost its unpacked copy to it.)"""
+    if os.path.realpath(sdir) in _MINE:
+        return True
     try:
         with open(os.path.join(sdir, LOCK)) as f:
             pid = int(f.read().strip() or 0)
@@ -452,9 +460,14 @@ def launch_finish(st, relaunch=None, env_extra=None, cwd=None):
     else:
         kw['start_new_session'] = True
     try:
-        subprocess.Popen(cmd, **kw)
+        helper = subprocess.Popen(cmd, **kw)
     finally:
         log.close()
+    try:                                                    # the unpacked copy is the finish step's now: marked with ITS process, so
+        with open(os.path.join(st['container'], STAGE, LOCK), 'w') as f:     # that the reopened tool's sweep waits for it to end
+            f.write(str(helper.pid))
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------ finish
