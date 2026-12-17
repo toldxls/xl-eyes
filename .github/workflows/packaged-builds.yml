@@ -17,9 +17,10 @@ name: Packaged builds
 #
 # A RELEASE is published as a PRE-RELEASE (INSTALL.md, Maintainer): no installed tool is offered a pre-release.
 # This workflow then runs on its tag — the unit suite, the wheel that was uploaded (its SHA-256, its version, the
-# same feature checks), the upgrade from older releases, the three builds — and only if EVERY job passed does the
-# last job attach the packaged files and mark the release Latest. A failed job leaves it a pre-release with no
-# packaged files: nothing reaches a reviewer that did not pass.
+# same feature checks), the upgrade from older releases, the three builds (each of which also replaces ITSELF from
+# its own download) — and only if EVERY job passed are the packaged files attached. Each build then updates itself
+# from the release over the network, as a reviewer's copy will, and only after that is a final release marked
+# Latest. A failed job leaves it a pre-release: nothing is offered to a reviewer that did not pass.
 
 on:
   push:
@@ -234,12 +235,33 @@ jobs:
           if (Test-Path "$dir\_internal\left-by-an-older-version.txt") { throw 'an upgrade left a file of the older version in _internal' }
           & "$dir\xl-eyes.exe" selftest
           if ($LASTEXITCODE -ne 0) { throw 'the copy installed over an earlier one fails its selftest' }
+          # the INSTALLED copy updates itself in place (from the zip, as from a release): the old _internal goes whole, the
+          # installer's own files stay, Windows' list of apps is given the version, and the uninstaller still removes it all
+          $zip = (Get-ChildItem dist\out\*.zip | Select-Object -First 1).FullName
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$dir\_internal\left-by-the-copy-before.txt" -Value 'stale'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{FFB1BAE6-2872-4719-A8AB-12FE52E8B996}_is1'
+          Set-ItemProperty -Path $key -Name DisplayVersion -Value '0.0.1'
+          & "$dir\xl-eyes.exe" update --from-file $zip --sha256 $sha
+          if ($LASTEXITCODE -ne 0) { throw 'the installed copy did not prepare its update' }
+          $res = Join-Path $env:PXRD_REVIEW_HOME '.cache\update_result.json'
+          for ($i = 0; $i -lt 600 -and -not (Test-Path $res); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $res)) { Get-Content (Join-Path $env:PXRD_REVIEW_HOME '.cache\update.log') -ErrorAction SilentlyContinue; throw 'the update did not finish' }
+          $r = Get-Content -Raw $res | ConvertFrom-Json
+          if (-not $r.ok) { throw "the update failed: $($r.error)" }
+          Start-Sleep -Seconds 5
+          if (Test-Path "$dir\_internal\left-by-the-copy-before.txt") { throw 'the update left the old _internal' }
+          if (-not (Test-Path "$dir\unins000.exe") -or -not (Test-Path "$dir\READ ME.txt") -or (Test-Path "$dir\READ ME FIRST.txt")) { throw 'the update changed the installed copy''s own files' }
+          $shown = (Get-ItemProperty $key).DisplayVersion
+          if ($shown -ne $v) { throw "Windows lists version $shown after the update, not $v" }
+          & "$dir\xl-eyes.exe" selftest
+          if ($LASTEXITCODE -ne 0) { throw 'the installed copy, updated in place, fails its selftest' }
           $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\xl-eyes.lnk'
           if (-not (Test-Path $lnk)) { throw 'no Start-menu entry' }
           $un = Get-ChildItem "$dir\unins*.exe" | Select-Object -First 1
           $p = Start-Process -FilePath $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           Start-Sleep -Seconds 5
-          if (Test-Path "$dir\xl-eyes.exe") { throw 'the uninstaller left the tool behind' }
+          if ((Test-Path "$dir\xl-eyes.exe") -or (Test-Path "$dir\_internal") -or (Test-Path "$dir\.xl-eyes-update")) { throw 'the uninstaller left the tool behind' }
           if (Test-Path $lnk) { throw 'the uninstaller left the Start-menu entry' }
           python packaging/package.py --sums
 
@@ -255,6 +277,12 @@ jobs:
           $exe = (Get-ChildItem "$to\*\xl-eyes.exe" | Select-Object -First 1).FullName
           if (-not (Test-Path (Join-Path (Split-Path $exe) 'READ ME FIRST.txt'))) { throw 'no read-me in the zip' }
           python packaging/smoke.py "$exe"
+
+      # The build replaces itself, from the very file a reviewer downloads: refused without its SHA-256, exchanged with
+      # it, and reopened on the same port — the end of the window's Update now.
+      - name: It updates itself in place
+        shell: bash
+        run: python packaging/selfupdate_test.py dist/out/xl-eyes-*-${{ matrix.name }}.${{ runner.os == 'Windows' && 'zip' || 'dmg' }}
 
       - name: Checksums
         shell: bash
@@ -479,10 +507,11 @@ jobs:
           merge-multiple: true
       - run: python3 packaging/verify_assets.py got
 
-  # A release gets its packaged builds here, and only here: after EVERY job above passed on its tag. Then, and only
-  # then, a final release is marked Latest — the moment installed tools are offered it.
+  # A release gets its packaged builds here, and only here: after EVERY job above passed on its tag. It is still a
+  # pre-release then: `self-update` tries the files where they now are, and `promote` marks a final release Latest —
+  # the moment installed tools are offered it.
   attach:
-    name: attach, and mark Latest
+    name: attach
     if: github.event_name == 'release'
     needs: [build, command-line, upgrade, unit, wheel]
     runs-on: ubuntu-latest
@@ -521,6 +550,88 @@ jobs:
       - name: Attach
         run: gh release upload "$TAG" got/* --repo "$GITHUB_REPOSITORY"
 
+  # Each build then updates ITSELF from the release, over the network, as a reviewer's copy will: the release record,
+  # the download, the SHA-256 the release publishes, the exchange. And where an earlier release has a build that can
+  # update itself, that build is installed and its window's Update now brings it to this one.
+  self-update:
+    name: self-update from the release (${{ matrix.name }})
+    if: github.event_name == 'release'
+    needs: attach
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64,  ext: zip }
+          - { os: macos-latest,   name: macos-arm64,  ext: dmg }
+          - { os: macos-15-intel, name: macos-x86_64, ext: dmg }
+    env:
+      PYTHONUTF8: '1'
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: xl-eyes-${{ matrix.name }}
+          path: got
+      # the newest EARLIER release whose build for this system can update itself (0.23.0rc4 was the first)
+      - name: An earlier build to update from, if there is one
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
+          python - "$TAG" "-${{ matrix.name }}.${{ matrix.ext }}" <<'PY' > older.txt
+          import json, sys
+          from pxrd_review.update import vkey
+          tag, suffix = sys.argv[1], sys.argv[2]
+          best = None
+          for r in json.load(open('releases.json')):
+              t = r.get('tag_name') or ''
+              name = 'xl-eyes-%s%s' % (t.lstrip('vV'), suffix)
+              if r.get('draft') or not (vkey('0.23.0rc4') <= vkey(t) < vkey(tag)) or name not in [a.get('name') for a in r.get('assets') or []]:
+                  continue
+              if best is None or vkey(t) > vkey(best[0]):
+                  best = (t, name)
+          print(' '.join(best) if best else '')
+          PY
+          read -r old_tag old_name < older.txt || true
+          if [ -n "${old_tag:-}" ]; then
+            gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D older
+            echo "FROM=older/$old_name" >> "$GITHUB_ENV"
+            echo "updating from $old_tag"
+          else
+            echo "no earlier release has a build that updates itself: this build is put over itself only"
+          fi
+      - name: It updates itself from the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          this=$(ls got/xl-eyes-*-${{ matrix.name }}.${{ matrix.ext }})
+          if [ -n "${FROM:-}" ]; then
+            python packaging/selfupdate_test.py "$this" --live --from "$FROM"
+          else
+            python packaging/selfupdate_test.py "$this" --live
+          fi
+
+  promote:
+    name: mark Latest
+    if: github.event_name == 'release'
+    needs: [attach, self-update]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
       # a final version (1.2.3) becomes the release tools are offered; a release candidate (1.2.3rc1) stays a pre-release
       - name: Mark Latest
         run: |

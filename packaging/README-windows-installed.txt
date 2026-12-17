@@ -9,9 +9,11 @@ Your files are never changed. Everything the tool writes goes into a "review_out
 entries, as copies. Its settings and caches live in  %USERPROFILE%\.pxrd_review  — not in this folder —
 so a newer version, or removing this one, loses nothing.
 
-A newer version: the chip at the top right of the review window turns amber and links the download (the
-installer). Close the tool, run the new installer: it replaces this copy. Windows asks about it once
-more, as it did for this one ("Windows protected your PC" -> More info -> Run anyway).
+A newer version: the chip at the top right of the review window turns amber. Click it, then Update now: the
+tool downloads the newer version, checks and tests it, puts it in place of this one and opens again.
+Settings and reviews are kept. Should that not go through, the same panel links the download (the
+installer): close the tool and run it — it replaces this copy, and Windows asks about it once more
+("Windows protected your PC" -> More info -> Run anyway).
 
 To remove it: Settings > Apps > Installed apps > xl-eyes > Uninstall.
 

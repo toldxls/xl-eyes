@@ -24,9 +24,10 @@ Your files are never changed. Everything the tool writes goes into a "review_out
 to the entries, as copies. Its settings and caches live in  %USERPROFILE%\.pxrd_review  — not in
 this folder — so replacing this folder with a newer version loses nothing.
 
-A newer version: the chip at the top right of the review window turns amber and links the
-download (the zip, for a copy that was unzipped). Unzip the new folder and use it in place of this
-one; delete the old one. Windows asks about the new one once more, as it did for this.
+A newer version: the chip at the top right of the review window turns amber. Click it, then
+Update now: the tool downloads the newer version, checks and tests it, puts it in place of this one
+(in this same folder) and opens again. Settings and reviews are kept. Should that not go through,
+the same panel links the download: unzip the new folder and use it in place of this one.
 
 The command line still works, for those who use it:
      xl-eyes.exe gui "C:\path\to\entries"      xl-eyes.exe review "C:\path\to\entries"

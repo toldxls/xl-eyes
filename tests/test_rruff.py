@@ -192,11 +192,10 @@ class Fetch(unittest.TestCase):
             R.PROGRESS.clear()
             f = json.loads(c.post('/api/sp/rruff/fetch', json={'sets': ['excellent_unoriented']}).data)
             self.assertTrue(f['ok'])
-            for _ in range(200):
-                if R.PROGRESS.get('finished'):
-                    break
+            t0 = time.monotonic()                                  # a minute, not ten seconds: in a full run the threads other tests left are still working
+            while not R.PROGRESS.get('finished') and time.monotonic() - t0 < 60:
                 time.sleep(0.05)
-            self.assertEqual((R.PROGRESS.get('stage'), R.PROGRESS.get('error')), ('done', ''))
+            self.assertEqual((R.PROGRESS.get('stage'), R.PROGRESS.get('error')), ('done', ''), 'after %.1f s: %r' % (time.monotonic() - t0, dict(R.PROGRESS)))
             self.assertEqual(json.loads(c.get('/api/sp/rruff/list').data)['store']['n'], 1)
             self.assertEqual(c.post('/api/sp/rruff/fetch', json={'sets': ['nosuchset']}).status_code, 400)    # checked before anything runs
             self.assertEqual(c.post('/api/sp/rruff/fetch', json={'sets': [{'a': 1}]}).status_code, 400)

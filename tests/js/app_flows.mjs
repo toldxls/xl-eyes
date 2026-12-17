@@ -252,32 +252,50 @@ try {
   check('information_lines_are_not_findings', clean.join() === 'info_only.docx' && withF.join() === 'one_orphan.docx' && /1\/2 with findings/.test(counts)
         && sorted.join() === 'one_orphan.docx,info_only.docx', { clean, withF, counts, sorted });
 
-  // 13. a packaged build (xl-eyes.exe / the .app) installs nothing: its panel offers the download for this system, the
-  //     button opens it in the browser and never asks the server to update, and no command is offered to copy
+  // 13. a packaged build (xl-eyes.exe / the .app) updates itself: Update now asks the server, the progress is shown, and a
+  //     failure leaves the download on offer. Where the copy cannot be replaced where it is (opened from the disk
+  //     image), the button opens the download and never asks the server. No command is offered to copy either way.
   const ver = (over, res) => Object.assign({ status: 'done', installed: '1.0.0', checkout: null, command: 'pxrd update', pip: 'python -m pip install --upgrade "x"',
     releases_url: 'https://example.test/releases', result: Object.assign({ main: '1.2.0', release: '1.1.0', newest: '1.1.0', newer: true, error: null,
       release_url: 'https://example.test/releases/v1.1.0', bundle: 'https://example.test/dl/xl-eyes-1.1.0.dmg' }, res || {}) }, over || {});
   const opened = []; const realOpen = w.open; w.open = u => { opened.push(u); return null; };
   const panel = () => ({ chip: $('#version-chip').textContent, tip: $('#version-chip').title, text: $('#upd-text').textContent, btn: $('#upd-now').textContent,
-    off: $('#upd-now').disabled, copy: !$('#upd-copy').classList.contains('hidden') });
-  off = route(/^\/api\/version/, () => ver({ frozen: true, command: 'https://example.test/releases', pip: 'https://example.test/releases' }));
+    off: $('#upd-now').disabled, copy: !$('#upd-copy').classList.contains('hidden'), log: $('#upd-log').textContent });
+  const there = { frozen: true, command: 'https://example.test/releases', pip: 'https://example.test/releases' };
+  // (a) it cannot replace itself here: the reason, the download, no request to the server
+  off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: false, why_not: 'this copy is running from the disk image' }, there)));
   await E('loadVersion(99)'); $('#version-chip').click();
   const fz = panel(); mark = log.length;
   $('#upd-now').click(); await sleep(50);
   const fzPosts = posts('/api/update', mark).length;
-  off(); off = route(/^\/api\/version/, () => ver({ frozen: true }, { newer: false, newest: '1.0.0', release: '1.0.0', bundle: null }));
+  // (b) it can: Update now is the server's — and when the server says the new copy failed its checks, nothing was
+  //     changed, the page says so, and the button becomes the download
+  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true, why_not: '', last: { ok: false, when: 'then', error: 'an earlier try failed' } }, there)));
+  const offPost = route(/^\/api\/update$/, () => ({ ok: true, state: 'running' }), 'POST');
+  const offStat = route(/^\/api\/update\/status/, () => ({ state: 'failed', rc: 1, how: 'download', log: 'the download is not the file the release published' }));
+  await E('loadVersion(99)'); $('#version-chip').click();
+  const inPlace = panel(); mark = log.length; const fzBefore = opened.length;
+  $('#upd-now').click(); await sleep(1900);
+  const ipPosts = posts('/api/update', mark).length, fzFailed = panel();
+  $('#upd-now').click(); await sleep(50);
+  const fzAfterFail = opened.slice(fzBefore);
+  offPost(); offStat();
+  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true }, there), { newer: false, newest: '1.0.0', release: '1.0.0', bundle: null }));
   await E('loadVersion(99)'); $('#version-chip').click();
   const fzCurrent = panel();
   off(); off = route(/^\/api\/version/, () => ver());                     // an ordinary install on the same page afterwards: as before
   await E('loadVersion(99)'); $('#version-chip').click();
   const pipPanel = panel();
   off(); w.open = realOpen; $('#upd-close').click();
-  check('packaged_build_offers_the_download_and_never_updates_in_place',
-        /⬆/.test(fz.chip) && /packaged build/.test(fz.text) && /packaged build/.test(fz.tip) && !/pip|pxrd update/.test(fz.tip + fz.text) && fz.btn === 'Download ↗' && !fz.off && !fz.copy
-        && opened.join() === 'https://example.test/dl/xl-eyes-1.1.0.dmg' && fzPosts === 0
-        && fzCurrent.off && /Nothing newer to download/.test(fzCurrent.text) && !fzCurrent.copy
+  check('packaged_build_updates_in_place_or_offers_the_download',
+        /⬆/.test(fz.chip) && /packaged build/.test(fz.text) && /packaged build/.test(fz.tip) && /disk image/.test(fz.text) && !/pip|pxrd update/.test(fz.tip + fz.text)
+        && fz.btn === 'Download ↗' && !fz.off && !fz.copy && opened[0] === 'https://example.test/dl/xl-eyes-1.1.0.dmg' && fzPosts === 0
+        && inPlace.btn === 'Update now' && !inPlace.off && !inPlace.copy && /SHA-256/.test(inPlace.text) && /earlier try failed/.test(inPlace.text) && !/pip|pxrd update/.test(inPlace.tip + inPlace.text)
+        && ipPosts === 1 && /NOT updated/.test(fzFailed.log) && /not the file the release published/.test(fzFailed.log) && /xl-eyes-1\.1\.0\.dmg/.test(fzFailed.log) && fzFailed.btn === 'Download ↗'
+        && fzAfterFail.join() === 'https://example.test/dl/xl-eyes-1.1.0.dmg'
+        && fzCurrent.off && /Nothing newer to install/.test(fzCurrent.text) && !fzCurrent.copy
         && pipPanel.btn === 'Update now' && pipPanel.copy && /pxrd update/.test(pipPanel.text),
-        { frozen: fz, opened, posts: fzPosts, current: fzCurrent, install: pipPanel });
+        { cannot: fz, opened, posts: fzPosts, can: inPlace, canPosts: ipPosts, failed: fzFailed, afterFail: fzAfterFail, current: fzCurrent, install: pipPanel });
 } catch (ex) {
   out._error = { ok: false, detail: String(ex && ex.stack || ex) };
 }

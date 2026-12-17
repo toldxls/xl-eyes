@@ -58,7 +58,9 @@ pre-release. Publishing runs the workflow on the tag:
 | `command-line` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python |
 | `upgrade` | an old release installed, used, upgraded: state kept, the new code in place |
 | `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, and tested again as packed |
-| `attach` | only if ALL of the above passed: the four files verified as a set, the tag still the commit that was built, nothing already published replaced — attached, and a final version marked **Latest** |
+| `attach` | only if ALL of the above passed: the four files verified as a set, the tag still the commit that was built, nothing already published replaced — attached (the release is still a pre-release) |
+| `self-update` | each build updates ITSELF from the release, over the network (`selfupdate_test.py --live`): the release record, the download, the published SHA-256, the exchange — and, from the newest earlier release whose build can update itself, the window's own Update now to this one |
+| `promote` | only then: a final version is marked **Latest** |
 
 1. release as INSTALL.md says (wheel, tag, `gh release create … --prerelease`);
 2. watch **Actions > Packaged builds** for that release: all jobs green, the files appear, the release turns Latest;
@@ -111,6 +113,10 @@ python packaging/package.py                                        # -> dist/out
   bind address, paths), the licences are inside, nothing private is packed, and killing it leaves no process
   behind. Every line was written to FAIL on a named breakage: when adding one, break the product and watch it.
 - `upgrade_test.py` — the upgrade from an old release, before and after (see above).
+- `selfupdate_test.py <the .dmg / .zip>` — the build replacing ITSELF (`pxrd_review/selfupdate.py`): refused without
+  the SHA-256 or with a wrong one, exchanged with the right one (`update --from-file`), and the end of the window's
+  Update now alone — a window open on a port, the finish step, the tool answering again on the same port with the
+  same token. `--live` does it against GitHub once the files are on the release.
 - `package.py` — the zip / the .dmg and their SHA-256. `windows-installer.iss` — the installer (Inno Setup).
 - `README-windows.txt`, `README-macos.txt` — the read-me a reviewer finds in the download. `THIRD-PARTY.txt` —
   what is bundled, under which licence (PyMuPDF is AGPL-3.0, so a build is distributed under it; the source is
@@ -121,7 +127,16 @@ python packaging/package.py                                        # -> dist/out
 - `xl-eyes.exe` with no arguments opens the review window; a folder dropped on it opens that folder.
 - It starts its own modules (`paths.module_argv`: for a build `-m pxrd_review.…`, the GUI's Rerun) and no other
   interpreter command. That is tidiness, not a security boundary: whoever can start it can start anything.
-- It never upgrades itself: the version chip compares with the latest RELEASE and links the download.
+- It updates by REPLACING itself (`pxrd_review/selfupdate.py`), where the pip install runs pip — the same
+  `update`, the same Update now. The release's build for this system is downloaded, checked against the SHA-256
+  the release publishes (none, no update), unpacked beside the copy and asked for its `selftest`; nothing of the
+  running copy is touched until then. The NEW copy's finish step (`update --finish`, refused to any other copy)
+  waits for the tool to close, moves the old entries aside, copies the new ones in, asks the result for its
+  version — anything wrong and the old entries go back — and opens the tool again on the same port. macOS: the
+  app in its folder (not from the disk image, not while macOS runs it from a translocated place); Windows: the
+  exe and `_internal` in their folder, the installer's own files left alone, the version Windows lists kept
+  true. Where it cannot, or when it fails, the chip links the download as before. `PXRD_UPDATE_PRE=1` /
+  `update --pre` count release candidates (to try one); `update --from-file F --sha256 H` is the build's test.
 - State (settings, caches, the Mindat key) is in `~/.pxrd_review`, never in the bundle.
 
 ## Not done

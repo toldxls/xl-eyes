@@ -13,8 +13,12 @@ package version in `pyproject.toml`.
   launch. A build contains PyMuPDF / MuPDF and is distributed under the AGPL-3.0 (`THIRD-PARTY.txt`, `licenses/`).
 - **Updates follow releases.** `pxrd update`, the window's Update now and the version chip install the latest
   RELEASE's wheel, checked against its SHA-256 — no hash, no install. `--force` puts the release back over this
-  copy; `--main` is the development branch, by name only. A packaged build never upgrades in place: its chip
-  links the download. Tools of 0.22.1 and older keep upgrading from `main` until they have this version.
+  copy; `--main` is the development branch, by name only; `--pre` (or `PXRD_UPDATE_PRE=1`) counts release
+  candidates. Tools of 0.22.1 and older keep upgrading from `main` until they have this version.
+- **A packaged build updates itself in place.** The same Update now and `update`: the release's build for the
+  system is downloaded, checked against the SHA-256 the release publishes and asked to test itself beside the
+  running copy; only then does the tool close, the new copy take its place and the tool reopen on the same page.
+  Anything wrong at any step and the old copy goes on, with the download on offer as before.
 - **`pxrd selftest`** (is this copy whole?) and **`pxrd manifest`** (what it is), in both forms.
 - **PyMuPDF stays on its 1.x line** (`PyMuPDF<2`): 2.x has no build for Intel Macs or Python below 3.11 and
   brings a layout-model stack the tool never loads. A copy that had picked up 2.2 is moved back on upgrade; pip

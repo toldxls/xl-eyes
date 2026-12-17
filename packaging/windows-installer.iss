@@ -53,6 +53,13 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 ; ONLY where an earlier xl-eyes is: a folder picked by hand may hold another program's _internal.
 Type: filesandordirs; Name: "{app}\_internal"; Check: EarlierCopyHere
 
+[UninstallDelete]
+; the tool updates itself in place (pxrd_review/selfupdate.py): the files of a LATER version are not in this
+; installer's own list, so the bundle folder is removed whole — and what an update may have left beside it.
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\.xl-eyes-update"
+Type: filesandordirs; Name: "{app}\.xl-eyes-old"
+
 [Files]
 Source: "..\dist\xl-eyes\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\dist\installer\READ ME.txt"; DestDir: "{app}"; Flags: ignoreversion

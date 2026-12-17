@@ -5,6 +5,7 @@ update — is a newer pxrd-review on GitHub, and install it.
     pxrd update              # install the latest RELEASE's wheel, hash-verified by pip
     pxrd update --check      # only say whether a newer release exists
     pxrd update --main       # the development branch instead: unreleased work, for trying a fix when asked to
+    pxrd update --pre        # count release candidates too (PXRD_UPDATE_PRE=1 does the same for the window's chip)
 
 The GUI's version chip (top right) runs check() once per session in a background thread and turns
 amber when GitHub has a newer version; its tooltip carries the command above. The check sends
@@ -19,10 +20,13 @@ developer's, follows main, and is updated by `git pull`. And so is every copy ma
 its updater installs main.zip whenever main's version is higher than its own — so main must hold
 exactly the release at the moment its version number moves.
 
-A PACKAGED build (the frozen xl-eyes.exe / xl-eyes.app, `paths.frozen()`) has no pip and cannot rewrite
-itself: it is replaced, not upgraded. There "newest" is the latest RELEASE alone (main has no download
-to offer), nothing is ever installed from here, and the chip, the panel and `pxrd update` name the
-download for this platform (`bundle`) or the release page.
+A PACKAGED build (the frozen xl-eyes.exe / xl-eyes.app, `paths.frozen()`) has no pip. The same command and
+the same button update it all the same (`pxrd_review.selfupdate`): the release's build for this system is
+downloaded, checked against its published SHA-256, unpacked beside this copy and asked to test itself; only
+then does the new copy take the old one's place, and the tool reopens. There "newest" is the latest RELEASE
+alone (main has no build to offer). Where the copy cannot be replaced where it is (opened from the disk
+image, a folder this account cannot write), the chip, the panel and `pxrd update` name the download for this
+platform (`bundle`) or the release page, as they do when anything in the update fails.
 """
 import os, re, sys, json, time, argparse, threading, subprocess, urllib.request
 
@@ -31,6 +35,7 @@ MAIN_ZIP = 'https://github.com/%s/archive/refs/heads/main.zip' % REPO
 MAIN_INIT = 'https://raw.githubusercontent.com/%s/main/pxrd_review/__init__.py' % REPO
 RELEASES_URL = 'https://github.com/%s/releases/latest' % REPO
 RELEASE_API = 'https://api.github.com/repos/%s/releases/latest' % REPO
+RELEASES_API = 'https://api.github.com/repos/%s/releases?per_page=30' % REPO       # pre-releases too: only when asked for
 TIMEOUT = 5.0
 
 def installed():
@@ -98,19 +103,35 @@ def parse_init(text):
     m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', text or '')
     return m.group(1) if m else None
 
-def check(fetch=_get):
+def pre_releases():
+    """PXRD_UPDATE_PRE=1: release candidates count as releases — for trying one before it is the latest."""
+    return os.environ.get('PXRD_UPDATE_PRE') == '1'
+
+def _release_record(fetch, pre):
+    """The release this copy follows: the one GitHub calls latest — or, asked for pre-releases too, the highest
+    version among everything published (a draft is not published)."""
+    if not pre:
+        return json.loads(fetch(RELEASE_API))
+    rels = [r for r in json.loads(fetch(RELEASES_API)) if isinstance(r, dict) and r.get('tag_name') and not r.get('draft')]
+    if not rels:
+        raise ValueError('no release is published')
+    return max(rels, key=lambda r: vkey(r['tag_name']))
+
+def check(fetch=_get, pre=None):
     """What GitHub holds vs what is installed. Never raises: an unreachable network leaves the
     fields None and `error` set."""
     out = {'installed': installed(), 'main': None, 'release': None, 'release_url': RELEASES_URL,
            'wheel': None, 'wheel_name': None, 'sha256': None, 'bundle': None, 'bundle_name': None,
+           'update': None, 'update_name': None, 'update_sha256': None, 'update_size': None,
            'newest': None, 'newer': False, 'error': None}
+    pre = pre_releases() if pre is None else pre
     errors = []
     try:
         out['main'] = parse_init(fetch(MAIN_INIT))
     except Exception as ex:
         errors.append('main: %s' % ex)
     try:
-        j = json.loads(fetch(RELEASE_API))
+        j = _release_record(fetch, pre)
         out['release'] = (j.get('tag_name') or '').lstrip('vV') or None
         out['release_url'] = j.get('html_url') or RELEASES_URL
         assets = j.get('assets') or []
@@ -126,13 +147,29 @@ def check(fetch=_get):
             if b:
                 out['bundle'] = b['browser_download_url']; out['bundle_name'] = b['name']
                 break
+        texts = {}
+        def published(name):
+            """The SHA-256 a checksum file of this release gives for `name` (each file read once), or None."""
+            for sums in sums_files:
+                url = sums['browser_download_url']
+                if url not in texts:
+                    texts[url] = fetch(url)
+                m = re.search(r'(?m)^([0-9a-fA-F]{64})\s+\*?' + re.escape(name) + r'\s*$', texts[url])
+                if m:
+                    return m.group(1).lower()
+            return None
         if whl:
             out['wheel'] = whl.get('browser_download_url'); out['wheel_name'] = whl.get('name')
-            for sums in sums_files:
-                m = re.search(r'(?m)^([0-9a-fA-F]{64})\s+\*?' + re.escape(whl['name']) + r'\s*$', fetch(sums['browser_download_url']))
-                if m:
-                    out['sha256'] = m.group(1).lower()
-                    break
+            out['sha256'] = published(whl['name'])
+        if frozen():
+            # what a packaged build updates ITSELF from: this release's build for this system, by name, with its hash
+            from pxrd_review import selfupdate as S
+            suffix = S.asset_suffix()
+            up = next((a for a in assets if suffix and str(a.get('name', '')) == 'xl-eyes-%s%s' % (out['release'], suffix)
+                       and str(a.get('browser_download_url', '')).startswith(S._download_prefix())), None)
+            if up:
+                out['update'] = up['browser_download_url']; out['update_name'] = up['name']
+                out['update_sha256'] = published(up['name']); out['update_size'] = up.get('size') if isinstance(up.get('size'), int) else None
     except Exception as ex:
         errors.append('release: %s' % ex)
     # "newer" is the latest RELEASE for an installed copy and for a packaged build (which is replaced by a release's
@@ -211,9 +248,13 @@ def status():
     co = checkout()
     with _lock:
         if frozen():
-            # nothing to run: the newer copy is downloaded (the page links it) and this one replaced
+            # the same Update now, done by the build itself (selfupdate) — or, where this copy cannot be replaced
+            # where it is, the download (the page links it) and the reason
+            from pxrd_review import selfupdate as S
+            why = S.why_not()
             return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': None,
-                    'frozen': True, 'command': RELEASES_URL, 'pip': RELEASES_URL, 'releases_url': RELEASES_URL}
+                    'frozen': True, 'in_place': not why, 'why_not': why, 'last': S.last_result(),
+                    'command': RELEASES_URL, 'pip': RELEASES_URL, 'releases_url': RELEASES_URL}
         return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': co,
                 'command': 'pxrd update',
                 'pip': by_hand(co, 'release', _state['result']),
@@ -232,16 +273,15 @@ def gui_update(gui_argv, env_extra):
     env_extra: the token and port the relaunched server must reuse so the open tab reconnects.
     Returns at once; the page polls run_status(). A checkout is pulled; a pip install is upgraded
     to the latest release's wheel, checked against its SHA-256. POSIX: the server process execs itself afterwards. Windows: the pxrd launcher (our
-    parent) locks its own exe, so a helper waits for the tool to exit, runs pip, then reopens it."""
+    parent) locks its own exe, so a helper waits for the tool to exit, runs pip, then reopens it.
+    A packaged build never pips: it downloads the release's build, checks and tests it, and hands over to it (selfupdate)."""
     with _run_lock:
         if _run['state'] in ('running', 'restarting'):
             return dict(_run)
-        if frozen():
-            # never pip, never a restart: the exe would be asked to run `-m pip`, refuse, and leave the tool closed
-            _run.update(state='failed', rc=1, how='download',
-                        log='This is a packaged build: it is replaced, not upgraded in place. Download the newer one: %s' % RELEASES_URL)
-            return dict(_run)
-        _run.update(state='running', log='', rc=None, how=None)
+        _run.update(state='running', log='', rc=None, how='download' if frozen() else None)
+    if frozen():
+        threading.Thread(target=_frozen_update, args=(list(gui_argv), dict(env_extra)), daemon=True).start()
+        return run_status()
     def work():
         co = checkout()
         from pxrd_review import paths as P
@@ -314,6 +354,74 @@ def gui_update(gui_argv, env_extra):
     threading.Thread(target=work, daemon=True).start()
     return run_status()
 
+def _say(msg, replace=False):
+    """A line of the update's progress, for the page: `replace` rewrites the last one (the download's count)."""
+    with _run_lock:
+        lines = _run['log'].split('\n') if _run['log'] else []
+        if replace and lines and lines[-1].startswith(msg.split(':')[0] + ':'):
+            lines[-1] = msg
+        else:
+            lines.append(msg)
+        _run['log'] = '\n'.join(lines)
+
+def _frozen_update(gui_argv, env_extra):
+    """Update now, in a packaged build: stage the newer build (download, SHA-256, its own selftest), then close so the
+    new copy can take this one's place and reopen on the same port. Anything wrong, and this copy goes on: the page
+    says why and offers the download."""
+    from pxrd_review import paths as P, selfupdate as S
+    try:
+        with _lock:
+            info = _state['result']
+        if not (info and info.get('update')):
+            info = check()
+        st = S.stage(info, say=_say)
+        relaunch = P.module_argv('pxrd_review.gui.review_gui') + list(gui_argv)
+        if '--no-browser' not in relaunch:
+            relaunch.append('--no-browser')                   # the open tab reloads; no second tab
+        S.launch_finish(st, relaunch=relaunch, env_extra=env_extra)
+    except Exception as ex:
+        why = str(ex) if isinstance(ex, S.UpdateError) else 'the update could not be prepared (%s: %s)' % (type(ex).__name__, ex)
+        with _run_lock:
+            _run.update(state='failed', rc=1, how='download', log=(_run['log'] + '\n' if _run['log'] else '') + why)
+        return
+    with _run_lock:
+        _run.update(state='restarting', rc=0, how='download',
+                    log=_run['log'] + '\nclosing — the new copy takes this one\'s place and reopens the tool')
+    time.sleep(2.0)                                           # let the page read 'restarting'
+    os._exit(0)
+
+def _frozen_main(a, info):
+    """`pxrd update` in a packaged build: the same answer as the window's button."""
+    from pxrd_review import selfupdate as S
+    counting = [False]
+    def say(msg, replace=False):                              # the download's count rewrites its own line
+        print(('\r' + msg + '   ') if replace else (('\n' if counting[0] else '') + msg), end='' if replace else '\n', flush=True)
+        counting[0] = bool(replace)
+    download = (info or {}).get('bundle') or (info or {}).get('release_url') or RELEASES_URL
+    if a.from_file:
+        if not a.sha256:
+            print('--from-file needs --sha256 (the SHA-256 the release publishes for that file): nothing is installed without one')
+            return 2
+    elif not info['newer'] and not a.force:
+        print('up to date — the latest release is not newer than this copy.')
+        return 0
+    elif a.check:
+        if info['newer']:
+            print('NEWER: %s — run  update  to install it (or: Update now, from the version chip of the window)' % info['newest'])
+        return 1 if info['newer'] else 0
+    why = S.why_not()
+    if why:
+        print('this copy cannot be updated where it is: %s.\nThe download: %s' % (why, download))
+        return 3
+    try:
+        st = S.stage(archive=os.path.abspath(a.from_file), sha256=a.sha256, say=say) if a.from_file else S.stage(info, say=say)
+        S.launch_finish(st)
+    except S.UpdateError as ex:
+        print('\nNOT updated: %s\nThe download, to replace this copy by hand: %s' % (ex, download))
+        return 3
+    print('The new copy (%s) takes this one\'s place as this command ends — a few seconds. Then  update --check  says what is installed.' % st['version'])
+    return 0
+
 # ------------------------------------------------------------------ CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='pxrd update', description=__doc__.split('\n\n')[1],
@@ -322,8 +430,22 @@ def main(argv=None):
     ap.add_argument('--release', action='store_true', help="the latest GitHub release's wheel, hash-verified — the default; kept so older instructions still work")
     ap.add_argument('--main', action='store_true', help='the development branch instead of the latest release: unreleased work, for trying a fix when asked to')
     ap.add_argument('--force', action='store_true', help="install the latest release over this copy even when it is not newer (back from the development branch); on a source checkout, pip-install a copy instead of git pull")
+    ap.add_argument('--pre', action='store_true', help='count release candidates (pre-releases) as releases too')
+    ap.add_argument('--from-file', metavar='FILE', help='a packaged build only: update from a build already downloaded (with --sha256), not from GitHub')
+    ap.add_argument('--sha256', help='the SHA-256 the release publishes for --from-file')
+    for hidden in ('--container', '--src', '--pairs', '--exe', '--pid', '--version', '--was', '--relaunch', '--cwd'):
+        ap.add_argument(hidden, help=argparse.SUPPRESS)       # the finish step of a packaged build's update (selfupdate)
+    ap.add_argument('--finish', action='store_true', help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    info = check()
+    if a.finish:
+        from pxrd_review import selfupdate as S
+        return S.finish_main(a)
+    if a.from_file:
+        if not frozen():
+            print('--from-file updates a packaged build (xl-eyes.exe / xl-eyes.app); this install is upgraded with pip:  pxrd update')
+            return 2
+        return _frozen_main(a, None)
+    info = check(pre=True) if a.pre else check()             # without --pre, PXRD_UPDATE_PRE decides
     co = checkout()
     print('installed: pxrd-review %s%s' % (info['installed'], (' (running from the source checkout %s)' % co) if co
                                              else ' (a packaged build)' if frozen() else ''))
@@ -332,16 +454,7 @@ def main(argv=None):
         return 2
     print('on GitHub: main %s, latest release %s' % (info['main'] or '?', info['release'] or 'none'))
     if frozen():
-        # a packaged build installs nothing from here, whatever the flags: it names the download
-        if not info['newer']:
-            print('up to date — the latest release is not newer than this copy.')
-            return 0
-        print('NEWER: %s — a packaged build is replaced, not upgraded in place. Download\n  %s\nand use it in place of this copy '
-              '(settings, caches and every review_out folder are kept: they live outside it).'
-              % (info['newest'], info.get('bundle') or info.get('release_url') or RELEASES_URL))
-        if not info.get('bundle'):
-            print('(that release lists no packaged build for this system yet: see its page.)')
-        return 1 if a.check else 0
+        return _frozen_main(a, info)
     if co and not a.force:
         # a checkout is updated by git, not pip (pip would replace the live link with a plain copy)
         if a.check:

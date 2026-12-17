@@ -177,6 +177,7 @@ class OneTool(unittest.TestCase):
         # list, each for a stated reason: a new one has to come here and say why it is not module_argv()
         allowed = {'paths.py':           'module_argv itself',
                    'update.py':          'pip (never when frozen: FrozenUpdate) and the folder beside the exe',
+                   'selfupdate.py':      'where this copy IS (the folder a packaged build replaces itself in); what it starts is the NEW copy, by its own path',
                    'exe.py':             "selftest's probes of what the exe REFUSES",
                    'gui/review_gui.py':  'the exe stamps the GUI cache; no process is started with it'}
         self.assertEqual(sorted(uses - set(allowed)), [], 'sys.executable is used here: start a module with paths.module_argv(), or add the file above with its reason')
@@ -291,7 +292,8 @@ class OneTool(unittest.TestCase):
 
 
 class FrozenUpdate(unittest.TestCase):
-    """A packaged build is replaced by a download: never pip, never a restart, and main is not 'newer' for it."""
+    """A packaged build never pips, and main is not 'newer' for it; its download is named per system. How it updates
+    itself in place is tests.test_selfupdate's."""
     RELEASE = {'tag_name': 'v99.0.0', 'html_url': 'https://github.com/x/releases/tag/v99.0.0', 'assets': [
         {'name': 'pxrd_review-99.0.0-py3-none-any.whl', 'browser_download_url': 'https://dl/whl'},
         {'name': 'xl-eyes-99.0.0-windows-x64.zip', 'browser_download_url': 'https://dl/win.zip'},
@@ -331,36 +333,31 @@ class FrozenUpdate(unittest.TestCase):
             r = U.check(self.fetch(main='0.0.1'))
             self.assertEqual((r['newer'], r['newest']), (True, '99.0.0'))
 
-    def test_update_now_installs_nothing(self):
-        saved = dict(U._run)
-        self.addCleanup(lambda: U._run.update(saved))
-        U._run.update(state='idle', log='', rc=None, how=None)
-        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.subprocess, 'run', side_effect=AssertionError('ran')), \
-                mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('spawned')), mock.patch.object(U.os, '_exit', side_effect=AssertionError('exit')), \
-                mock.patch.object(U.threading, 'Thread', side_effect=AssertionError('worked')):
-            r = U.gui_update(['folder'], {'PXRD_GUI_TOKEN': 't'})
-            st = U.status()
-        self.assertEqual((r['state'], r['how']), ('failed', 'download'))
-        self.assertIn(U.RELEASES_URL, r['log'])
-        self.assertTrue(st['frozen']); self.assertIsNone(st['checkout'])
-        self.assertNotIn('pip', st['pip']); self.assertEqual(st['command'], U.RELEASES_URL)
-        self.assertNotIn('frozen', U.status())                                 # an ordinary install says nothing of it
-
-    def test_the_window_route_installs_nothing_either(self):
-        # POST /api/update on a packaged build with a newer release on offer: no pip, no helper script, no exit — the
-        # answer says "download" (the smoke test cannot seed a newer release, so the route is tried here)
+    def test_the_window_route_never_pips(self):
+        # POST /api/update on a packaged build with a newer release on offer: the build's own update is started
+        # (selfupdate.stage) — no pip, no helper script — and a stage that fails leaves the tool running
         from pxrd_review.gui import review_gui as G
+        from pxrd_review import selfupdate as S
         saved = dict(U._run); self.addCleanup(lambda: U._run.update(saved))
         U._run.update(state='idle', log='', rc=None, how=None)
         keep = (G._ALLOWED_HOSTS, G._AUTH_TOKEN); G._ALLOWED_HOSTS, G._AUTH_TOKEN = set(), None
         self.addCleanup(lambda: setattr(G, '_ALLOWED_HOSTS', keep[0]) or setattr(G, '_AUTH_TOKEN', keep[1]))
         status = {'status': 'done', 'installed': '0.1.0', 'checkout': None, 'frozen': True, 'result': {'newer': True, 'newest': '99.0.0'}}
-        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(G.UPD, 'status', return_value=status), \
+        def refuses(info, say=None):
+            raise S.UpdateError('the latest release lists no build for this system to update from')
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(G.UPD, 'status', return_value=status), mock.patch.object(S, 'stage', side_effect=refuses) as stage, \
+                mock.patch.object(U, 'check', return_value={'update': None}), \
                 mock.patch.object(U.subprocess, 'run', side_effect=AssertionError('ran')), mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('spawned')), \
-                mock.patch.object(U.os, '_exit', side_effect=AssertionError('exit')), mock.patch.object(U.threading, 'Thread', side_effect=AssertionError('worked')):
+                mock.patch.object(U.os, '_exit', side_effect=AssertionError('exit')):
             r = G.app.test_client().post('/api/update')
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual((r.get_json()['state'], r.get_json()['how']), ('failed', 'download'))
+            self.assertEqual(r.status_code, 200); self.assertEqual(r.get_json()['how'], 'download')
+            for _ in range(200):
+                if U.run_status()['state'] != 'running':
+                    break
+                time.sleep(0.02)
+        stage.assert_called_once()
+        got = U.run_status()
+        self.assertEqual((got['state'], got['how']), ('failed', 'download')); self.assertIn('no build for this system', got['log'])
 
     def test_the_download_matches_the_form_that_is_running(self):
         # an installed Windows copy has its uninstaller beside it and is offered the installer; an unzipped one, the zip
@@ -376,25 +373,28 @@ class FrozenUpdate(unittest.TestCase):
             nourl = dict(self.RELEASE, assets=[{'name': 'xl-eyes-99.0.0-windows-x64.zip'}])
             self.assertIsNone(U.check(self.fetch(release=nourl))['bundle'])                      # an asset without an address is no download
 
-    def test_the_command_line_names_the_download(self):
+    def test_the_command_line_names_the_download_where_it_cannot_update(self):
+        from pxrd_review import selfupdate as S
         info = lambda: dict(U.check(self.fetch()))
         with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(U.sys, 'platform', 'win32'), \
-                mock.patch.object(U, '_beside_exe', return_value=['unins000.exe']):
+                mock.patch.object(U, '_beside_exe', return_value=['unins000.exe']), mock.patch.object(S, 'why_not', return_value='the folder this copy is in cannot be written to'), \
+                mock.patch.object(S, 'stage', side_effect=AssertionError('staged')):
             got = info()
             with mock.patch.object(U, 'check', return_value=got), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')), \
                     mock.patch.object(U.subprocess, 'Popen', side_effect=AssertionError('pip in a window')):
-                for argv, want in (([], 0), (['--check'], 1), (['--force'], 0), (['--release'], 0)):
+                for argv, want in (([], 3), (['--force'], 3), (['--release'], 3)):
                     rc, out, _ = _quiet(U.main, argv)
                     self.assertEqual(rc, want, argv)
-                    self.assertIn('https://dl/setup.exe', out); self.assertIn('packaged build', out)
-                    self.assertNotIn('installing', out)
+                    self.assertIn('https://dl/setup.exe', out); self.assertIn('cannot be written', out)   # the reason, and the installer an installed copy is replaced by
+                rc, out, _ = _quiet(U.main, ['--check'])
+                self.assertEqual(rc, 1); self.assertIn('NEWER', out)
             with mock.patch.object(U, 'check', return_value=dict(got, newer=False, newest=__version__)), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')):
-                for argv in (['--force'], ['--check'], ['--main', '--force']):
+                for argv in ([], ['--check'], ['--main']):
                     rc, out, _ = _quiet(U.main, argv)
                     self.assertEqual(rc, 0, argv); self.assertIn('up to date', out)          # up to date and --check: 0, never "newer"
             with mock.patch.object(U, 'check', return_value=dict(got, bundle=None)), mock.patch.object(U.subprocess, 'call', side_effect=AssertionError('pip')):
                 rc, out, _ = _quiet(U.main, [])
-                self.assertIn(got['release_url'], out); self.assertIn('no packaged build for this system', out)   # no file for this system: the page, and it says so
+                self.assertIn(got['release_url'], out)                                         # no file for this system: the release's page
 
 
 @unittest.skipIf(os.name == 'nt', 'the liveness probe is POSIX (os.kill(pid, 0)); packaging/smoke.py checks Windows on the build')

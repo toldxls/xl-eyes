@@ -2179,7 +2179,8 @@ _GUI_PORT = None
 def api_update():
     """Update now: pull the checkout, or pip-install the latest release's wheel by its SHA-256, then restart this
     server with the same token and port so the open tab reconnects. Refused when GitHub holds nothing newer. A packaged
-    build installs nothing (update.gui_update): its page opens the download instead."""
+    build does the same by replacing itself (pxrd_review.selfupdate): the release's build is downloaded, checked against
+    its SHA-256 and tested before this copy closes; where that cannot be done the page opens the download instead."""
     st = UPD.status(); res = st.get('result') or {}
     if not st.get('checkout') and not res.get('newer'):
         return jsonify({'ok': False, 'error': 'nothing newer on GitHub'}), 409
@@ -4680,6 +4681,9 @@ def _main(ap, args):
     _GUI_ARGV = list(sys.argv[1:]); _GUI_PORT = port
     url = 'http://127.0.0.1:%d/?t=%s' % (port, _AUTH_TOKEN)
     UPD.start()                                      # the version chip's one-off check (PXRD_NO_UPDATE_CHECK=1 to skip)
+    if P.frozen():
+        from pxrd_review import selfupdate
+        selfupdate.sweep()                           # what an update left beside this copy (the old one, the unpacked one)
     exit_note = '' if args.no_auto_exit else ' — closes itself when the browser does'
     print('\n[review_gui] serving on %s  (localhost only — Ctrl-C to stop%s)' % (url, exit_note))
     if not args.no_browser:

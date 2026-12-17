@@ -107,8 +107,10 @@ newer RELEASE exists, with the upgrade command in its tooltip. `pxrd update` ins
 wheel, checked against its SHA-256 (`--check` only reports; `--force` puts the latest release back over
 this copy; `--main` is the development branch, unreleased work; nothing is installed when the copy is
 current, and on a git checkout it pulls with git instead of pip). The packaged builds (`xl-eyes.exe`,
-`xl-eyes.app` — `packaging/README.md`) never upgrade in place: their chip links the download. `PXRD_NO_UPDATE_CHECK=1`
-disables the check. Reviewers' install and upgrade steps: `INSTALL.md`.
+`xl-eyes.app` — `packaging/README.md`) update the same way, by replacing themselves: the release's build is downloaded,
+checked against its SHA-256 and tested before the running copy is touched; where that cannot be done the chip links the
+download. `PXRD_NO_UPDATE_CHECK=1` disables the check; `PXRD_UPDATE_PRE=1` (or `pxrd update --pre`) counts release
+candidates too. Reviewers' install and upgrade steps: `INSTALL.md`.
 
 ## Run
 > **On Windows the command is `python`, not `python3`** (which usually does not exist there):

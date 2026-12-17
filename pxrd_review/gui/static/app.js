@@ -141,16 +141,20 @@ function renderVersionChip(r) {
   const chip = $('#version-chip');
   if (!chip || !r) return;
   const v = r.installed || '?', res = r.result || {};
-  // a packaged build (xl-eyes.exe / the .app) is replaced by a download, never upgraded by a command
+  // a packaged build (xl-eyes.exe / the .app) updates itself in place (Update now) — or, where it cannot (opened from
+  // the disk image, a folder it may not write), is replaced by a download
   const upgradeHow = r.frozen
-    ? 'This is a packaged build: to upgrade, download the newer one and use it in place of this copy:\n  ' + (res.bundle || res.release_url || r.releases_url)
+    ? (r.in_place
+        ? 'This is a packaged build: Update now downloads the newer one, checks and tests it, and puts it in place of this copy.\nThe download itself:\n  '
+        : 'This is a packaged build' + (r.why_not ? ' that cannot be updated where it is (' + r.why_not + ')' : '') + ': to upgrade, download the newer one and use it in place of this copy:\n  ') +
+      (res.bundle || res.release_url || r.releases_url)
     : 'To upgrade, in a Command Prompt / terminal run:\n  ' + r.command +
       '\n(click to copy — then close and start the tool again)\n\nThe same, spelled out:\n  ' + r.pip;
   let text = 'v' + v, title, warn = false, onclick = null;
   if (r.status === 'done' && res.newer) {
     text = '⬆ v' + v + ' → ' + res.newest;
     warn = true;
-    title = 'A newer pxrd-review is on GitHub: ' + res.newest + ' (installed ' + v + ').\n\nClick for ' + (r.frozen ? 'the download' : 'Update now') + '.\n\n' + upgradeHow +
+    title = 'A newer pxrd-review is on GitHub: ' + res.newest + ' (installed ' + v + ').\n\nClick for ' + (r.frozen && !r.in_place ? 'the download' : 'Update now') + '.\n\n' + upgradeHow +
       '\n\nWhat changed: ' + (res.release_url || r.releases_url);
     onclick = () => openUpdatePanel(r);
   } else if (r.status === 'done' && !res.error) {
@@ -182,26 +186,33 @@ function openUpdatePanel(r) {
   html += newer ? 'A newer version is available: <b>' + esc(res.newest) + '</b>.'
                 : (co ? 'Update now pulls the checkout (git pull).' : 'Nothing newer to install.');
   html += '<br><span class="muted">Command: ' + esc(r.command) + '</span>';
+  const byHand = !!r.frozen && !r.in_place;          // a packaged build that cannot replace itself here: the download
   if (r.frozen) {
-    // a packaged build: nothing is installed from here — the button opens the download for this system
+    // a packaged build: Update now downloads the release's build, checks and tests it, and puts it in this copy's place;
+    // where that cannot be done the button opens the download for this system
+    const kept = ' — settings, caches and every review_out folder are kept.';
     html = 'Installed: <b>' + esc(r.installed) + '</b> (a packaged build)<br>GitHub: latest release ' + esc(res.release || 'none') + '.<br>' +
-      (newer ? 'A newer version is available: <b>' + esc(res.newest) + '</b>. Download it and use it in place of this copy — settings, caches and every review_out folder are kept.' +
+      (newer ? 'A newer version is available: <b>' + esc(res.newest) + '</b>. ' +
+               (byHand ? (r.why_not ? 'This copy cannot be updated where it is: ' + esc(r.why_not) + '. ' : '') + 'Download it and use it in place of this copy' + kept
+                       : 'Update now downloads it, checks it against the SHA-256 the release publishes, tests it, and puts it in place of this copy' + kept) +
                (res.bundle ? '' : '<br><span class="muted">That release lists no packaged build for this system yet: see its page.</span>')
-             : 'Nothing newer to download.');
+             : 'Nothing newer to ' + (byHand ? 'download.' : 'install.')) +
+      (r.last && !r.last.ok && r.last.error ? '<br><span class="muted">The last update (' + esc(r.last.when || '') + ') did not go through: ' + esc(r.last.error) + '</span>' : '');
   }
   $('#upd-text').innerHTML = html;
   $('#upd-now').disabled = r.frozen ? !newer : !(newer || co);
-  $('#upd-now').textContent = r.frozen ? 'Download ↗' : co ? 'Pull now' : 'Update now';
-  if (r.frozen) $('#upd-now').title = 'open the download of the newer packaged build in the browser';
+  $('#upd-now').textContent = byHand ? 'Download ↗' : co ? 'Pull now' : 'Update now';
+  $('#upd-now').title = byHand ? 'open the download of the newer packaged build in the browser' : '';
   $('#upd-copy').classList.toggle('hidden', !!r.frozen);
   $('#upd-log').classList.add('hidden'); $('#upd-log').textContent = '';
   $('#settings').classList.add('hidden');
   panel.classList.remove('hidden');
 }
 async function runUpdate() {
-  if (UPD && UPD.frozen) {                         // a packaged build installs nothing: the download, in the browser
-    const res = UPD.result || {};
-    window.open(res.bundle || res.release_url || UPD.releases_url, '_blank', 'noopener');
+  const frozen = !!(UPD && UPD.frozen), res0 = (UPD && UPD.result) || {};
+  const download = frozen ? (res0.bundle || res0.release_url || UPD.releases_url) : '';
+  if (frozen && !UPD.in_place) {                   // this copy cannot replace itself here: the download, in the browser
+    window.open(download, '_blank', 'noopener');
     return;
   }
   const btn = $('#upd-now'); btn.disabled = true; btn.textContent = 'Updating…';
@@ -212,7 +223,12 @@ async function runUpdate() {
   const poll = async () => {
     let s;
     try { s = await fetch('/api/update/status').then(x => x.json()); } catch (_) { s = { state: 'restarting' }; }
-    if (s.state === 'running') { log.textContent = 'running ' + (s.how || '') + '…\n' + (s.log || ''); setTimeout(poll, 1500); return; }
+    if (s.state === 'running') { log.textContent = (frozen ? 'preparing the new copy…' : 'running ' + (s.how || '') + '…') + '\n' + (s.log || ''); setTimeout(poll, 1500); return; }
+    if (s.state === 'failed' && frozen) {
+      // nothing was changed: this copy goes on, and the button now opens the download
+      log.textContent = 'NOT updated — this copy is unchanged.\n' + (s.log || '') + '\n\nThe download, to replace this copy by hand:\n  ' + download;
+      UPD.in_place = false; btn.disabled = false; btn.textContent = 'Download ↗'; return;
+    }
     if (s.state === 'failed') {
       log.textContent = 'FAILED (' + (s.how || '') + ', exit ' + s.rc + ')\n' + (s.log || '') + '\n\nRun it by hand:\n  ' + (UPD ? UPD.pip : '');
       btn.disabled = false; btn.textContent = 'Update now'; return;
@@ -223,7 +239,8 @@ async function runUpdate() {
       btn.disabled = false; btn.textContent = UPD && UPD.checkout ? 'Pull now' : 'Update now'; return;
     }
     // restarting: the server relaunches itself with this tab's token and port — wait for it, then reload
-    log.textContent = 'installed — the tool is restarting; this page reloads by itself…\n' + (r.note ? r.note + '\n' : '') + (s.log || '');
+    log.textContent = (frozen ? 'tested — the tool closes, the new copy takes its place and reopens (up to a minute); this page reloads by itself…\n'
+                              : 'installed — the tool is restarting; this page reloads by itself…\n') + (r.note ? r.note + '\n' : '') + (s.log || '');
     let tries = 0;
     const back = async () => {
       tries += 1;
@@ -231,7 +248,7 @@ async function runUpdate() {
         const v = await fetch('/api/version', { cache: 'no-store' });
         if (v.ok) { location.reload(); return; }
       } catch (_) {}
-      if (tries < 45) setTimeout(back, 2000);
+      if (tries < (frozen ? 120 : 45)) setTimeout(back, 2000);       // a packaged build copies itself into place first
       else log.textContent += '\n\nThe tool did not come back on its own — start it again by hand.';
     };
     setTimeout(back, 4000);

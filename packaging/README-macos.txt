@@ -27,8 +27,11 @@ Your files are never changed. Everything the tool writes goes into a "review_out
 to the entries, as copies. Its settings, caches and the log of the last launch (pxrd.log) live in
 ~/.pxrd_review — not in the app — so replacing the app with a newer version loses nothing.
 
-A newer version: the chip at the top right of the review window turns amber and links the
-download. Drag the new app onto Applications and let it replace the old one.
+A newer version: the chip at the top right of the review window turns amber. Click it, then
+Update now: the tool downloads the newer version, checks and tests it, puts it in place of this
+one and opens again. Settings and reviews are kept. (Not from the disk image itself: drag xl-eyes
+into Applications first.) Should that not go through, the same panel links the download: drag the
+new app onto Applications and let it replace the old one.
 
 The command line still works, for those who use it:
      /Applications/xl-eyes.app/Contents/MacOS/xl-eyes gui "/path/to/entries"

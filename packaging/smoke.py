@@ -14,7 +14,8 @@ version check off, on an invented entry and an invented paper:
            or named by PYTHONPATH / PYTHONSTARTUP / PYTHONHOME is never imported; the window answers 403 without the
            launch token, to a foreign Host, and to a POST without an Origin; it listens on 127.0.0.1 only
   safe     nothing private is packed (no key, cache, paper, entry or .cif beyond the bond-valence table), no pip,
-           no source of the tests or the dev tools; an "update" neither runs pip nor stops the tool
+           no source of the tests or the dev tools; an "update" with nothing newer neither runs pip nor stops the
+           tool, and the last step of a real one (`update --finish`) is refused to any copy but the one staged for it
 
   same     `pxrd manifest` from the build and from the source it was made from: the same version, commands, modules,
            window routes and data files (byte for byte), on the pinned libraries — the packaged build and the
@@ -299,6 +300,13 @@ def interpreter_and_hijack(exe, env, tmp):
         r = run(exe, bad, env, cwd=tmp, timeout=60)
         line(r.returncode == 2 and not os.path.exists(os.path.join(tmp, 'made_by_c')), 'refused: xl-eyes %s' % ' '.join(bad)[:70],
              'exit %s' % r.returncode if r.returncode != 2 else '')
+    # the last step of a packaged build's update moves a copy of the tool aside and puts another in its place. It is the
+    # STAGED copy's alone, for the folder it was unpacked beside: asked of this copy, with a folder to "replace", nothing
+    victim = os.path.join(tmp, 'not the tool'); os.makedirs(os.path.join(victim, 'keep'))
+    r = run(exe, ['update', '--finish', '--container', victim, '--src', victim, '--pairs', '[["keep", "keep"]]', '--exe', 'keep', '--pid', '999999', '--version', '0'],
+            env, cwd=tmp, timeout=120)
+    line(r.returncode == 2 and os.listdir(victim) == ['keep'], 'refused: update --finish, by a copy that is not the one an update unpacked',
+         'exit %s, %s' % (r.returncode, os.listdir(victim)) if r.returncode != 2 else '')
 
 
 def planted_modules(exe, env, tmp):
@@ -546,9 +554,8 @@ def window(exe, folder, env, entry):
                  ', '.join('%s (%d)' % g for g in got) if r.get('ok') and got else 'status %s %s' % (st, json.dumps(r)[:500]))
             line(sha(entry) == before, 'the source entry is untouched')
         if FROZEN:
-            # with nothing newer known, Update now is refused before anything is tried, and the tool stays up. (That a
-            # packaged build with a newer release on offer installs nothing is tests.test_exe's — the route needs a
-            # release record this run does not fetch.)
+            # with nothing newer known, Update now is refused before anything is tried, and the tool stays up. (What a
+            # packaged build does with a newer release on offer is packaging/selfupdate_test.py's: it replaces itself.)
             st, body, _ = w.get('/api/update', method='POST', data=b'{}', headers=post)
             time.sleep(2)
             alive = w.proc.poll() is None and w.get('/api/ping')[0] == 200
