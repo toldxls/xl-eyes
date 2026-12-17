@@ -5,6 +5,7 @@ served from files (SOURCE pointed at a file:// folder); nothing is fetched from 
     python3 -m unittest tests.test_rruff -v
 """
 import os, io, json, shutil, tempfile, time, unittest, zipfile
+from unittest import mock
 
 from pxrd_review import rruff as R
 
@@ -62,6 +63,23 @@ class Fetch(unittest.TestCase):
         self.assertEqual(R.plain_chem('[box]Ca_2_(Mg_4.5-2.5_Fe^2+^_0.5-2.5_)Si_8_O_22_(OH)_2_'), '□Ca2(Mg4.5-2.5Fe2+0.5-2.5)Si8O22(OH)2')
         self.assertEqual(R.member_meta('Quartz__R040031__Raman__532______Raman_Data_RAW__x.txt', {}, 'LR-Raman')['kind'], 'processed')   # no FILETYPE: processed
         self.assertEqual(R.member_meta('x', {'FILETYPE': 'Raman RAW'}, 'LR-Raman')['quality'], 'broad')
+
+    def test_two_builds_in_one_second_never_share_an_array_file(self):
+        # the running tool holds the store's array open; a second build inside the same second used to get the same
+        # stamped name and had to replace that open file — which Windows refuses. Each build takes a name of its own.
+        import json, tempfile
+        z = [('excellent_unoriented', os.path.join(self.tmp, 'src', 'raman', 'excellent_unoriented.zip'))]
+        with tempfile.TemporaryDirectory() as out:
+            self.assertEqual(R.build(z, out), 1)
+            first = json.load(open(os.path.join(out, 'index.json'), encoding='utf-8'))['array']
+            with open(os.path.join(out, first), 'rb') as held:                  # as the tool holds it
+                with mock.patch.object(R.time, 'time', return_value=R.time.mktime(R.time.strptime(first[8:23], '%Y%m%d-%H%M%S'))):
+                    self.assertEqual(R.build(z, out), 1)                         # the very same second
+                second = json.load(open(os.path.join(out, 'index.json'), encoding='utf-8'))['array']
+                self.assertNotEqual(first, second)
+                self.assertTrue(held.read(4))                                    # the held file was never written over
+            self.assertRegex(second, r'^spectra-\d{8}-\d{6}\.f32$')
+            R.close_stores()
 
     def test_fetch_store_union_and_routes(self):
         self.assertIsNone(R.status())

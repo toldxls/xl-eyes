@@ -170,6 +170,15 @@ class OneTool(unittest.TestCase):
         self.assertGreater(len(files), 10)
         self.assertEqual([f for f in files if not covered(f)], [], 'tracked under pxrd_review/ and shipped by no package-data pattern')
 
+    def test_the_version_is_one_number(self):
+        # pyproject.toml names the wheel, __init__ is what the tool says and what an update is compared with: a release
+        # bumped in one and not the other ships a wheel the updater takes for another version
+        import re
+        with open(os.path.join(self.ROOT, 'pyproject.toml'), encoding='utf-8') as f:
+            m = re.search(r'^version\s*=\s*["\']([^"\']+)', f.read(), re.M)
+        self.assertEqual(m.group(1), __version__)
+        self.assertRegex(__version__, r'^\d+\.\d+\.\d+((a|b|rc)\d+)?$')         # what vtuple and the release gate can order
+
     def test_the_dev_launcher_is_guarded(self):
         with open(os.path.join(self.ROOT, 'pxrd'), encoding='utf-8') as f:
             self.assertIn("if __name__ == '__main__':", f.read())
@@ -206,7 +215,7 @@ class FrozenUpdate(unittest.TestCase):
 
     def test_main_is_not_newer_for_a_packaged_build(self):
         old = {'tag_name': 'v0.0.1', 'assets': []}
-        self.assertTrue(U.check(self.fetch(release=old))['newer'])                              # an install: main is ahead
+        self.assertTrue(U.check(self.fetch(release=old))['newer'])                              # a git checkout (this one): it follows main
         with mock.patch.object(P, 'frozen', return_value=True):
             r = U.check(self.fetch(release=old))
             self.assertEqual((r['newer'], r['newest']), (False, '0.0.1'))                       # packaged: the release alone

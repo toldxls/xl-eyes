@@ -48,30 +48,24 @@ site to check. You do **not** need a GitHub account.
 
 > ⚠️ **Never paste an install command that names a version** (`v0.2.9`, `…-0.3.0.whl`, a
 > `#sha256=…`) out of an old message, an old copy of this file, or a chat history — it will
-> quietly install **that old version**. Always take the command from the release page above, or
-> use the version-less one-liner in **A**, which is always current.
+> quietly install **that old version**. Always take the command from the release page above.
 
-### A — one line, nothing to download (recommended)
+### A — the install line of the latest release (recommended)
 
-This always fetches the **current** version — there is nothing to download by hand, and
-nothing to keep up to date:
+Open the release page above. Its notes END with one ready-to-paste line, of this shape:
 ```
-pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/heads/main.zip"
+pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/tags/v<version>.zip#sha256=<hash>"
 ```
-Run that same line again to upgrade. You do **not** need `git` installed.
+Copy it **from the page** (not from here: the version and the fingerprint are that release's) and paste it into the
+Command Prompt. You do **not** need `git` installed.
 
-> **What this does and does not check.** The download is over HTTPS, so it is encrypted and the
-> server is authenticated as `github.com` — nobody on the network can alter it in transit. But
-> pip does **not** verify a fingerprint here: it installs whatever the branch currently holds.
+> **Why from the release.** A release is a version that was tagged, checked on every system, and published with
+> its fingerprint: pip refuses the install if a single byte of the download differs from it. The tool itself
+> upgrades the same way (see *Upgrading* below).
 >
-> To have pip *verify* the download, use the **hash-pinned line printed in the release notes**
-> (every release ends with a ready-to-paste `pip install …#sha256=…` line). pip then refuses the
-> install if a single byte differs. Do not copy such a line out of this file or an old message —
-> it pins a specific version, and an old one will quietly install an **old tool**. Take it from
-> the release you are installing:
-> **<https://github.com/toldxls/xl-eyes/releases/latest>**
->
-> (Option **B**'s `.whl` + `certutil` gives the same assurance, checked by hand.)
+> There is also a development copy — `pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/heads/main.zip"`.
+> It is whatever was last worked on, between releases, and nothing has vouched for it. Use it only when you are
+> asked to try a fix.
 
 ### B — download the wheel from the release (if you prefer to see the file)
 
@@ -105,9 +99,13 @@ The first install needs internet — pip fetches the libraries the tool depends 
 Two ways, both fine:
 
 - In a Command Prompt: **`pxrd update`**. It looks at GitHub, says whether there is a newer
-  version, and installs it (a second window runs pip; close it when it says *Done*). When nothing
-  is newer it installs nothing. `pxrd update --check` only looks.
-- Or run install line **A** again — it always fetches the current version.
+  **release**, and installs that release's wheel — pip checks its fingerprint (a second window runs
+  pip; close it when it says *Done*). When nothing is newer it installs nothing. `pxrd update --check`
+  only looks.
+- Or paste the install line of the newest release (**A**).
+
+A tool older than 0.23 upgrades from the development copy instead (that is how it was built); after that
+one upgrade it follows the releases.
 
 You do not have to remember to look: the tool's header shows its version (top right), and the chip
 turns **amber** with an arrow — `⬆ v0.5.1 → 0.5.2` — when GitHub has something newer. Click it and
@@ -238,8 +236,14 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 
 ## Maintainer — cutting a release
 
-> Every step matters. Reviewers install from **`/releases/latest`** and from **`main`**, so a
-> release that is not pushed, or that carries the wrong `.whl`, silently serves an **old tool**.
+> Every step matters. Reviewers install and upgrade from **`/releases/latest`** (the wheel and its
+> SHA-256), and a tool older than 0.23 still upgrades from **`main`** — so a release that is not pushed,
+> or that carries the wrong `.whl`, silently serves an **old tool**.
+>
+> **The version moves with every release.** An upgrade is offered, and pip installs the wheel, only when
+> its version is HIGHER than the one installed: a wheel re-issued under the same number installs nothing.
+> The workflow refuses a release whose tag is not the code's version or is not newer than every earlier
+> release, and `tests.test_exe` fails when `pyproject.toml` and `pxrd_review/__init__.py` disagree.
 
 1. **Refresh the bundled Mindat snapshot** (so reviewers with no API key get current data — and
    the type localities the GUI shows):
@@ -305,7 +309,7 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 
 7. **Verify what you actually published** — the check that catches every mistake above at once:
    ```
-   gh release view v<version> --json assets -q '.assets[].name'    # the NEW wheel + SHA256SUMS.txt
-   pip install --upgrade "https://github.com/toldxls/xl-eyes/archive/refs/heads/main.zip"
-   pxrd --version                                                  # must print the new version
+   gh release view v<version> --json assets -q '.assets[].name'    # the NEW wheel + SHA256SUMS.txt (+ the packaged builds, once the run is green)
+   pxrd update --check                                             # from an installed older copy: must name the new version
+   pxrd update && pxrd --version                                   # must print the new version
    ```

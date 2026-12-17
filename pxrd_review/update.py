@@ -2,18 +2,19 @@
 """
 update — is a newer pxrd-review on GitHub, and install it.
 
-    pxrd update              # pip install --upgrade from the main branch (the INSTALL.md one-liner)
-    pxrd update --check      # only say whether something newer exists
-    pxrd update --release    # the latest GitHub release's wheel instead, hash-verified by pip
+    pxrd update              # install the latest RELEASE's wheel, hash-verified by pip
+    pxrd update --check      # only say whether a newer release exists
+    pxrd update --main       # the development branch instead: unreleased work, for trying a fix when asked to
 
 The GUI's version chip (top right) runs check() once per session in a background thread and turns
 amber when GitHub has a newer version; its tooltip carries the command above. The check sends
 nothing but two anonymous GETs (the version file on main, the latest-release record); it gives up
 after a few seconds when offline, and PXRD_NO_UPDATE_CHECK=1 turns it off altogether.
 
-Why main and not only the releases: the recommended install line pulls main.zip, so "newest" is
-whatever main holds; the releases page lags it (and carries the hash-pinned wheel for those who
-want pip to verify the download).
+Releases, not main (since 0.23): an installed copy follows the latest RELEASE — a tagged version whose
+wheel carries a published SHA-256 and which every check ran on before it was announced. main is where
+the work happens between releases; what is pushed there reaches nobody's installed tool by itself.
+A git checkout is the exception: it is a developer's, follows main, and is updated by `git pull`.
 
 A PACKAGED build (the frozen xl-eyes.exe / xl-eyes.app, `paths.frozen()`) has no pip and cannot rewrite
 itself: it is replaced, not upgraded. There "newest" is the latest RELEASE alone (main has no download
@@ -51,9 +52,18 @@ def vtuple(v):
     """'v0.3.4' -> (0, 3, 4); '0.5.1+dirty' -> (0, 5, 1); '' -> ()"""
     return tuple(int(x) for x in re.findall(r'\d+', (v or '').split('+')[0]))
 
+def vkey(v):
+    """What versions are ORDERED by: the release numbers, then the pre-release stage — '0.23.0rc1' comes before
+    '0.23.0', which a plain run of its digits (0, 23, 0, 1) put after it: a copy of a release candidate was never
+    offered the release."""
+    m = re.match(r'[vV]?(\d+(?:\.\d+)*)(?:[-._]?(a|b|rc)(\d*))?', (v or '').split('+')[0].strip())
+    if not m:
+        return ((), 0, 0)
+    return (tuple(int(x) for x in m.group(1).split('.')), {'a': -3, 'b': -2, 'rc': -1}.get(m.group(2), 0), int(m.group(3) or 0))
+
 def newer(a, b):
     """True when version a is newer than version b."""
-    return vtuple(a) > vtuple(b)
+    return vkey(a) > vkey(b)
 
 def _ssl_context():
     """macOS python.org builds often ship without CA certs: use certifi's bundle when it is there
@@ -106,21 +116,25 @@ def check(fetch=_get):
                     out['sha256'] = m.group(1).lower()
     except Exception as ex:
         errors.append('release: %s' % ex)
-    # a packaged build is replaced by a release's download: main, which has none, is not "newer" for it
-    cands = [v for v in ((out['release'],) if frozen() else (out['main'], out['release'])) if v]
+    # "newer" is the latest RELEASE for an installed copy and for a packaged build (which is replaced by a release's
+    # download); main counts only for a git checkout, which follows it
+    cands = [v for v in ((out['main'], out['release']) if (not frozen() and checkout()) else (out['release'],)) if v]
     if cands:
-        out['newest'] = max(cands, key=vtuple)
+        out['newest'] = max(cands, key=vkey)
         out['newer'] = newer(out['newest'], out['installed'])
     if errors and not cands:
         out['error'] = '; '.join(errors)
     return out
 
-def pip_command(source='main', info=None):
-    """The pip command that upgrades: main.zip (version-less, what INSTALL.md recommends), or the
-    latest release's wheel with its sha256 so pip verifies the download."""
-    url = MAIN_ZIP
-    if source == 'release' and info and info.get('wheel'):
+def pip_command(source='release', info=None):
+    """The pip command that upgrades: the latest release's wheel with its sha256, so pip verifies the download (the
+    default — None when the release record names no wheel), or main.zip, the development branch, when asked for by name."""
+    if source == 'main':
+        url = MAIN_ZIP
+    elif info and info.get('wheel'):
         url = info['wheel'] + ('#sha256=' + info['sha256'] if info.get('sha256') else '')
+    else:
+        return None
     return [sys.executable, '-m', 'pip', 'install', '--upgrade', url]
 
 def disabled():
@@ -163,12 +177,15 @@ def start():
             _state['result'] = res; _state['status'] = 'done'
     threading.Thread(target=run, daemon=True).start()
 
-def by_hand(co=None, source='main', info=None):
+def by_hand(co=None, source='release', info=None):
     """The upgrade as one line to paste into a terminal: `git pull` for a checkout, else pip under the name `python`
-    (the interpreter's own path means nothing typed elsewhere), the address quoted — a release wheel's carries a '#'."""
+    (the interpreter's own path means nothing typed elsewhere), the address quoted — a release wheel's carries a '#'.
+    Before the release is known (the check has not answered), where the line is to be found."""
     if co:
         return 'git -C "%s" pull --ff-only' % co
     cmd = pip_command(source, info)
+    if not cmd:
+        return 'the install line at the end of the latest release\'s notes: %s' % RELEASES_URL
     return 'python %s "%s"' % (' '.join(cmd[1:-1]), cmd[-1])
 
 def status():
@@ -180,7 +197,7 @@ def status():
                     'frozen': True, 'command': RELEASES_URL, 'pip': RELEASES_URL, 'releases_url': RELEASES_URL}
         return {'status': _state['status'], 'installed': installed(), 'result': _state['result'], 'checkout': co,
                 'command': 'pxrd update',
-                'pip': by_hand(co),
+                'pip': by_hand(co, 'release', _state['result']),
                 'releases_url': RELEASES_URL}
 
 # ------------------------------------------------------------------ the GUI's "Update now"
@@ -211,7 +228,16 @@ def gui_update(gui_argv, env_extra):
         relaunch = [sys.executable, '-m', 'pxrd_review.gui.review_gui'] + list(gui_argv)
         if '--no-browser' not in relaunch:
             relaunch.append('--no-browser')                   # the open tab reloads; no second tab
-        cmd, how = (['git', '-C', co, 'pull', '--ff-only'], 'git pull') if co else (pip_command(), 'pip')
+        if co:
+            cmd, how = ['git', '-C', co, 'pull', '--ff-only'], 'git pull'
+        else:
+            with _lock:
+                info = _state['result']
+            cmd, how = pip_command('release', info or check()), 'pip'      # the latest release's wheel, hash-verified — never main
+            if not cmd:
+                with _run_lock:
+                    _run.update(state='failed', rc=1, how=how, log='The latest release names no wheel to install. See %s' % RELEASES_URL)
+                return
         before = head(co) if co else None
         q = lambda c: '"%s"' % c if ' ' in c else c
         if os.name == 'nt' and not co:
@@ -271,7 +297,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog='pxrd update', description=__doc__.split('\n\n')[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--check', action='store_true', help='only report; install nothing')
-    ap.add_argument('--release', action='store_true', help="install the latest GitHub release's wheel (hash-verified) instead of main")
+    ap.add_argument('--release', action='store_true', help="the latest GitHub release's wheel, hash-verified — the default; kept so older instructions still work")
+    ap.add_argument('--main', action='store_true', help='the development branch instead of the latest release: unreleased work, for trying a fix when asked to')
     ap.add_argument('--force', action='store_true', help='install even when nothing newer exists; on a source checkout, pip-install a copy instead of git pull')
     a = ap.parse_args(argv)
     info = check()
@@ -313,37 +340,33 @@ def main(argv=None):
         else:
             print('git pull failed (exit %d): resolve it in the checkout (local changes? not fast-forward?), or --force to pip-install a copy' % rc)
         return rc
-    # what this run would install, and whether THAT is newer: `--release` installs the latest release's wheel, which can
-    # be behind main (main is bumped before the release is cut) — comparing and reporting the larger of the two announced
-    # main's version over a wheel of the version already installed
-    use_release = bool(a.release and info.get('wheel') and info.get('release'))
-    target, is_newer = info['newest'], info['newer']
-    if use_release:
-        target = info['release']; is_newer = newer(target, info['installed'])
+    # what this run would install, and whether THAT is newer: the latest release unless the development branch was asked
+    # for by name. A release that names no wheel installs nothing — main is never a silent stand-in for it.
+    use_main = bool(a.main)
+    if not use_main and not (info.get('wheel') and info.get('release')):
+        print('the latest release names no wheel to install — nothing was installed.\nThe releases: %s\n'
+              '(`pxrd update --main` installs the development branch: unreleased work.)' % RELEASES_URL)
+        return 3
+    target = info['main'] if use_main else info['release']
+    is_newer = newer(target or '0', info['installed'])
     if not is_newer:
-        if use_release and info['newer']:
-            print('the latest release (%s) is not newer than this copy (%s) — nothing to install from it; main is ahead (%s): '
-                  '`pxrd update` without --release installs that.' % (target, info['installed'], info['newest']))
+        if not use_main and info.get('main') and newer(info['main'], info['installed']):
+            print('the latest release (%s) is not newer than this copy (%s) — nothing to install. (The development branch is '
+                  'ahead, %s: unreleased work — `pxrd update --main` only when asked to try it.)' % (target, info['installed'], info['main']))
         elif not newer(info['installed'], target or '0'):
             print('up to date — nothing to install.')
         else:
             print('this copy (%s) is AHEAD of %s (%s) — nothing to install.'
-                  % (info['installed'], 'the latest release' if use_release else 'GitHub', target))
+                  % (info['installed'], 'the development branch' if use_main else 'the latest release', target))
         if not a.force:
             return 0
-        print('(--force: installing %s over it)' % (target or 'main'))
+        print('(--force: installing %s over it)' % target)
     elif a.check:
-        rel = info.get('release')
-        alt = ''
-        if not use_release and rel and info.get('wheel') and newer(rel, info['installed']):
-            alt = ' (or --release for the hash-pinned wheel%s)' % ('' if rel == target else ' of %s' % rel)
-        print('NEWER: %s — run  pxrd update%s  to install it%s' % (target, ' --release' if use_release else '', alt))
+        print('NEWER: %s — run  pxrd update%s  to install it' % (target, ' --main' if use_main else ''))
         return 1
     else:
         print('newer: %s — installing' % target)
-    if a.release and not info.get('wheel'):
-        print('the latest release has no wheel asset; installing from main instead')
-    cmd = pip_command('release' if a.release else 'main', info)
+    cmd = pip_command('main' if use_main else 'release', info)
     shown = ' '.join(cmd).replace(sys.executable, 'python')
     print('running:  %s' % shown, flush=True)
     if os.name == 'nt' and os.environ.get('PXRD_LAUNCHER') == '1':

@@ -344,8 +344,15 @@ def build(zips, out_dir, raw=False, progress=None):
     os.makedirs(out_dir, exist_ok=True)
     clean_parts(out_dir)
     spectra = []
-    stamp = time.strftime('%Y%m%d-%H%M%S')
-    array = 'spectra-%s.f32' % stamp                          # a NEW array file each build: the index swap below is then one atomic step
+    # a NEW array file each build: the index swap below is then one atomic step. New means a name no build has used —
+    # two builds inside one second got the same stamp, and the second then had to REPLACE the array the running tool
+    # holds open, which Windows refuses ('Access is denied'): the stamp moves on until the name is free.
+    t = time.time()
+    while True:
+        array = 'spectra-%s.f32' % time.strftime('%Y%m%d-%H%M%S', time.localtime(t))
+        if not os.path.exists(os.path.join(out_dir, array)):
+            break
+        t += 1
     tmp = os.path.join(out_dir, array + '.part')
     try:
         with open(tmp, 'wb') as out:

@@ -229,6 +229,14 @@ def parity(exe, env):
         return line(False, 'the same %s as the source' % what, '; '.join(diff[:8]))
     same('version', 'version'); same('commands', 'commands'); same('modules', 'modules')
     same('routes', 'window routes'); same('files', 'data files, byte for byte')
+    if not FROZEN:
+        # ONE PyMuPDF in both forms: what pip installed here is what the packaged build freezes (pyproject holds pip below
+        # the next major line for this). Python 3.9 is the exception — PyMuPDF's newer wheels need 3.10 — and is only told.
+        mine, pinned = (got.get('libraries') or {}).get('PyMuPDF'), pins().get('pymupdf')
+        if tuple(int(x) for x in str(got.get('python', '0.0')).split('.')[:2]) >= (3, 10):
+            line(mine == pinned, 'PyMuPDF is the version the packaged build freezes', '%s (pinned %s)' % (mine, pinned))
+        else:
+            print('      (PyMuPDF %s on Python %s; the packaged build freezes %s)' % (mine, got.get('python'), pinned))
     if FROZEN:
         same('python', 'Python'); same('libraries', 'library versions')
         want = pins()

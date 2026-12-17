@@ -30,6 +30,10 @@ on:
       - '.github/workflows/packaged-builds.yml'
   release:
     types: [published]
+  # every Monday, with nothing changed here: a library released upstream during the week is met by this run,
+  # not by a reviewer's fresh install
+  schedule:
+    - cron: '17 5 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -70,9 +74,20 @@ jobs:
         shell: bash
         env:
           TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           v=$(python packaging/package.py --print-version)
           test "v$v" = "$TAG" || { echo "the code says $v, the release is $TAG"; exit 1; }
+          # an upgrade is offered, and a wheel installed, only when its version is HIGHER than the one in place
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags.txt"
+          python -c "
+          import sys
+          from pxrd_review.update import newer
+          others = [t.strip() for t in open(sys.argv[2]) if t.strip() and t.strip() != sys.argv[1]]
+          stale = [t for t in others if not newer(sys.argv[1], t)]
+          print('%s against %d earlier releases' % (sys.argv[1], len(others)))
+          sys.exit('not newer than: ' + ', '.join(stale) if stale else 0)
+          " "$TAG" "$RUNNER_TEMP/tags.txt"
 
       # Every wheel by version AND hash, binaries only: nothing is compiled here and nothing unpinned can arrive.
       # The tool itself is not installed — the spec reads the checkout.
@@ -233,13 +248,22 @@ jobs:
   # The command-line install, as a new user gets it today (`pip install`, the libraries pip resolves now) — and
   # the same feature checks the packaged builds pass. This is the form reviewers already have: it must keep working.
   command-line:
-    name: command line (${{ matrix.os }})
+    name: command line (${{ matrix.os }}, ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # the oldest Python the tool supports, the one the packaged builds freeze, and the newest released
+        # (3.9 on ubuntu-24.04: the later image carries no 3.9 — as in ci.yml)
+        include:
+          - { os: ubuntu-24.04,   python: '3.9'  }
+          - { os: ubuntu-latest,  python: '3.12' }
+          - { os: ubuntu-latest,  python: '3.14' }
+          - { os: windows-latest, python: '3.9'  }
+          - { os: windows-latest, python: '3.12' }
+          - { os: windows-latest, python: '3.14' }
+          - { os: macos-latest,   python: '3.12' }
     env:
       PXRD_NO_UPDATE_CHECK: '1'
       PYTHONUTF8: '1'
@@ -251,7 +275,7 @@ jobs:
 
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
 
       - name: pip install, as INSTALL.md says
         run: |
@@ -266,13 +290,66 @@ jobs:
           cd "$RUNNER_TEMP"                      # away from the checkout: the INSTALLED copy is the one under test
           python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
 
+  # The upgrade an existing reviewer makes: an OLD release installed and used, then upgraded to this code — what the
+  # old copy left behind (the remembered folder, the reviewed copies, a file kept beside them) must still be there
+  # and work, and the upgraded copy must pass what a fresh install passes.
+  upgrade:
+    name: upgrade from ${{ matrix.from }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        from: [latest, v0.11.0]            # the release before this code, and an old one still met in the field
+    env:
+      PXRD_NO_UPDATE_CHECK: '1'
+      PYTHONUTF8: '1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install the old release, as it was published
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.from }}" = "latest" ]; then
+            gh release download --repo "$GITHUB_REPOSITORY" --pattern '*.whl' --dir "$RUNNER_TEMP/old"
+          else
+            gh release download "${{ matrix.from }}" --repo "$GITHUB_REPOSITORY" --pattern '*.whl' --dir "$RUNNER_TEMP/old"
+          fi
+          ls "$RUNNER_TEMP/old"
+          python -m pip install "$RUNNER_TEMP"/old/*.whl
+          pxrd --version
+
+      - name: Use it
+        shell: bash
+        run: python packaging/upgrade_test.py before "$RUNNER_TEMP/upgrade"
+
+      - name: Upgrade
+        shell: bash
+        run: |
+          python -m pip install --upgrade .
+          python -m pip list
+
+      - name: What it left is still there, and the upgraded copy passes what a fresh install passes
+        shell: bash
+        run: python packaging/upgrade_test.py after "$RUNNER_TEMP/upgrade"
+
   # A published release gets its packaged builds here, and only here: after every leg above passed on its tag.
   # On a packaging/… branch the same job REHEARSES: it collects and verifies the files exactly as for a release
   # and attaches nothing — so the gate itself has run before the release that depends on it.
   attach:
     name: attach to the release
     if: github.event_name == 'release' || startsWith(github.ref, 'refs/heads/packaging/')
-    needs: [build, command-line]
+    needs: [build, command-line, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

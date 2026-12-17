@@ -7,12 +7,18 @@ SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure-Python; CP
 
 The build installs with `pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt`, so
 what is frozen into a reviewer's copy is exactly these files: a new release of a library, or a wheel replaced upstream,
-cannot slip in. To move a version, edit PINS, run this, build, and run packaging/smoke.py and the unit suite on it.
+cannot slip in, and pip itself refuses a dependency that is not listed here. To move a version, edit PINS, run this,
+build, and run packaging/smoke.py and the unit suite on it.
 
-Why these versions. The libraries a READING depends on (PyMuPDF, python-docx, lxml, openpyxl) stay at the versions the
-corpus gates were run with. PyMuPDF in particular is held below 2.0: the 2.x line installs a layout-model stack
-(onnxruntime, numpy, pymupdf-layout) that the readers were never measured against and that would triple the download.
-The web stack and the certificate bundle are current as of the pin.
+Why these versions. PyMuPDF is the library every READING goes through, so it is ONE version everywhere: the newest
+1.x, which is also what pyproject.toml lets pip install (`PyMuPDF<2`) — the packaged build and the command-line
+install read a paper with the same MuPDF. Not 2.x, for reasons that are about reach, not about reading (measured on
+all 1,835 corpus papers, 2.2 reads 13 % of them with other spacing and no reader does worse):
+  - 2.x publishes no wheel for Intel Macs, 32-bit or ARM Windows, or Python below 3.11 — there could be no Intel
+    macOS build, and pip quietly gives those machines an older PyMuPDF than everyone else;
+  - 2.x depends on a layout-model stack (onnxruntime, numpy, networkx: ~250 MB) the tool never loads.
+Moving to 2.x is a decision to drop those machines; make it here and in pyproject.toml together (`--check` holds the
+two in step). The web stack and the certificate bundle are current as of the pin.
 """
 import json, os, re, sys, urllib.request
 
@@ -20,8 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'requirements-build.txt')
 WIN, MAC = "sys_platform == 'win32'", "sys_platform == 'darwin'"
 PINS = [
-    # --- what a reading depends on: the versions the gates were run with
-    ('PyMuPDF', '1.27.2.3', None),
+    # --- what a reading depends on
+    ('PyMuPDF', '1.28.2', None),
     ('python-docx', '1.2.0', None),
     ('lxml', '6.1.1', None),
     ('openpyxl', '3.1.5', None),
@@ -46,6 +52,10 @@ PINS = [
     ('pefile', '2024.8.26', WIN),
     ('pywin32-ctypes', '0.2.3', WIN),
 ]
+def PINS_BY_NAME():
+    return [(re.sub(r'[-_.]+', '-', n).lower(), v) for n, v, _ in PINS]
+
+
 PY_OK = re.compile(r'^(py3|py2\.py3|cp312|cp3(\d+))$')
 
 
@@ -100,7 +110,14 @@ def main():
         if not wanted:
             print('pyproject.toml: no dependencies read — the check cannot vouch for the pins'); return 1
         print('pyproject.toml: %d dependencies, %s' % (len(wanted), 'all pinned' if not missing else 'NOT pinned for the packaged build: ' + ', '.join(missing)))
-        return 1 if bad or missing else 0
+        # PyMuPDF is ONE version in both forms: what pip may install (pyproject's range) must hold the pin, and stay below
+        # the next major line, or a fresh pip install and the packaged build read with different MuPDFs
+        spec = re.search(r'["\']PyMuPDF([^"\']*)["\']', block.group(1) if block else '')
+        pin = dict(PINS_BY_NAME()).get('pymupdf', '')
+        upper = re.search(r'<\s*(\d+)', spec.group(1)) if spec else None
+        in_step = bool(upper) and pin.split('.')[0].isdigit() and int(pin.split('.')[0]) < int(upper.group(1))
+        print('PyMuPDF: pinned %s, pyproject.toml allows %s — %s' % (pin, spec.group(1) if spec else '?', 'in step' if in_step else 'OUT OF STEP'))
+        return 1 if bad or missing or not in_step else 0
     lines = ['# Written by packaging/pin.py — do not edit by hand. Every package of a packaged build, one version each,',
              '# with the SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure Python; CPython 3.12).',
              '#   pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt', '']
