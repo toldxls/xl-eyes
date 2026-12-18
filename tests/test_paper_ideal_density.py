@@ -230,5 +230,39 @@ class CellGamma(unittest.TestCase):
         self.assertEqual(PE.cell_consistency('The mineral has a = 4.913(1), c = 5.405(1) Å, γ = 101.5°, V = 121.98(4) Å3, Z = 3.', counts, None, 2.649)['status'], 'none')
 
 
+
+class MindatCellBesideThePapers(unittest.TestCase):
+    """Where nothing in the paper checks its cell, Mindat's cell for the species is set beside it — a comparison: the
+    cell's status does not move, and the line is information whatever it says."""
+    def _run(self, rec):
+        import os, shutil, tempfile, docx
+        from pxrd_review import extra_checks as X
+        tmp = tempfile.mkdtemp(prefix='mindat_cell_'); self.addCleanup(shutil.rmtree, tmp, True)
+        d = docx.Document()
+        for t in ('Testite, a new mineral from Somewhere', 'Abstract. Testite is a new mineral. Testite forms colourless prisms.',
+                  'X-ray crystallography. Testite is hexagonal, space group P6322, with a = 4.913(1) and c = 5.405(1) Å.'):
+            d.add_paragraph(t)
+        p = os.path.join(tmp, 'testite.docx'); d.save(p)
+        keep = X.mindat_struct; self.addCleanup(setattr, X, 'mindat_struct', keep)
+        X.mindat_struct = lambda name, exact=False: rec
+        c = PE.check_paper(p, None, out_dir=None)
+        return c['fields']['cell']['status'], [ln for ln in c['lines'] if 'Mindat lists' in ln]
+
+    def test_agreement_vouches_for_nothing(self):
+        status, L = self._run({'a': 4.9133, 'b': 0.0, 'c': 5.4053})              # a uniaxial cell as Mindat stores it
+        self.assertEqual(status, 'nooracle')
+        self.assertEqual(len(L), 1, L); self.assertIn('within 0.0 % of it on every axis', L[0])
+        self.assertTrue(L[0].endswith('(information)')); self.assertEqual(flags(L), [], L)
+
+    def test_a_multiple_and_a_difference_are_said_as_such(self):
+        status, L = self._run({'a': 4.9133, 'b': 0.0, 'c': 10.81})
+        self.assertEqual(status, 'nooracle'); self.assertIn('a simple multiple of it', L[0]); self.assertEqual(flags(L), [], L)
+        status, L = self._run({'a': 4.9133, 'b': 0.0, 'c': 7.0})
+        self.assertEqual(status, 'nooracle'); self.assertIn('23 % from it on an axis', L[0]); self.assertEqual(flags(L), [], L)
+
+    def test_a_species_mindat_does_not_hold(self):
+        self.assertEqual(self._run(None)[1], [])
+
+
 if __name__ == '__main__':
     unittest.main()

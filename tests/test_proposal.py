@@ -142,5 +142,30 @@ class Proposal(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+class CoefficientLine(unittest.TestCase):
+    """A coefficient the paper's own analysis does not give is a flag of the report, placed on the formula's coefficient."""
+    LINE = "Al: paper 2.590, from the paper's own wt% 2.829 (+0.239)"
+
+    def test_it_is_a_flag_and_its_doubt_is_not(self):
+        from pxrd_review import proposal as PR
+        self.assertTrue(PR.is_flag(self.LINE))
+        self.assertFalse(PR.is_flag(self.LINE + ' [unverified]'))
+        self.assertFalse(PR.is_flag("V: paper 1.000, from the paper's own wt% — (not in the wt% list) [unverified]"))
+
+    def test_its_anchor_is_the_papers_side_only(self):
+        from pxrd_review import proposal as PR
+        self.assertEqual(PR._coefficient_anchors(self.LINE), ['Al2.590', 'Al2.59', '2.590', '2.59'])
+        self.assertEqual(PR._coefficient_anchors("Fe3+: paper 0.48, from the paper's own wt% 0.41 (-0.07)"), ['Fe0.48', '0.48'])
+        self.assertEqual(PR._coefficient_anchors('table 1: Σ for Ca1 2.13 vs 2.45'), [])
+
+    def test_a_coefficient_is_found_inside_its_formula(self):
+        from pxrd_review import proposal as PR
+        f = 'The empirical formula is Ca1.98Al2.59Fe0.06Si3.01O12.5.'
+        self.assertEqual(PR._find_anchor('Al2.59', f), f.index('Al2.59'))
+        self.assertEqual(PR._find_anchor('Al2.5', f), -1)                               # no shorter number is the same coefficient
+        self.assertEqual(PR._find_anchor('S2', 'pyrosulfate H2S2O7'), -1)               # a site label is still a whole token
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1058,7 +1058,11 @@ the one exception: it writes its correction as a reviewable tracked change — s
     oxoanions **before** Hydroxide/Hydrate (⚑, suggests the corrected name). Composition-
     dependent fixes (dropping a non-dominant cation, the acid-salt `Arsenate+Hydroxide
     →Hydrogen-Arsenate`, and `<Metal> Oxide→oxoanion` which needs the formula to tell
-    molybdate from molybdite) are left to the reviewer.
+    molybdate from molybdite) are left to the reviewer. **Entries of the current template** (the
+    names block carries the IMA symbol row) are named by another practice, read off the tracked
+    edits to their names, and get a NOTE, not a flag: "Aqua" goes and the water is written
+    "Hydrate"; arsenic, antimony and bismuth beside a sulfide, selenide or telluride are named
+    as anions ("Arsenide", "Antimonide", "Bismuthide"); no hyphen is added and nothing is reordered.
 
 Run just the extras: `python3 -m pxrd_review.extra_checks <folder> [<id>]`.
 
@@ -1540,7 +1544,12 @@ Run it after touching `pxrd_review/extra_checks.py`, `pxrd_review/cell_lambda_ch
   "Hydrogen-&lt;oxoanion&gt;", oxoanions before Hydroxide/Hydrate. Do NOT reorder
   Hydroxide relative to **halides** (accepted names keep "Hydroxide Fluoride/Chloride"),
   and do NOT do `<Metal> Oxide→oxoanion` (needs the formula: molybdate vs molybdite).
-  Validated to reproduce real edits with ZERO false positives on accepted names.
+  Validated to reproduce real edits with ZERO false positives on accepted names. On entries
+  of the CURRENT template those rules reproduced 1 of 45 tracked edits and still spoke on 13 of
+  171 accepted names; their own rule set (`_normalize_primary_current`: Aqua → Hydrate, As/Sb/Bi
+  as anions beside a chalcogenide, no hyphen, no reorder) reproduces 21 of 45 and speaks on 4 of
+  171 — a NOTE until it is promoted. Do NOT add the composition-dependent edits the same
+  reviewers make (aluminosilicate, borosilicate, vanadate for "Vanadium Oxide", a cation dropped).
 - **Cross-source cell (check22).** Compare cells with **sorted axis lengths**, NEVER
   cell volume with defaulted angles — Mindat stores γ=0 for uniaxial cells, so a
   volume comparison inflates hexagonal cells by exactly 1/sin120°≈1.155 (this once

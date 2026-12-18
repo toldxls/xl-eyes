@@ -83,9 +83,28 @@ class PrimaryRows(unittest.TestCase):
         e = parsed('Testite-(Ce)', ['Tst-Ce', 'Aqua Cerium Phosphate'])
         f = X.check21_primary_name(e, '')
         self.assertEqual([x.sev for x in f], ['note'], f)                 # beside a symbol row: read, and a note
-        self.assertIn("'Cerium Phosphate'", f[0].msg)
+        self.assertIn("suggest 'Cerium Phosphate Hydrate'", f[0].msg)     # the water stays in the name
         f = X.check21_primary_name(parsed('Testite-(Ce)', ['Aqua Cerium Phosphate']), '')
         self.assertEqual([x.sev for x in f], ['flag'], f)                 # the one-row names block, as before
+        self.assertIn("suggest 'Cerium Phosphate'", f[0].msg)
+
+    def test_the_names_of_the_current_template(self):
+        cur = lambda name: [x.msg for x in X.check21_primary_name(parsed('Testite', ['Tst', name]), '')]
+        for name, want in (('Potassium Aqua Manganese Phosphate Oxide Hydrate', 'Potassium Manganese Phosphate Oxide Hydrate'),
+                           ('Sodium Aqua Copper Molybdenum Iron Oxide Hydroxide', 'Sodium Copper Molybdenum Iron Oxide Hydroxide Hydrate'),
+                           ('Silver Lead Bismuth Sulfide', 'Silver Lead Bismuthide Sulfide'),
+                           ('Lead Arsenic Antimony Sulfide', 'Lead Arsenide Antimonide Sulfide'),
+                           ('Copper Cadmium Antimony Selenide', 'Copper Cadmium Antimonide Selenide')):
+            with self.subTest(name=name):
+                m = cur(name)
+                self.assertEqual(len(m), 1, m); self.assertIn('suggest %r' % want, m[0])
+        # what the reviewers of these entries leave as it is: no hyphen, no reordering, a telluride of bismuth, an
+        # arsenic that is no anion (an oxide or an oxysalt beside it), and what only the formula can settle
+        for name in ('Manganese Hydrogen Phosphate Hydrate', 'Copper Aluminum Hydroxide Carbonate Hydrate', 'Bismuth Telluride',
+                     'Sodium Molybdenum Arsenic Iron Oxide Hydroxide', 'Lead Arsenic Sulfide Chloride Hydrate',
+                     'Sodium Aluminum Silicate Borate Hydroxide', 'Sodium Magnesium Vanadium Oxide Hydrate'):
+            with self.subTest(name=name):
+                self.assertEqual(cur(name), [])
 
     def test_a_symbol_is_not_read_as_synthetic(self):
         e = parsed('Testite-(Ce)', ['Syn-Ce', 'Calcium Cerium Carbonate Fluoride'])
