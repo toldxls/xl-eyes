@@ -748,3 +748,498 @@ class TheWindowAndTheCommand(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What a mutation run of this file's first version let through (119 of 285 single-line changes to the updater changed no
+# test's outcome): the seam between the two copies, the lines only a failed put-back or a dead mark reach, that
+# verification is on, and what stands behind ask_version / self_test / the disk image — each was a mock or nothing.
+
+def script(path, body):
+    """A stand-in for the tool's executable: a shell script (POSIX only)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as f:
+        f.write('#!/bin/sh\n' + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+class TheSeam(unittest.TestCase):
+    """The OLD copy writes the finish step's command line and the NEW copy reads it: one round trip, through the real
+    stage, launch_finish, argument parser and finish_main — every value must arrive, as itself."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.box = os.path.join(os.path.realpath(self.tmp.name), 'xl-eyes'); tree(self.box, {'xl-eyes.exe': 'old', '_internal/a': 'old'})
+        self.zip = os.path.join(self.tmp.name, 'xl-eyes-9.0.0-windows-x64.zip')
+        with zipfile.ZipFile(self.zip, 'w') as z:
+            for n, t in {'xl-eyes-9.0.0/xl-eyes.exe': 'new', 'xl-eyes-9.0.0/_internal/a': 'new'}.items():
+                z.writestr(n, t)
+        for p in (mock.patch.object(S, 'why_not', return_value=''), mock.patch.object(S, 'others', return_value=[]),
+                  mock.patch.object(S, 'layout', return_value={'container': self.box, 'exe': 'xl-eyes.exe', 'entry': None}),
+                  mock.patch.object(P, 'cache_dir', return_value=os.path.join(self.tmp.name, 'cache')),
+                  mock.patch.object(S, 'self_test', return_value=(True, '')), mock.patch.object(S, 'ask_version', return_value='9.0.0'),
+                  mock.patch.object(U, 'installed', return_value='8.0.0')):
+            p.start(); self.addCleanup(p.stop)
+        self.addCleanup(S._MINE.clear)
+
+    def round_trip(self, relaunch=None, cwd=None, finder=False, result=None):
+        st = S.stage(archive=self.zip, sha256=S.sha256_of(self.zip))
+        with mock.patch.object(S.subprocess, 'Popen', return_value=mock.Mock(pid=4321)) as started, mock.patch.object(S, 'finder_launched', return_value=finder):
+            S.launch_finish(st, relaunch=relaunch, env_extra={'PXRD_GUI_PORT': '8123'}, cwd=cwd)
+        cmd, kw = started.call_args[0][0], started.call_args[1]
+        self.assertEqual(cmd[:3], [st['new_exe'], 'update', '--finish'])
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S.sys, 'executable', st['new_exe']), mock.patch.object(S.sys, 'platform', 'win32'), \
+                mock.patch.object(S, 'finish', return_value=result or {'ok': True}) as fin, mock.patch('builtins.print'):
+            rc = U.main(cmd[2:])                              # as the new copy's launcher hands it on: everything after `update`
+        return st, kw, fin, rc
+
+    def test_every_value_arrives_as_itself(self):
+        relaunch = [os.path.join(self.box, 'xl-eyes.exe'), '-m', 'pxrd_review.gui.review_gui', '/a batch', '--port', '8123', '--no-browser']
+        st, kw, fin, rc = self.round_trip(relaunch=relaunch, cwd=self.tmp.name)
+        self.assertEqual(rc, 0)
+        fin.assert_called_once_with(self.box, st['src'], [['_internal', '_internal'], ['xl-eyes.exe', 'xl-eyes.exe']], 'xl-eyes.exe', os.getpid(), '9.0.0',
+                                    was='8.0.0', relaunch=relaunch, cwd=self.tmp.name, as_app=False)
+        self.assertEqual(st['src'], os.path.join(self.box, S.STAGE, 'xl-eyes-9.0.0'))         # the folder that HOLDS the entries, not the stage folder
+        self.assertEqual(st['new_exe'], os.path.join(st['src'], 'xl-eyes.exe'))
+        self.assertEqual(kw['cwd'], self.tmp.name)
+        self.assertEqual((kw['stdin'], kw['close_fds']), (S.subprocess.DEVNULL, True))
+        if os.name != 'nt':
+            self.assertTrue(kw['start_new_session'])                                          # it must outlive the tool that started it
+        self.assertEqual(os.path.basename(kw['stdout'].name), 'update.log')                    # what it prints is kept
+
+    def test_never_started_from_inside_what_is_moved_and_reopened_as_it_was_opened(self):
+        st, kw, fin, rc = self.round_trip(relaunch=[os.path.join(self.box, 'xl-eyes.exe')], cwd=os.path.join(self.box, '_internal'), finder=True)
+        self.assertEqual(os.path.realpath(kw['cwd']), os.path.realpath(os.path.expanduser('~')))
+        self.assertEqual(fin.call_args[1]['cwd'], kw['cwd']); self.assertIs(fin.call_args[1]['as_app'], True)   # macOS opened it: reopened through macOS
+        S._MINE.clear(); S._clear(os.path.join(self.box, S.STAGE))
+        st, kw, fin, rc = self.round_trip()                                                    # the command line: nothing to reopen
+        self.assertIsNone(fin.call_args[1]['relaunch']); self.assertIs(fin.call_args[1]['as_app'], False)
+
+    def test_a_finish_that_failed_says_so_by_its_exit(self):
+        self.assertEqual(self.round_trip(result={'ok': False})[3], 1)
+        # … and one that is not the finish step of an update prepared here never reaches finish at all
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S, 'finish') as fin, mock.patch('builtins.print'), mock.patch('sys.stderr', io.StringIO()):
+            self.assertEqual(U.main(['--finish', '--container', self.box, '--src', self.box, '--pairs', '[["a","a"]]', '--exe', 'a', '--pid', '1', '--version', '9']), 2)
+        fin.assert_not_called()
+
+    def test_the_last_result_is_cleared_before_a_new_attempt_and_written_before_the_tool_is_reopened(self):
+        os.makedirs(P.cache_dir()); res = os.path.join(P.cache_dir(), S.RESULT)
+        with open(res, 'w') as f:
+            f.write('{"ok": false, "error": "an old failure"}')
+        self.round_trip()
+        self.assertFalse(os.path.exists(res))                                                  # the reopened tool must not read the try before this one
+        self.assertIsNone(S.last_result())
+        with open(res, 'w') as f:
+            f.write('[1, 2]')
+        self.assertIsNone(S.last_result())                                                     # something that is no record is no result
+        order = []
+        with mock.patch.object(S, '_write_result', side_effect=lambda r: order.append('written')), mock.patch.object(S, '_open_again', side_effect=lambda *a: order.append('reopened')), \
+                mock.patch.object(S, 'swap', return_value=''), mock.patch.object(S, '_registry_version') as reg, mock.patch.object(S, 'alive', return_value=False), mock.patch('builtins.print'):
+            S.finish(self.box, self.box, [], 'xl-eyes.exe', 1, '9', relaunch=['x'])
+            self.assertEqual(order, ['written', 'reopened']); reg.assert_called_once_with(self.box, '9')
+        with mock.patch.object(S, '_write_result'), mock.patch.object(S, '_open_again'), mock.patch.object(S, 'swap', return_value='it failed'), \
+                mock.patch.object(S, '_registry_version') as reg, mock.patch.object(S, 'alive', return_value=False), mock.patch('builtins.print'):
+            S.finish(self.box, self.box, [], 'xl-eyes.exe', 1, '9')
+            reg.assert_not_called()                                                            # Windows' list of apps is told only of an update that happened
+
+
+class SafetyLines(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.box = os.path.join(self.tmp.name, 'xl-eyes'); self.src = os.path.join(self.box, S.STAGE, 'top')
+        tree(self.box, {'xl-eyes.exe': 'old', '_internal/a': 'old'}); tree(self.src, {'xl-eyes.exe': 'new', '_internal/a': 'new'})
+        self.pairs = [['_internal', '_internal'], ['xl-eyes.exe', 'xl-eyes.exe']]
+        self.addCleanup(S._MINE.clear)
+
+    def test_an_old_copy_that_cannot_be_put_back_is_kept_and_said_to_be(self):
+        real = os.rename
+        def rename(a, b):
+            if S.OLD in a:                                    # the put-back itself fails
+                raise OSError('in use')
+            return real(a, b)
+        with mock.patch.object(S.os, 'rename', rename), mock.patch.object(S.os, 'name', 'posix'):
+            err = S.swap(self.box, self.src, self.pairs, 'xl-eyes.exe', '9', ask=lambda exe: None)
+        self.assertIn('could not be put back', err); self.assertIn(os.path.join(self.box, S.OLD), err); self.assertNotIn('was put back', err)
+        self.assertEqual(listing(os.path.join(self.box, S.OLD)), {'xl-eyes.exe': 'old', '_internal/a': 'old'})   # the only copy of the old tool: not deleted
+
+    def test_what_an_earlier_update_left_and_cannot_be_removed_stops_the_next(self):
+        tree(self.box, {S.OLD + '/x': 'left'})
+        with mock.patch.object(S, '_clear', return_value=False):
+            err = S.swap(self.box, self.src, self.pairs, 'xl-eyes.exe', '9', ask=lambda exe: '9')
+        self.assertIn('could not be removed', err); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')
+        with mock.patch.object(S, 'why_not', return_value=''), mock.patch.object(S, 'others', return_value=[]), \
+                mock.patch.object(S, 'layout', return_value={'container': self.box, 'exe': 'xl-eyes.exe', 'entry': None}), mock.patch.object(S, '_clear', return_value=False):
+            with self.assertRaisesRegex(S.UpdateError, 'could not be removed'):
+                S.stage(archive='x.zip', sha256='0' * 64)
+
+    def test_an_entry_the_folder_did_not_hold_yet_is_simply_put_in(self):
+        tree(self.src, {'READ ME FIRST.txt': 'new read-me'})
+        self.assertEqual(S.swap(self.box, self.src, self.pairs + [['READ ME FIRST.txt'] * 2], 'xl-eyes.exe', '9', ask=lambda exe: '9'), '')
+        self.assertEqual(listing(self.box)['READ ME FIRST.txt'], 'new read-me')
+        self.assertFalse(os.path.exists(os.path.join(self.box, S.NEW))); self.assertFalse(os.path.exists(os.path.join(self.box, S.OLD)))
+
+    def test_a_file_from_disk_is_compared_with_its_hash_before_it_is_opened(self):
+        bad = os.path.join(self.tmp.name, 'x.zip')
+        with open(bad, 'wb') as f:
+            f.write(b'not the build')
+        with mock.patch.object(S, 'why_not', return_value=''), mock.patch.object(S, 'others', return_value=[]), \
+                mock.patch.object(S, 'layout', return_value={'container': self.box, 'exe': 'xl-eyes.exe', 'entry': None}), \
+                mock.patch.object(S, 'unpack', side_effect=AssertionError('opened before its hash was compared')):
+            with self.assertRaisesRegex(S.UpdateError, 'does not have the SHA-256'):
+                S.stage(archive=bad, sha256='1' * 64)
+
+    def test_a_download_that_is_no_archive_leaves_nothing_and_holds_nothing(self):
+        bad = os.path.join(self.tmp.name, 'x.zip')
+        with open(bad, 'wb') as f:
+            f.write(b'not a zip at all')
+        with mock.patch.object(S, 'why_not', return_value=''), mock.patch.object(S, 'others', return_value=[]), \
+                mock.patch.object(S, 'layout', return_value={'container': self.box, 'exe': 'xl-eyes.exe', 'entry': None}):
+            for _ in (1, 2):                                  # twice: the first failure must not leave the folder claimed
+                with self.assertRaisesRegex(S.UpdateError, 'could not be prepared here'):
+                    S.stage(archive=bad, sha256=S.sha256_of(bad))
+                self.assertEqual(S._MINE, set())
+                self.assertFalse(os.path.exists(os.path.join(self.box, S.STAGE)))             # … nor anything of it on disk
+        self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')
+
+    def test_a_mark_of_a_process_that_has_ended_holds_nothing(self):
+        p = subprocess.Popen([sys.executable, '-c', 'pass']); p.wait()
+        sdir = os.path.join(self.box, S.STAGE); tree(sdir, {S.LOCK: str(p.pid)})
+        self.assertFalse(S.stager_alive(sdir))
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S, 'layout', return_value={'container': self.box, 'exe': 'xl-eyes.exe', 'entry': None}):
+            S.sweep(delay=0.01, tries=1).join(10)
+        self.assertFalse(os.path.exists(sdir))
+
+    def test_a_download_cut_short_is_not_left_on_disk(self):
+        class Cut(io.BytesIO):
+            def read(self, n=-1):
+                if self.tell() > 0:
+                    raise OSError('connection reset')
+                return super().read(n)
+        dest = os.path.join(self.tmp.name, 'x.zip')
+        with self.assertRaisesRegex(S.UpdateError, 'did not complete'):
+            S.download(PREFIX + 'v1/x.zip', dest, 'a' * 64, opener=lambda req: Cut(b'x' * 200000))
+        self.assertFalse(os.path.exists(dest))
+
+    def test_the_tool_is_waited_for(self):
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(1.2)'])
+        try:
+            t0 = time.monotonic()
+            with mock.patch.object(S, 'ask_version', return_value='9'), mock.patch.object(S, 'others', return_value=[]), mock.patch('builtins.print'), \
+                    mock.patch.object(P, 'cache_dir', return_value=os.path.join(self.tmp.name, 'cache')):
+                import threading
+                threading.Thread(target=p.wait, daemon=True).start()          # its parent collects it, as a shell or the Finder does
+                res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', p.pid, '9')
+            self.assertTrue(res['ok'], res); self.assertGreater(time.monotonic() - t0, 0.9)   # it waited for the tool, and then went on
+            self.assertEqual(listing(self.box)['xl-eyes.exe'], 'new')
+        finally:
+            p.wait()
+        import inspect
+        self.assertGreaterEqual(inspect.signature(S.finish).parameters['wait'].default, 60)   # a tool with a long rerun in hand is given time to close
+
+
+class Trust(unittest.TestCase):
+    def test_verification_is_never_off(self):
+        import ssl
+        ctx = U._ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED); self.assertTrue(ctx.check_hostname)
+        seen = []
+        class Answer(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def urlopen(req, timeout=None, context=None):
+            seen.append(context); return Answer(b'{}')
+        with mock.patch.object(U.urllib.request, 'urlopen', urlopen), tempfile.TemporaryDirectory() as d:
+            U._get(U.RELEASE_API)
+            with self.assertRaises(S.UpdateError):            # (not this answer's hash: only how it was asked is looked at)
+                S.download(PREFIX + 'v9/x.dmg', os.path.join(d, 'x'), 'a' * 64)
+        self.assertEqual(len(seen), 2)
+        for ctx in seen:                                      # the release record AND the build: asked with a verifying context, by name
+            self.assertIsNotNone(ctx); self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED); self.assertTrue(ctx.check_hostname)
+
+    def test_the_projects_address_at_the_start_and_nowhere_else(self):
+        with tempfile.TemporaryDirectory() as d:
+            for url in ('https://example.test/?' + PREFIX + 'v1/x.zip', 'https://example.test/' + PREFIX, PREFIX.replace('https://', 'https://evil.example@')):
+                with self.assertRaisesRegex(S.UpdateError, 'not a download of this project'):
+                    S.download(url, os.path.join(d, 'x'), 'a' * 64, opener=lambda req: io.BytesIO(b''))
+
+    def release(self, sums_packaged, sums='', extra=()):
+        names = ['pxrd_review-9.0.0-py3-none-any.whl', 'SHA256SUMS.txt', 'SHA256SUMS-packaged.txt', 'xl-eyes-9.0.0-windows-x64.zip', 'xl-eyes-9.0.0-windows-x64-setup.exe',
+                 'xl-eyes-9.0.0-macos-arm64.dmg'] + list(extra)
+        rel = {'tag_name': 'v9.0.0', 'html_url': 'x', 'assets': [{'name': n, 'browser_download_url': PREFIX + 'v9.0.0/' + n} for n in names]}
+        def fetch(url, timeout=None):
+            if url == U.RELEASE_API: return json.dumps(rel)
+            if url.endswith('/SHA256SUMS.txt'): return sums or ('a' * 64 + '  pxrd_review-9.0.0-py3-none-any.whl\n')
+            if url.endswith('/SHA256SUMS-packaged.txt'): return sums_packaged
+            raise OSError(url)
+        return fetch
+
+    def check(self, fetch, platform='darwin', beside=()):
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(sys, 'platform', platform), mock.patch('platform.machine', return_value='arm64'), \
+                mock.patch.object(U, '_beside_exe', return_value=list(beside)):
+            return U.check(fetch)
+
+    def test_the_hash_is_the_one_published_for_exactly_this_file(self):
+        dmg = 'xl-eyes-9.0.0-macos-arm64.dmg'
+        self.assertEqual(self.check(self.release('c' * 64 + '  ' + dmg + '\n'))['update_sha256'], 'c' * 64)
+        for line in ('c' * 64 + '  ' + dmg + '.sig\n', 'c' * 64 + '  old-' + dmg + '\n', 'c' * 63 + '  ' + dmg + '\n', '# ' + 'c' * 64 + '  ' + dmg + '\n'):
+            self.assertIsNone(self.check(self.release(line))['update_sha256'], line)             # a line for another file, a short hash, a comment
+        # the wheel's hash never stands in for the build's, nor the build's for the wheel's
+        r = self.check(self.release('', sums='a' * 64 + '  pxrd_review-9.0.0-py3-none-any.whl\n'))
+        self.assertEqual((r['sha256'], r['update_sha256']), ('a' * 64, None))
+        r = self.check(self.release('c' * 64 + '  ' + dmg + '\n', sums='b' * 64 + '  something-else.whl\n'))
+        self.assertEqual((r['sha256'], r['update_sha256']), (None, 'c' * 64))
+
+    def test_an_installed_windows_copy_updates_from_the_zip_though_its_download_is_the_installer(self):
+        fetch = self.release('b' * 64 + '  xl-eyes-9.0.0-windows-x64.zip\n' + 'e' * 64 + '  xl-eyes-9.0.0-windows-x64-setup.exe\n')
+        r = self.check(fetch, platform='win32', beside=['xl-eyes.exe', '_internal', 'unins000.exe'])
+        self.assertTrue(r['bundle'].endswith('-setup.exe'))                                    # what the page links for a download by hand
+        self.assertEqual((r['update_name'], r['update_sha256']), ('xl-eyes-9.0.0-windows-x64.zip', 'b' * 64))   # what the copy replaces its own files from
+        r = self.check(fetch, platform='win32', beside=['xl-eyes.exe', '_internal', 'UNINS000.EXE'])
+        self.assertTrue(r['bundle'].endswith('-setup.exe'))                                    # the uninstaller, however Windows spells it
+
+    def test_an_archive_names_nothing_beside_its_own_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = os.path.join(d, 'stage'); os.mkdir(st); a = os.path.join(d, 'a.zip')
+            with zipfile.ZipFile(a, 'w') as z:                # 'stage-other' begins with 'stage': a sibling, not inside
+                z.writestr('../stage-other/x.txt', 'x'); z.writestr('t/xl-eyes.exe', 'x')
+            with self.assertRaisesRegex(S.UpdateError, 'outside itself'):
+                S.unpack(a, st)
+            self.assertFalse(os.path.exists(os.path.join(d, 'stage-other')))
+
+
+@unittest.skipIf(os.name == 'nt', 'the stand-ins are shell scripts')
+class WhatTheNewCopyIsAsked(unittest.TestCase):
+    """ask_version and self_test for real, against a script standing in for the tool."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.exe = os.path.join(self.tmp.name, 'tool')
+
+    def test_its_version_is_what_ITS_manifest_says(self):
+        script(self.exe, 'echo "$@" > "$0.asked"; [ "$1" = manifest ] && echo \'{"version": "9.0.0", "frozen": true}\'\n')
+        self.assertEqual(S.ask_version(self.exe), '9.0.0')
+        with open(self.exe + '.asked') as f:
+            self.assertEqual(f.read().strip(), 'manifest')
+        script(self.exe, 'echo \'{"version": "9.0.0"}\'; exit 3\n'); self.assertIsNone(S.ask_version(self.exe))     # it failed: what it printed is no answer
+        script(self.exe, 'echo not json\n'); self.assertIsNone(S.ask_version(self.exe))
+        self.assertIsNone(S.ask_version(os.path.join(self.tmp.name, 'no such tool')))
+
+    def test_its_selftest_must_pass_in_a_state_folder_of_its_own_as_a_copy_of_its_own(self):
+        script(self.exe, 'echo "$1 home=$PXRD_REVIEW_HOME reset=$PYINSTALLER_RESET_ENVIRONMENT pyi=[$_PYI_APPLICATION_HOME_DIR$_MEIPASS2] check=$PXRD_NO_UPDATE_CHECK cwd=$(pwd)"\n')
+        with mock.patch.dict(os.environ, {'_PYI_APPLICATION_HOME_DIR': '/the/running/copy', '_MEIPASS2': '/the/running/copy', 'PXRD_REVIEW_HOME': '/the/reviewers/own'}):
+            ok, said = S.self_test(self.exe)
+        self.assertTrue(ok)
+        self.assertIn('selftest home=', said); self.assertNotIn('/the/reviewers/own', said)     # not in the reviewer's state folder
+        self.assertIn('reset=1', said); self.assertIn('pyi=[]', said); self.assertIn('check=1', said)   # … nor as a child of the running copy
+        home = said.split('home=')[1].split(' ')[0]
+        self.assertFalse(os.path.exists(home))                                                 # the folder it ran in is gone
+        script(self.exe, 'echo "python-docx: templates missing"; exit 1\n')
+        self.assertEqual(S.self_test(self.exe), (False, 'python-docx: templates missing\n'))
+        self.assertFalse(S.self_test(os.path.join(self.tmp.name, 'no such tool'))[0])           # a copy that cannot start did not pass
+
+    def test_stage_asks_the_staged_copy_and_finish_looks_for_windows_of_the_installed_one(self):
+        box = os.path.join(self.tmp.name, 'xl-eyes'); tree(box, {'xl-eyes.exe': 'old', '_internal/a': 'old'})
+        z = os.path.join(self.tmp.name, 'b.zip')
+        with zipfile.ZipFile(z, 'w') as f:
+            f.writestr('top/xl-eyes.exe', 'new'); f.writestr('top/_internal/a', 'new')
+        asked = []
+        with mock.patch.object(S, 'why_not', return_value=''), mock.patch.object(S, 'others', return_value=[]), mock.patch.object(P, 'cache_dir', return_value=os.path.join(self.tmp.name, 'c')), \
+                mock.patch.object(S, 'layout', return_value={'container': box, 'exe': 'xl-eyes.exe', 'entry': None}), \
+                mock.patch.object(S, 'self_test', side_effect=lambda exe: asked.append(('selftest', exe)) or (True, '')), \
+                mock.patch.object(S, 'ask_version', side_effect=lambda exe: asked.append(('version', exe)) or '9'):
+            st = S.stage(archive=z, sha256=S.sha256_of(z))
+        self.assertEqual(asked, [('selftest', st['new_exe']), ('version', st['new_exe'])]); self.assertNotEqual(st['new_exe'], os.path.join(box, 'xl-eyes.exe'))
+        S._MINE.clear()
+        looked = []
+        with mock.patch.object(S, 'others', side_effect=lambda exe: looked.append(exe) or []), mock.patch.object(S, 'swap', return_value=''), mock.patch.object(S, 'alive', return_value=False), \
+                mock.patch.object(S, '_write_result'), mock.patch('builtins.print'):
+            S.finish(box, st['src'], st['pairs'], 'xl-eyes.exe', 1, '9')
+        self.assertEqual(looked, [os.path.join(box, 'xl-eyes.exe')])                           # the copy being replaced — not the one doing the replacing
+
+    def test_the_reopened_tool_is_a_copy_of_its_own_too(self):
+        with mock.patch.object(S.subprocess, 'Popen') as started, mock.patch.object(P, 'data_home', return_value=self.tmp.name), \
+                mock.patch.dict(os.environ, {'_PYI_APPLICATION_HOME_DIR': '/the/finish/steps/copy', 'PXRD_GUI_PORT': '8123'}):
+            S._open_again([self.exe, 'gui'], os.path.join(self.tmp.name, 'a folder that is gone'))
+        kw = started.call_args[1]
+        self.assertNotIn('_PYI_APPLICATION_HOME_DIR', kw['env']); self.assertEqual(kw['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1'); self.assertEqual(kw['env']['PXRD_GUI_PORT'], '8123')
+        self.assertEqual(os.path.realpath(kw['cwd']), os.path.realpath(os.path.expanduser('~')))    # its folder went: the home folder
+        self.assertTrue(kw['start_new_session'])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, 'pxrd.log')))               # what it prints is kept, as for a tool the Finder opened
+
+
+@unittest.skipIf(os.name == 'nt', 'a disk image is macOS\'s; the stand-in commands are POSIX')
+class TheDiskImage(unittest.TestCase):
+    """unpack() for a .dmg, with the two macOS commands replaced by ones that copy a folder: every line of it runs."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.image = os.path.join(self.tmp.name, 'image'); tree(self.image, {'xl-eyes.app/Contents/MacOS/xl-eyes': 'new', 'READ ME FIRST.txt': 'r'})
+        self.log = os.path.join(self.tmp.name, 'log'); self.dmg = os.path.join(self.tmp.name, 'xl-eyes-9-macos-arm64.dmg')
+        with open(self.dmg, 'w') as f:
+            f.write('a disk image')
+        note = lambda what: '/bin/sh', '-c'
+        self.attach = lambda a, m: ['/bin/sh', '-c', 'echo "attach $0" >> "%s"; cp -R "%s"/. "$0"/' % (self.log, self.image), m]
+        self.detach = lambda a, m: ['/bin/sh', '-c', 'echo "detach $0" >> "%s"; rm -rf "$0"/* ' % self.log, m]
+        self.fails = lambda a, m: ['/bin/sh', '-c', 'echo "refused $0" >> "%s"; exit 1' % self.log, m]
+        self.stage = os.path.join(self.tmp.name, 'stage'); os.mkdir(self.stage)
+        self.copy = mock.patch.object(S, '_copy', side_effect=lambda s, d: S.shutil.copytree(s, d, symlinks=True)); self.copy.start(); self.addCleanup(self.copy.stop)
+
+    def said(self):
+        with open(self.log) as f:
+            return [ln.split()[0] for ln in f.read().splitlines()]
+
+    def test_the_app_is_copied_out_and_the_image_let_go(self):
+        with mock.patch.object(S, 'ATTACH', (self.attach,)), mock.patch.object(S, 'DETACH', (self.detach,)):
+            src = S.unpack(self.dmg, self.stage)
+        self.assertEqual(src, self.stage); self.assertEqual(listing(self.stage), {'xl-eyes.app/Contents/MacOS/xl-eyes': 'new'})   # the app, under its own name, and nothing else
+        self.assertEqual(self.said(), ['attach', 'detach'])
+
+    def test_the_second_way_is_tried_when_the_first_is_gone(self):
+        with mock.patch.object(S, 'ATTACH', (self.fails, self.attach)), mock.patch.object(S, 'DETACH', (lambda a, m: ['/no/such/tool'], self.detach)):
+            S.unpack(self.dmg, self.stage)
+        self.assertEqual(self.said(), ['refused', 'attach', 'detach']); self.assertIn('xl-eyes.app/Contents/MacOS/xl-eyes', listing(self.stage))
+        with mock.patch.object(S, 'ATTACH', (self.fails, self.fails)), mock.patch.object(S, 'DETACH', (self.detach,)), self.assertRaisesRegex(S.UpdateError, 'could not be opened'):
+            S.unpack(self.dmg, os.path.join(self.tmp.name, 'stage2'))
+
+    def test_an_app_that_is_a_link_out_of_the_image_is_not_taken_and_the_image_is_let_go_all_the_same(self):
+        elsewhere = os.path.join(self.tmp.name, 'elsewhere.app'); tree(elsewhere, {'Contents/MacOS/xl-eyes': 'planted'})
+        S.shutil.rmtree(os.path.join(self.image, 'xl-eyes.app')); os.symlink(elsewhere, os.path.join(self.image, 'xl-eyes.app'))
+        with mock.patch.object(S, 'ATTACH', (self.attach,)), mock.patch.object(S, 'DETACH', (self.detach,)), self.assertRaisesRegex(S.UpdateError, 'does not hold the app'):
+            S.unpack(self.dmg, self.stage)
+        self.assertEqual(self.said(), ['attach', 'detach']); self.assertEqual(listing(self.stage), {})
+
+    def test_a_renamed_app_is_staged_as_itself_and_put_back_under_its_name(self):
+        box = os.path.join(self.tmp.name, 'Applications'); tree(box, {'My eyes.app/Contents/MacOS/xl-eyes': 'old'})
+        lay = S.layout(os.path.join(box, 'My eyes.app', 'Contents', 'MacOS', 'xl-eyes'), 'darwin')
+        with mock.patch.object(S, 'ATTACH', (self.attach,)), mock.patch.object(S, 'DETACH', (self.detach,)), mock.patch.object(S, 'why_not', return_value=''), \
+                mock.patch.object(S, 'others', return_value=[]), mock.patch.object(S, 'layout', return_value=lay), mock.patch.object(P, 'cache_dir', return_value=os.path.join(self.tmp.name, 'c')), \
+                mock.patch.object(S, 'self_test', return_value=(True, '')), mock.patch.object(S, 'ask_version', return_value='9'):
+            st = S.stage(archive=self.dmg, sha256=S.sha256_of(self.dmg))
+        S._MINE.clear()
+        self.assertEqual(st['pairs'], [['xl-eyes.app', 'My eyes.app']]); self.assertEqual(st['exe'], os.path.join('My eyes.app', 'Contents', 'MacOS', 'xl-eyes'))
+        self.assertEqual(st['new_exe'], os.path.join(box, S.STAGE, 'xl-eyes.app', 'Contents', 'MacOS', 'xl-eyes'))
+
+
+class Edges(unittest.TestCase):
+    def test_what_is_and_is_not_a_packaged_copy(self):
+        j = lambda *parts: os.path.join(os.path.abspath(os.sep), *parts)
+        self.assertIsNone(S.layout(j('A', 'x.app', 'Contents', 'Resources', 'xl-eyes'), 'darwin'))        # not in MacOS
+        self.assertIsNone(S.layout(j('A', 'x.app', 'Stuff', 'MacOS', 'xl-eyes'), 'darwin'))              # not under Contents
+        self.assertEqual(S.layout(j('A', 'X.APP', 'Contents', 'MacOS', 'xl-eyes'), 'darwin')['entry'], 'X.APP')   # the Finder does not mind capitals
+
+    def test_a_copy_on_a_volume_that_cannot_be_written_is_the_disk_image_wherever_it_is_mounted(self):
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.os, 'access', return_value=False), \
+                mock.patch.object(S, 'layout', return_value={'container': '/private/tmp/mounted here', 'exe': 'x', 'entry': 'x.app'}):
+            with mock.patch.object(S, '_read_only', return_value=True):
+                self.assertIn('disk image', S.why_not())
+            with mock.patch.object(S, '_read_only', return_value=False):
+                self.assertIn('cannot be written', S.why_not())
+        with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S, 'layout', return_value={'container': '/x', 'exe': 'x', 'entry': None}), \
+                mock.patch.object(S.os, 'access', return_value=True), mock.patch.object(S.shutil, 'disk_usage', side_effect=OSError('not told')):
+            self.assertEqual(S.why_not(), '')                 # free space that cannot be read is not a reason to refuse
+        self.assertGreater(S.NEED_FREE, 300 * 1000 * 1000)    # three copies of the tool, for a moment
+
+    def test_the_family_of_this_process_is_its_parents_and_everything_under_it(self):
+        exe = '/Applications/xl-eyes.app/Contents/MacOS/xl-eyes'; me = os.getpid()
+        # the launcher (same executable) started this process; a grandchild is listed BEFORE its parent; a look-alike by name is another program
+        ps = '\n'.join(['  903   902 %s' % exe, '  902 %5d %s' % (me, exe), '  400     1 %s' % exe, '%5d   400 %s' % (me, exe), '  700     1 %s' % exe,
+                        '  800     1 /Applications/Other.app/Contents/MacOS/xl-eyes'])
+        with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', return_value=mock.Mock(stdout=ps)), \
+                mock.patch.object(S.os.path, 'realpath', side_effect=lambda p: p):
+            self.assertEqual(S.others(exe), [700])
+        with mock.patch.object(S.sys, 'platform', 'win32'), mock.patch.object(S.subprocess, 'run', return_value=mock.Mock(stdout=ps)), \
+                mock.patch.object(S.os.path, 'realpath', side_effect=lambda p: p):
+            self.assertEqual(S.others(exe), [])               # Windows is not asked at all: there the move itself is refused
+
+    def test_alive_at_its_edges(self):
+        with mock.patch.object(S.os, 'kill', side_effect=PermissionError()):
+            self.assertTrue(S.alive(4242))                    # somebody else's process is a process
+        if os.name != 'nt':
+            with mock.patch.object(S.subprocess, 'run', side_effect=OSError('no ps')):
+                self.assertTrue(S.alive(os.getpid()))         # it answers and its state cannot be asked: running
+            with mock.patch.object(S.subprocess, 'run', return_value=mock.Mock(returncode=1, stdout='')):
+                self.assertFalse(S.alive(os.getpid()))        # gone between the two questions
+
+    def test_hidden_files_are_no_entries_and_a_link_is_copied_as_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, box = os.path.join(d, 'src'), os.path.join(d, 'box')
+            tree(src, {'xl-eyes.exe': 'x', '_internal/a': 'x', '.DS_Store': 'x', 'notes.txt': 'x'}); tree(box, {'.DS_Store': 'x', 'xl-eyes.exe': 'old'})
+            self.assertEqual(S._pairs(src, box, {'entry': None}), [['_internal'] * 2, ['xl-eyes.exe'] * 2])
+            if os.name != 'nt':
+                tree(d, {'target.txt': 'the target'}); os.symlink(os.path.join(d, 'target.txt'), os.path.join(src, 'a link'))
+                S._copy(os.path.join(src, 'a link'), os.path.join(box, 'a link'))
+                self.assertTrue(os.path.islink(os.path.join(box, 'a link')))
+
+
+class TheServerSide(unittest.TestCase):
+    def setUp(self):
+        saved = dict(U._run); self.addCleanup(lambda: U._run.update(saved))
+        U._run.update(state='idle', log='', rc=None, how=None)
+        p = mock.patch.object(P, 'frozen', return_value=True); p.start(); self.addCleanup(p.stop)
+
+    def test_a_second_click_starts_no_second_update(self):
+        import threading
+        go = threading.Event(); calls = []
+        def stage(info, say=None):
+            calls.append(1); go.wait(10); raise S.UpdateError('stopped by the test')
+        with mock.patch.object(S, 'stage', side_effect=stage), mock.patch.object(U, 'check', return_value={'update': 'x'}):
+            U._run.update(log='what the last try said')
+            first = U.gui_update(['f'], {})
+            self.assertEqual((first['state'], first['how'], first['log']), ('running', 'download', ''))     # a new try starts with a clean log
+            for _ in range(100):
+                if calls:
+                    break
+                time.sleep(0.02)
+            second = U.gui_update(['f'], {})                  # the page asked again while the first is at work
+            self.assertEqual(second['state'], 'running')
+            go.set()
+            for _ in range(200):
+                if U.run_status()['state'] != 'running':
+                    break
+                time.sleep(0.02)
+        self.assertEqual(len(calls), 1)
+        r = U.run_status(); self.assertEqual(r['state'], 'failed'); self.assertIn('stopped by the test', r['log'])
+
+    def test_progress_is_kept_when_it_fails_and_only_a_count_rewrites_a_count(self):
+        def stage(info, say=None):
+            say('downloading xl-eyes-9.dmg'); say('downloading: 3 MB of 40', replace=True); say('downloading: 40 MB of 40', replace=True)
+            say('unpacking'); say('testing: 1 of 13', replace=True)
+            raise S.UpdateError('the new copy did not pass its own test')
+        with mock.patch.object(S, 'stage', side_effect=stage), mock.patch.object(U, 'check', return_value={'update': 'x'}):
+            U.gui_update(['f'], {})
+            for _ in range(200):
+                if U.run_status()['state'] != 'running':
+                    break
+                time.sleep(0.02)
+        self.assertEqual(U.run_status()['log'].split('\n'), ['downloading xl-eyes-9.dmg', 'downloading: 40 MB of 40', 'unpacking', 'testing: 1 of 13', 'the new copy did not pass its own test'])
+
+    def test_a_cached_answer_that_names_no_build_is_asked_again(self):
+        keep = dict(U._state); self.addCleanup(lambda: U._state.update(keep))
+        U._state.update(status='done', result={'newer': True, 'update': None})
+        with mock.patch.object(U, 'check', return_value={'update': 'https://x', 'release': '9'}) as asked, mock.patch.object(S, 'stage', side_effect=S.UpdateError('x')) as stage:
+            U.gui_update(['f'], {})
+            for _ in range(200):
+                if U.run_status()['state'] != 'running':
+                    break
+                time.sleep(0.02)
+        asked.assert_called_once(); self.assertEqual(stage.call_args[0][0]['update'], 'https://x')
+
+    def test_what_the_window_is_told_about_a_packaged_copy(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(P, 'cache_dir', return_value=d), mock.patch.object(S, 'layout', return_value=None):
+            st = U.status()                                   # the real why_not and last_result, as on the first /api/version of every packaged copy
+            self.assertEqual((st['frozen'], st['in_place'], st['last'], st['checkout']), (True, False, None, None)); self.assertIn('not laid out', st['why_not'])
+            self.assertEqual((st['command'], st['pip'], st['releases_url']), (U.RELEASES_URL,) * 3)     # no pip line, no command to copy: the releases page
+
+    def test_github_out_of_reach_is_not_up_to_date_and_a_file_from_disk_asks_nobody(self):
+        out = io.StringIO()
+        with mock.patch.object(U, 'check', return_value={'installed': '8', 'error': 'release: timed out', 'main': None, 'release': None, 'newer': False}), \
+                mock.patch.object(U, 'checkout', return_value=None), mock.patch.object(S, 'stage', side_effect=AssertionError('staged')), mock.patch('sys.stdout', out):
+            self.assertEqual(U.main([]), 2)
+        self.assertIn('could not reach GitHub', out.getvalue()); self.assertNotIn('up to date', out.getvalue())
+        with mock.patch.object(U, 'check', side_effect=AssertionError('GitHub was asked')), mock.patch.object(S, 'why_not', return_value=''), \
+                mock.patch.object(S, 'stage', return_value={'version': '9', 'container': 'x'}), mock.patch.object(S, 'launch_finish'), mock.patch.object(S, 'took_over', return_value=True), \
+                mock.patch('sys.stdout', io.StringIO()):
+            self.assertEqual(U.main(['--from-file', 'x.dmg', '--sha256', 'f' * 64]), 0)
+
+    def test_the_setting_that_counts_release_candidates_is_exactly_1(self):
+        for value, want in (('1', True), ('0', False), ('', False), ('true', False)):
+            with mock.patch.dict(os.environ, {'PXRD_UPDATE_PRE': value}):
+                self.assertIs(U.pre_releases(), want, value)
