@@ -143,6 +143,7 @@ class Rules(unittest.TestCase):
         said = '\n'.join(out)
         self.assertLess(said.index('## Download'), said.index('A release candidate'))        # the table first, whatever the notes say
         self.assertIn('xl-eyes-0.24.0rc1-windows-x64-setup.exe', said)
+        self.assertEqual(said.count('Run anyway'), 1); self.assertIn('AGPL', said)                  # the first-launch steps once; the licence still said
         self.assertFalse([c for c in done if c[:2] == ('git', 'push') or c[:3] == ('gh', 'release', 'create')])   # a dry run publishes nothing
 
 

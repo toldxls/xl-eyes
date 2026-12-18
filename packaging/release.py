@@ -239,7 +239,7 @@ def cmd_start(a):
     else:
         notes = default_notes(version)
     notes = download_table(version) + notes
-    notes += '\n\nThe packaged builds are unsigned: Windows SmartScreen and macOS Gatekeeper ask before the first launch (the read-me inside each download says how). ' + LICENCE + '\n'
+    notes += '\n\n' + LICENCE + '\n'              # (the first-launch question is in the table that opens the notes)
     title = a.title or ('v%s — release candidate (not for review work)' % version if not is_final(version) else 'v%s' % version)
     print('releasing %s from %s' % (version, sha[:10]))
     if a.dry_run:
