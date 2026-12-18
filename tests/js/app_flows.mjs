@@ -270,16 +270,47 @@ try {
   const fzPosts = posts('/api/update', mark).length;
   // (b) it can: Update now is the server's — and when the server says the new copy failed its checks, nothing was
   //     changed, the page says so, and the button becomes the download
-  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true, why_not: '', last: { ok: false, when: 'then', error: 'an earlier try failed' } }, there)));
+  //     … and a try that failed before is said on the CHIP (the old copy reopens looking exactly as before the try),
+  //     for the version on offer only: a complaint about another version, or one the copy has since reached, is not kept
+  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true, why_not: '', last: { ok: false, to: '0.9.0', when: 'long ago', error: 'an old complaint' } }, there)));
+  await E('loadVersion(99)'); $('#version-chip').click();
+  const stale = panel();
+  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true, why_not: '', last: { ok: false, to: '1.1.0', when: 'then', error: 'an earlier try failed' } }, there)));
   const offPost = route(/^\/api\/update$/, () => ({ ok: true, state: 'running' }), 'POST');
   const offStat = route(/^\/api\/update\/status/, () => ({ state: 'failed', rc: 1, how: 'download', log: 'the download is not the file the release published' }));
   await E('loadVersion(99)'); $('#version-chip').click();
   const inPlace = panel(); mark = log.length; const fzBefore = opened.length;
-  $('#upd-now').click(); await sleep(1900);
+  E('UPD_SPEED = 0.02');                                   // the page's waits, fifty times faster
+  $('#upd-now').click(); $('#upd-now').click(); await sleep(20);
+  $('#version-chip').click();                              // the chip clicked while it runs: the panel is not redrawn under it
+  const during = panel(); await sleep(200);
   const ipPosts = posts('/api/update', mark).length, fzFailed = panel();
   $('#upd-now').click(); await sleep(50);
   const fzAfterFail = opened.slice(fzBefore);
   offPost(); offStat();
+  // (c) an update that goes through: the new copy is prepared (minutes: a status answer lost on the way is NOT the
+  //     restart, and reloading then would land in the old copy), the tool says it is restarting, goes away, comes back
+  //     — and only then is the page reloaded, once
+  off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true, why_not: '' }, there)));
+  await E('loadVersion(99)'); $('#version-chip').click();
+  let phase = 'staging', asked = 0, reloads = 0, reloadedIn = null; const seen = [];
+  E('UPD_SPEED = 0.02'); w.reloadPage = () => { reloads += 1; reloadedIn = phase; };
+  const okPost = route(/^\/api\/update$/, () => ({ ok: true, state: 'running' }), 'POST');
+  const okStat = route(/^\/api\/update\/status/, () => {
+    asked += 1;
+    if (phase === 'staging') { if (asked === 2 || asked === 3) return FAIL; return { state: 'running', how: 'download', log: 'downloading: 12 MB of 43' }; }
+    if (phase === 'restarting') return { state: 'restarting', rc: 0, how: 'download', log: 'closing' };
+    return FAIL;
+  });
+  off(); off = route(/^\/api\/version/, () => { if (phase === 'gone') return FAIL; return ver(Object.assign({ in_place: true }, there)); });
+  $('#upd-now').click(); await sleep(260);
+  seen.push(panel().log); const reloadsWhileStaging = reloads;       // six status answers in, two of them lost: still preparing
+  phase = 'restarting'; await sleep(160);
+  seen.push(panel().log); const reloadsWhileStillUp = reloads;       // it said restarting and still answers: not reloaded into the copy that is closing
+  phase = 'gone'; await sleep(200);
+  const reloadsWhileGone = reloads;
+  phase = 'back'; await sleep(200);
+  okPost(); okStat(); w.reloadPage = () => {}; E('UPD_BUSY = false; UPD_SPEED = 1');
   off(); off = route(/^\/api\/version/, () => ver(Object.assign({ in_place: true }, there), { newer: false, newest: '1.0.0', release: '1.0.0', bundle: null }));
   await E('loadVersion(99)'); $('#version-chip').click();
   const fzCurrent = panel();
@@ -290,12 +321,18 @@ try {
   check('packaged_build_updates_in_place_or_offers_the_download',
         /⬆/.test(fz.chip) && /packaged build/.test(fz.text) && /packaged build/.test(fz.tip) && /disk image/.test(fz.text) && !/pip|pxrd update/.test(fz.tip + fz.text)
         && fz.btn === 'Download ↗' && !fz.off && !fz.copy && opened[0] === 'https://example.test/dl/xl-eyes-1.1.0.dmg' && fzPosts === 0
-        && inPlace.btn === 'Update now' && !inPlace.off && !inPlace.copy && /SHA-256/.test(inPlace.text) && /earlier try failed/.test(inPlace.text) && !/pip|pxrd update/.test(inPlace.tip + inPlace.text)
+        && inPlace.btn === 'Update now' && !inPlace.off && !inPlace.copy && /SHA-256/.test(inPlace.text) && !/pip|pxrd update/.test(inPlace.tip + inPlace.text)
+        && /not updated/.test(inPlace.chip) && /earlier try failed/.test(inPlace.tip) && /earlier try failed/.test(inPlace.text)
+        && !/not updated/.test(stale.chip) && !/old complaint/.test(stale.text + stale.tip)
+        && during.btn === 'Updating…' && during.off && during.log !== ''
+        && reloadsWhileStaging === 0 && /preparing the new copy/.test(seen[0]) && /12 MB of 43/.test(seen[0])
+        && reloadsWhileStillUp === 0 && /the tool closes/.test(seen[1]) && reloadsWhileGone === 0 && reloads === 1 && reloadedIn === 'back'
         && ipPosts === 1 && /NOT updated/.test(fzFailed.log) && /not the file the release published/.test(fzFailed.log) && /xl-eyes-1\.1\.0\.dmg/.test(fzFailed.log) && fzFailed.btn === 'Download ↗'
         && fzAfterFail.join() === 'https://example.test/dl/xl-eyes-1.1.0.dmg'
         && fzCurrent.off && /Nothing newer to install/.test(fzCurrent.text) && !fzCurrent.copy
         && pipPanel.btn === 'Update now' && pipPanel.copy && /pxrd update/.test(pipPanel.text),
-        { cannot: fz, opened, posts: fzPosts, can: inPlace, canPosts: ipPosts, failed: fzFailed, afterFail: fzAfterFail, current: fzCurrent, install: pipPanel });
+        { cannot: fz, opened, posts: fzPosts, can: inPlace, stale, during, canPosts: ipPosts, failed: fzFailed, afterFail: fzAfterFail, current: fzCurrent, install: pipPanel,
+          through: { reloadsWhileStaging, reloadsWhileStillUp, reloadsWhileGone, reloads, reloadedIn, asked, seen } });
 } catch (ex) {
   out._error = { ok: false, detail: String(ex && ex.stack || ex) };
 }

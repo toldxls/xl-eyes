@@ -151,7 +151,14 @@ function renderVersionChip(r) {
     : 'To upgrade, in a Command Prompt / terminal run:\n  ' + r.command +
       '\n(click to copy — then close and start the tool again)\n\nThe same, spelled out:\n  ' + r.pip;
   let text = 'v' + v, title, warn = false, onclick = null;
-  if (r.status === 'done' && res.newer) {
+  const failed = updateFailed(r);
+  if (r.status === 'done' && res.newer && failed) {
+    // the copy tried to update itself and is still the old one: said here — the chip looked exactly as before the try
+    text = '⬆ v' + v + ' → ' + res.newest + ' · not updated';
+    warn = true;
+    title = 'The update to ' + res.newest + ' did not go through (' + (r.last.when || '') + '):\n  ' + failed + '\n\nThis copy is unchanged. Click for the details and the download.\n\n' + upgradeHow;
+    onclick = () => openUpdatePanel(r);
+  } else if (r.status === 'done' && res.newer) {
     text = '⬆ v' + v + ' → ' + res.newest;
     warn = true;
     title = 'A newer pxrd-review is on GitHub: ' + res.newest + ' (installed ' + v + ').\n\nClick for ' + (r.frozen && !r.in_place ? 'the download' : 'Update now') + '.\n\n' + upgradeHow +
@@ -162,10 +169,14 @@ function renderVersionChip(r) {
     title = 'pxrd-review ' + v + ' — up to date (GitHub: ' + (r.frozen ? '' : 'main ' + (res.main || '?') + ', ') + 'latest release ' + (res.release || 'none') + ').\n\n' + upgradeHow;
     onclick = () => openUpdatePanel(r);
   } else if (r.status === 'done') {
-    title = 'pxrd-review ' + v + ' — could not reach GitHub to check for a newer version.\nCheck by hand: ' + r.releases_url + '\n(click to open)\n\n' + upgradeHow;
+    title = 'pxrd-review ' + v + ' — could not reach GitHub to check for a newer version.\nCheck by hand: ' + r.releases_url + '\n(click to open)' + (r.frozen ? '' : '\n\n' + upgradeHow);
     onclick = () => window.open(r.releases_url, '_blank', 'noopener');
   } else if (r.status === 'pending') {
     title = 'pxrd-review ' + v + ' — checking GitHub for a newer version…';
+  } else if (r.frozen) {
+    // a packaged build has no command to copy: the releases page, in the browser
+    title = 'pxrd-review ' + v + (r.status === 'disabled' ? ' — update check off (PXRD_NO_UPDATE_CHECK=1).' : '.') + '\n\nThe releases (click to open):\n  ' + r.releases_url;
+    onclick = () => window.open(r.releases_url, '_blank', 'noopener');
   } else {
     title = 'pxrd-review ' + v + (r.status === 'disabled' ? ' — update check off (PXRD_NO_UPDATE_CHECK=1).' : '.') + '\n\n' + upgradeHow;
     onclick = () => copyChip(chip, r.command);
@@ -176,8 +187,15 @@ function renderVersionChip(r) {
 }
 // the chip's panel: what is installed / on GitHub, and Update now (pull or pip, then a restart
 // that keeps this tab's token and port so the page just reloads)
-let UPD = null;
+let UPD = null, UPD_BUSY = false;                 // an update is running in this panel: it is not redrawn under it
+// the reason the LAST try to update this packaged build to the version now on offer failed — '' when there was none,
+// it went through, or it was for another version (a copy replaced by hand since keeps no old complaint)
+function updateFailed(r) {
+  const l = r && r.frozen && r.last, res = (r && r.result) || {};
+  return l && !l.ok && l.error && l.to === res.newest && r.installed !== l.to ? String(l.error) : '';
+}
 function openUpdatePanel(r) {
+  if (UPD_BUSY) { $('#settings').classList.add('hidden'); $('#updatepanel').classList.remove('hidden'); return; }
   UPD = r;
   const res = r.result || {}, panel = $('#updatepanel');
   const newer = !!res.newer, co = r.checkout;
@@ -197,17 +215,25 @@ function openUpdatePanel(r) {
                        : 'Update now downloads it, checks it against the SHA-256 the release publishes, tests it, and puts it in place of this copy' + kept) +
                (res.bundle ? '' : '<br><span class="muted">That release lists no packaged build for this system yet: see its page.</span>')
              : 'Nothing newer to ' + (byHand ? 'download.' : 'install.')) +
-      (r.last && !r.last.ok && r.last.error ? '<br><span class="muted">The last update (' + esc(r.last.when || '') + ') did not go through: ' + esc(r.last.error) + '</span>' : '');
+      (updateFailed(r) ? '<br><b>The last try (' + esc(r.last.when || '') + ') did not go through:</b> ' + esc(updateFailed(r)) +
+                         '. This copy is unchanged. Update now tries again' + (res.bundle ? '; the download itself: <span class="muted">' + esc(res.bundle) + '</span>' : '') + '.' : '');
   }
   $('#upd-text').innerHTML = html;
   $('#upd-now').disabled = r.frozen ? !newer : !(newer || co);
   $('#upd-now').textContent = byHand ? 'Download ↗' : co ? 'Pull now' : 'Update now';
-  $('#upd-now').title = byHand ? 'open the download of the newer packaged build in the browser' : '';
+  const now = $('#upd-now');
+  if (now.dataset.title === undefined) now.dataset.title = now.title;     // the button's own tooltip, as the page came with it
+  now.title = byHand ? 'open the download of the newer packaged build in the browser'
+            : r.frozen ? 'Download the newer build, check and test it, put it in place of this copy and reopen the tool. This tab reconnects by itself.'
+            : now.dataset.title;
   $('#upd-copy').classList.toggle('hidden', !!r.frozen);
   $('#upd-log').classList.add('hidden'); $('#upd-log').textContent = '';
   $('#settings').classList.add('hidden');
   panel.classList.remove('hidden');
 }
+// (the waits of an update, and the reload that ends it, by name: the page's own test runs them in a fraction of the time)
+function updWait(ms) { return ms * (window.UPD_SPEED || 1); }
+function reloadPage() { location.reload(); }
 async function runUpdate() {
   const frozen = !!(UPD && UPD.frozen), res0 = (UPD && UPD.result) || {};
   const download = frozen ? (res0.bundle || res0.release_url || UPD.releases_url) : '';
@@ -215,45 +241,70 @@ async function runUpdate() {
     window.open(download, '_blank', 'noopener');
     return;
   }
+  if (UPD_BUSY) return;
+  UPD_BUSY = true;
   const btn = $('#upd-now'); btn.disabled = true; btn.textContent = 'Updating…';
   const log = $('#upd-log'); log.classList.remove('hidden'); log.textContent = 'starting…';
+  const rest = label => { UPD_BUSY = false; btn.disabled = false; btn.textContent = label; };
   let r;
   try { r = await fetch('/api/update', { method: 'POST' }).then(x => x.json()); } catch (ex) { r = { ok: false, error: String(ex) }; }
-  if (!r.ok) { log.textContent = 'could not start: ' + (r.error || 'unknown'); btn.disabled = false; btn.textContent = 'Update now'; return; }
+  if (!r.ok) { log.textContent = 'could not start: ' + (r.error || 'unknown'); rest('Update now'); return; }
+  let lost = 0, last = 'running';
   const poll = async () => {
-    let s;
-    try { s = await fetch('/api/update/status').then(x => x.json()); } catch (_) { s = { state: 'restarting' }; }
-    if (s.state === 'running') { log.textContent = (frozen ? 'preparing the new copy…' : 'running ' + (s.how || '') + '…') + '\n' + (s.log || ''); setTimeout(poll, 1500); return; }
+    let s = null;
+    try { s = await fetch('/api/update/status').then(x => x.ok ? x.json() : null); } catch (_) { s = null; }
+    if (!s || !s.state) {
+      // no answer, or not one of the tool's. That is what its closing looks like — and what a laptop waking up, or one
+      // dropped request, looks like while the new copy is still being fetched and tested (minutes, for a packaged build).
+      // Taken for the restart only when the tool had SAID it is restarting, or stays silent; else asked again.
+      lost += 1;
+      if (last !== 'restarting' && lost < 4) { setTimeout(poll, updWait(1500)); return; }
+      s = { state: 'restarting', log: '' };
+    } else { lost = 0; last = s.state; }
+    if (s.state === 'running') { log.textContent = (frozen ? 'preparing the new copy…' : 'running ' + (s.how || '') + '…') + '\n' + (s.log || ''); setTimeout(poll, updWait(1500)); return; }
     if (s.state === 'failed' && frozen) {
       // nothing was changed: this copy goes on, and the button now opens the download
       log.textContent = 'NOT updated — this copy is unchanged.\n' + (s.log || '') + '\n\nThe download, to replace this copy by hand:\n  ' + download;
-      UPD.in_place = false; btn.disabled = false; btn.textContent = 'Download ↗'; return;
+      UPD.in_place = false; rest('Download ↗'); return;
     }
     if (s.state === 'failed') {
       log.textContent = 'FAILED (' + (s.how || '') + ', exit ' + s.rc + ')\n' + (s.log || '') + '\n\nRun it by hand:\n  ' + (UPD ? UPD.pip : '');
-      btn.disabled = false; btn.textContent = 'Update now'; return;
+      rest('Update now'); return;
     }
     if (s.state === 'current') {
       // the pull changed nothing: the running code is already the current code — no restart, no reload
       log.textContent = 'already up to date — nothing changed, the tool keeps running.\n' + (s.log || '');
-      btn.disabled = false; btn.textContent = UPD && UPD.checkout ? 'Pull now' : 'Update now'; return;
+      rest(UPD && UPD.checkout ? 'Pull now' : 'Update now'); return;
     }
     // restarting: the server relaunches itself with this tab's token and port — wait for it, then reload
-    log.textContent = (frozen ? 'tested — the tool closes, the new copy takes its place and reopens (up to a minute); this page reloads by itself…\n'
-                              : 'installed — the tool is restarting; this page reloads by itself…\n') + (r.note ? r.note + '\n' : '') + (s.log || '');
-    let tries = 0;
+    const head = frozen ? 'tested — the tool closes, the new copy takes its place and reopens (usually well under a minute); this page reloads by itself…\n'
+                        : 'installed — the tool is restarting; this page reloads by itself…\n';
+    const body = (r.note ? r.note + '\n' : '') + (s.log || '');
+    log.textContent = head + body;
+    let tries = 0, gone = false;
     const back = async () => {
       tries += 1;
-      try {
-        const v = await fetch('/api/version', { cache: 'no-store' });
-        if (v.ok) { location.reload(); return; }
-      } catch (_) {}
-      if (tries < (frozen ? 120 : 45)) setTimeout(back, 2000);       // a packaged build copies itself into place first
-      else log.textContent += '\n\nThe tool did not come back on its own — start it again by hand.';
+      let up = false;
+      try { up = (await fetch('/api/version', { cache: 'no-store' })).ok; } catch (_) {}
+      // reloaded only into a tool that has been AWAY: one that still answers has not closed yet (a reload now would
+      // land in the old copy, and nothing would be waiting when it does close)
+      if (up && (gone || tries > 8)) { reloadPage(); return; }
+      if (!up) gone = true;
+      if (frozen) {
+        // a packaged build copies itself into place first, and on a slow disk or under a virus scanner that takes minutes:
+        // the page keeps waiting, and says so — starting the tool by hand meanwhile would run it from files being moved
+        if (tries === 45) log.textContent = head + body + '\n\nThis is taking longer than usual. The new copy is still being put in place: please do not start the tool by hand yet.';
+        if (tries < 450) { setTimeout(back, updWait(2000)); return; }
+        log.textContent = head + body + '\n\nThe tool did not come back in fifteen minutes. Start it again by hand; its version chip says whether the update went through.';
+      } else {
+        if (tries < 45) { setTimeout(back, updWait(2000)); return; }
+        log.textContent += '\n\nThe tool did not come back on its own — start it again by hand.';
+      }
+      UPD_BUSY = false;
     };
-    setTimeout(back, 4000);
+    setTimeout(back, updWait(3000));
   };
-  setTimeout(poll, 1500);
+  setTimeout(poll, updWait(1500));
 }
 $('#upd-now').addEventListener('click', runUpdate);
 $('#upd-close').addEventListener('click', () => $('#updatepanel').classList.add('hidden'));
