@@ -7,7 +7,7 @@ copy never runs pip (how it updates itself in place is tests.test_selfupdate's);
 process there; and a pdf worker never outlives the tool, however the tool ended. The frozen binary itself is tried by
 packaging/smoke.py on the build machine — here `paths.frozen` is patched.
 """
-import contextlib, io, json, os, signal, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, os, shutil, signal, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
 from pxrd_review import cli, exe, paths as P, update as U, __version__
@@ -139,6 +139,51 @@ class Dispatch(unittest.TestCase):
                 cli.main()
         self.assertEqual(ex.exception.code, 0)
         self.assertEqual(ran, [('pxrd_review.bands', ['CaCO3'])])
+
+
+class DiskImage(unittest.TestCase):
+    """`hdiutil create` is at times refused on a busy machine ("Resource busy"): tried again, said each time, and never
+    a half-written image left under the release's name."""
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('package_script', os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'packaging', 'package.py'))
+        self.P = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.P)
+        self.tmp = tempfile.mkdtemp(); self.out = os.path.join(self.tmp, 'x.dmg')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_with(self, answers):
+        calls, naps = [], []
+        def run(cmd, **kw):
+            code, writes = answers[len(calls)]; calls.append(cmd)
+            if writes:
+                with open(self.out, 'w') as f:
+                    f.write('image' if code == 0 else 'half')
+            return mock.Mock(returncode=code, stderr='hdiutil: create failed - Resource busy\n' if code else '')
+        err = io.StringIO()
+        with mock.patch.object(self.P.sys, 'stderr', err):
+            try:
+                n = self.P.disk_image(['hdiutil', 'create', self.out], self.out, tries=3, wait=10, run=run, sleep=naps.append)
+            except SystemExit as ex:
+                n = ex
+        return n, len(calls), naps, err.getvalue()
+
+    def test_made_at_once(self):
+        self.assertEqual(self.run_with([(0, True)])[:3], (1, 1, []))
+
+    def test_refused_then_made(self):
+        n, calls, naps, said = self.run_with([(1, True), (1, False), (0, True)])
+        self.assertEqual((n, calls, naps), (3, 3, [10, 20])); self.assertEqual(said.count('Resource busy'), 2)     # each refusal is said
+        with open(self.out) as f:
+            self.assertEqual(f.read(), 'image')
+
+    def test_refused_every_time_is_a_failure_and_leaves_no_file(self):
+        n, calls, naps, said = self.run_with([(1, True), (1, True), (1, True)])
+        self.assertIsInstance(n, SystemExit); self.assertIn('no disk image after 3 tries', str(n.code))
+        self.assertEqual((calls, naps), (3, [10, 20])); self.assertFalse(os.path.exists(self.out))
+
+    def test_an_exit_of_zero_with_no_image_is_not_believed(self):
+        n, calls, _, said = self.run_with([(0, False), (0, True)])
+        self.assertEqual((n, calls), (2, 2)); self.assertIn('no image written', said)
 
 
 class Icon(unittest.TestCase):

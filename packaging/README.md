@@ -80,7 +80,8 @@ under a NEW version — a re-run rebuilds the same commit, and a tag is never mo
 own (`self-update.yml`): a `packaging/…` branch rehearses it against the newest release that has builds (this branch's
 test, that release's files), and it can be run by hand for any release once the file is on `main`. A job GitHub never
 gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times short) is no verdict:
-`rerun-unstarted.yml` runs exactly those jobs again, twice at most (also once on `main`); by hand,
+`rerun-unstarted.yml` runs exactly those jobs again (one request for all of them; not when a job ran and failed),
+twice at most (also once on `main`); by hand,
 `gh run rerun <id> --failed`.
 
 Checked on every build, as built: `selftest` (13), the manifest against the source and the pins (modules, code

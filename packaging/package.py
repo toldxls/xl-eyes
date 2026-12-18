@@ -9,7 +9,7 @@ and a SHA256SUMS file beside them. The names are the ones `pxrd_review.update.bu
 
     python packaging/package.py            # after: pyinstaller packaging/pxrd.spec --noconfirm
 """
-import hashlib, os, platform, re, shutil, subprocess, sys, zipfile
+import hashlib, os, platform, re, shutil, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -54,6 +54,23 @@ def windows(v):
     return [out]
 
 
+def disk_image(cmd, out, tries=5, wait=10, run=subprocess.run, sleep=time.sleep):
+    """`hdiutil create`, tried again when it could not. It mounts a scratch volume to fill, and on a machine where
+    something else is looking at new volumes (a build machine's indexer, a scanner) the unmount is at times refused:
+    "hdiutil: create failed - Resource busy" — the image is fine a few seconds later. Every refusal is printed; one
+    that repeats `tries` times is a failure. -> the number of the try that made the image."""
+    for n in range(1, tries + 1):
+        r = run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if r.returncode == 0 and os.path.isfile(out):
+            return n
+        print('hdiutil create, try %d of %d: exit %s — %s' % (n, tries, r.returncode, (r.stderr or '').strip() or 'no image written'), file=sys.stderr, flush=True)
+        if os.path.lexists(out):
+            os.remove(out)                                   # never a half-written image under the release's name
+        if n < tries:
+            sleep(wait * n)
+    sys.exit('no disk image after %d tries: %s' % (tries, out))
+
+
 def macos(v):
     app = os.path.join(DIST, 'xl-eyes.app')
     if not os.path.isdir(app):
@@ -69,8 +86,8 @@ def macos(v):
     out = os.path.join(OUT, 'xl-eyes-%s-macos-%s.dmg' % (v, arch))
     if os.path.exists(out):
         os.remove(out)
-    subprocess.run(['hdiutil', 'create', '-volname', 'xl-eyes %s' % v, '-srcfolder', stage, '-fs', 'HFS+', '-format', 'UDZO',
-                    '-imagekey', 'zlib-level=9', '-ov', out], check=True, stdout=subprocess.DEVNULL)
+    disk_image(['hdiutil', 'create', '-volname', 'xl-eyes %s' % v, '-srcfolder', stage, '-fs', 'HFS+', '-format', 'UDZO',
+                '-imagekey', 'zlib-level=9', '-ov', out], out)
     shutil.rmtree(stage, ignore_errors=True)
     return [out]
 

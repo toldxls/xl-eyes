@@ -147,6 +147,59 @@ class Parsed(unittest.TestCase):
                 out.append(prefix + re.sub(r'\$\{\{\s*matrix\.([\w-]+)\s*\}\}', lambda m: str(combo.get(m.group(1), m.group(0))), label))
         return out
 
+    @unittest.skipUnless(yaml and os.name == 'posix' and shutil.which('bash') and shutil.which('jq'), 'needs PyYAML, bash and jq')
+    def test_jobs_never_given_a_machine_are_run_again_in_one_request(self):
+        # the step itself, with a stand-in for `gh` that answers as GitHub does — including its refusal of a second
+        # rerun request once the first has begun the next attempt (two unstarted jobs once left the second never run)
+        script = yaml.safe_load(text('rerun-unstarted.yml'))['jobs']['rerun']['steps'][0]['run']
+        script = script.replace('${{ github.event.workflow_run.run_attempt }}', '1').replace('${{ github.event.workflow_run.conclusion }}', 'cancelled')
+        self.assertNotIn('${{', script)
+        NEVER = 'The job was not acquired by Runner of type hosted even after multiple attempts'
+        def go(jobs, event='push', head='a' * 40, branch_head='a' * 40):
+            with tempfile.TemporaryDirectory() as d:
+                import json
+                with open(os.path.join(d, 'state.json'), 'w') as f:
+                    json.dump({'run': {'event': event, 'head_branch': 'main', 'head_sha': head}, 'branch_head': branch_head,
+                               'jobs': {'jobs': [{'id': i, 'name': n, 'conclusion': c} for i, (n, c, _) in enumerate(jobs, 1)]},
+                               'notes': {str(i): note for i, (_, _, note) in enumerate(jobs, 1)}}, f)
+                with open(os.path.join(d, 'gh'), 'w') as f:
+                    f.write('''#!%s
+import json, os, sys
+d = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; s = json.load(open(os.path.join(d, 'state.json')))
+log = os.path.join(d, 'asked.txt')
+if a[0] == 'api':
+    p = a[1]
+    if '/check-runs/' in p: print(s['notes'][p.split('/check-runs/')[1].split('/')[0]])
+    elif '/commits/' in p: print(s['branch_head'])
+    elif '/jobs' in p: print(json.dumps(s['jobs']))
+    else: print(json.dumps(s['run']))
+elif a[:2] == ['run', 'rerun']:
+    if os.path.exists(log):
+        sys.exit('job cannot be rerun')                      # the next attempt has begun: GitHub takes no second request
+    open(log, 'w').write(' '.join(a))
+else:
+    sys.exit('not expected: %%r' %% a)
+''' % shutil.which('python3'))
+                os.chmod(os.path.join(d, 'gh'), 0o755)
+                p = subprocess.run(['bash', '-c', script], capture_output=True, text=True, cwd=d,
+                                   env=dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], GITHUB_REPOSITORY='o/r', RUN='77'))
+                asked = open(os.path.join(d, 'asked.txt')).read() if os.path.exists(os.path.join(d, 'asked.txt')) else None
+                return p.returncode, asked, p.stdout + p.stderr
+        ok = ('build', 'success', '')
+        code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER), ('unit (macos-arm64)', 'cancelled', NEVER)])
+        self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)        # two of them: one request, and it is not refused
+        code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER)])
+        self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)
+        for jobs, why in (([ok, ('macos-arm64', 'cancelled', NEVER), ('windows-x64', 'cancelled', '')], 'cancelled by hand as well'),
+                          ([ok, ('macos-arm64', 'cancelled', NEVER), ('macos-x86_64', 'failure', '')], 'a job ran and failed: no second try for it'),
+                          ([ok, ('macos-x86_64', 'failure', '')], 'a failure alone'), ([ok], 'nothing cancelled')):
+            code, asked, said = go(jobs)
+            self.assertEqual((code, asked), (0, None), why + '\n' + said)
+        code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER)], branch_head='b' * 40)
+        self.assertEqual((code, asked), (0, None), said); self.assertIn('no longer its branch', said)     # superseded: its rerun would cancel the newer run
+        code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER)], event='release', branch_head='b' * 40)
+        self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)                    # a release's gate is of its tag, never superseded
+
     def test_what_finish_asks_of_a_run_is_what_this_workflow_runs(self):
         spec = importlib.util.spec_from_file_location('release_script_w', os.path.join(ROOT, 'packaging', 'release.py'))
         R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)

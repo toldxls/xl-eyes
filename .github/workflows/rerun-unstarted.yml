@@ -38,15 +38,22 @@ jobs:
           fi
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100&filter=latest")
           never=""; other=""
+          failed=$(jq -r '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length' <<<"$jobs")
           while IFS=$'\t' read -r id name; do
             [ -n "$id" ] || continue
             notes=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message')     # a failed question fails the step: it is not read as "no"
             if grep -q 'not acquired by Runner' <<<"$notes"; then never="$never $id"; echo "never given a machine: $name"; else other="$other $id"; echo "cancelled otherwise: $name"; fi
           done < <(jq -r '.jobs[] | select(.conclusion == "cancelled") | "\(.id)\t\(.name)"' <<<"$jobs")
           # every cancelled job must be one GitHub never started: a run cancelled by hand has others, and is left alone.
-          # Only THOSE jobs are run again (and what waits for them) — a job that ran and failed gets no second try here.
-          if [ -n "$never" ] && [ -z "$other" ]; then
-            for id in $never; do gh run rerun --repo "$GITHUB_REPOSITORY" --job "$id"; done
+          # Only THOSE jobs are run again (and what waits for them) — a job that ran and failed gets no second try here,
+          # so a run in which one did is left as it is: it is red whatever the unstarted jobs would say.
+          # ONE request for all of them: a rerun of one job begins the run's next attempt, and a second request is then
+          # refused ("cannot be rerun") — two unstarted jobs once left the second never run. With no job failed,
+          # "the failed jobs" of the run are exactly the cancelled ones.
+          if [ -n "$never" ] && [ -z "$other" ] && [ "$failed" != "0" ]; then
+            echo "run $RUN: $failed job(s) ran and failed, so the jobs GitHub never started are not run again"
+          elif [ -n "$never" ] && [ -z "$other" ]; then
+            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
             echo "run $RUN: the jobs GitHub never started are run again (attempt ${{ github.event.workflow_run.run_attempt }} of 3 was short of a machine)"
           else
             echo "run $RUN ended ${{ github.event.workflow_run.conclusion }} with nothing to run again here"
