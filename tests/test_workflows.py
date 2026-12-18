@@ -91,6 +91,17 @@ class Parsed(unittest.TestCase):
             for step in self.gate[jid]['steps']:
                 self.assertNotRegex(step.get('run') or '', r'(?m)selfupdate_test|smoke\.py|^\s*(python\S* -m )?pip install|xl-eyes(\.exe)? ', jid)
 
+    def test_the_python_a_build_freezes_is_the_one_the_pins_are_for(self):
+        spec = importlib.util.spec_from_file_location('pin_script', os.path.join(ROOT, 'packaging', 'pin.py'))
+        pin = importlib.util.module_from_spec(spec); spec.loader.exec_module(pin)
+        want = '%d.%d.' % pin.FROZEN
+        for jid in ('build', 'pinned-unit'):
+            versions = [str(s['with']['python-version']) for s in self.gate[jid]['steps'] if 'setup-python' in str(s.get('uses')) ]
+            self.assertEqual(len(versions), 1, jid)
+            self.assertTrue(versions[0].startswith(want) and versions[0].count('.') == 2, '%s freezes Python %s; the pins are for %s (an exact version, not a line)' % (jid, versions[0], want + 'x'))
+        with open(os.path.join(ROOT, 'packaging', 'requirements-build.txt'), encoding='utf-8') as f:
+            self.assertIn('CPython %d.%d' % pin.FROZEN, f.read())
+
     def test_every_job_stops_by_itself(self):
         for n, flow in self.flows.items():
             for jid, job in flow['jobs'].items():

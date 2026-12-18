@@ -50,6 +50,12 @@ package version in `pyproject.toml`.
 | [0.3.0–0.3.5](#035--2026-07-16) | 13–16 Jul | The review GUI; the reference-title check writes a tracked change; two security passes |
 | [0.2.0–0.2.9](#early-releases--2026-07-08-to-07-13) | 8–13 Jul | First packaged release; the docx write path made safe; the early checks |
 
+## [Unreleased]
+
+### Changed
+- **The packaged builds freeze Python 3.15** (they froze 3.12, a line that no longer gets installers for Windows and macOS).
+  Every pinned library is at the same version; the tool's output on the regression batch is byte for byte what it was.
+
 ## [0.23.0] — 2026-12-17
 **The tool without an install.** Packaged builds for Windows and macOS carry their own Python and libraries, are the same tool
 as the command-line install, and update themselves in place. Updates of every form now follow the latest release, checked

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write packaging/requirements-build.txt: every package a packaged build is made from, at ONE version, with the
-SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure-Python; CPython 3.12).
+SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure-Python; CPython 3.15).
 
     python packaging/pin.py            # rewrite the file from PINS below (asks pypi.org for the hashes)
     python packaging/pin.py --check    # the file IS what PINS says, and pyproject.toml's dependencies are all in it (no network)
@@ -57,11 +57,13 @@ PINS = [
     ('pefile', '2024.8.26', WIN),
     ('pywin32-ctypes', '0.2.3', WIN),
 ]
-PY_OK = re.compile(r'^(py3|py2\.py3|cp312|cp3(\d+))$')
+FROZEN = (3, 15)                              # the Python a build freezes: the workflow's `python-version` is this line's (tests.test_workflows)
+CP = 'cp%d%d' % FROZEN
+PY_OK = re.compile(r'^(py3|py2\.py3|cp3(\d+))$')
 
 
 def wheel_ok(filename):
-    """A wheel CPython 3.12 can install on Windows x64 or macOS."""
+    """A wheel CPython 3.15 can install on Windows x64 or macOS."""
     m = re.match(r'^.+?-[^-]+?(?:-\d[^-]*)?-([^-]+)-([^-]+)-([^-]+)\.whl$', filename)
     if not m:
         return False
@@ -69,7 +71,7 @@ def wheel_ok(filename):
     ok_py = False
     for tag in py.split('.'):
         g = PY_OK.match(tag)
-        if g and (tag in ('py3', 'cp312') or (g.group(2) and abi == 'abi3' and int(g.group(2)) <= 12)):
+        if g and (tag in ('py3', CP) or (g.group(2) and abi == 'abi3' and int(g.group(2)) <= FROZEN[1])):
             ok_py = True
     if py == 'py2.py3':
         ok_py = True
@@ -171,14 +173,14 @@ def main():
         print('requirements-build.txt %s' % ('is OUT OF STEP' if problems else 'is PINS, exactly (%d packages)' % len(have)))
         return 1 if problems else 0
     lines = ['# Written by packaging/pin.py — do not edit by hand. Every package of a packaged build, one version each,',
-             '# with the SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure Python; CPython 3.12).',
+             '# with the SHA-256 of each wheel PyPI publishes for it (Windows x64, macOS, pure Python; CPython 3.15).',
              '#   pip install --require-hashes --only-binary :all: -r packaging/requirements-build.txt', '']
     for name, version, marker in PINS:
         j = fetch(name, version)
         version = version or j['info']['version']
         files = [u for u in j['urls'] if u['packagetype'] == 'bdist_wheel' and wheel_ok(u['filename']) and not u.get('yanked')]
         if not files:
-            sys.exit('%s %s: no wheel for CPython 3.12 on Windows x64 / macOS' % (name, version))
+            sys.exit('%s %s: no wheel for CPython 3.15 on Windows x64 / macOS' % (name, version))
         lines.append('%s==%s%s \\' % (name, version, ' ; ' + marker if marker else ''))
         hashes = sorted(set(u['digests']['sha256'] for u in files))
         lines += ['    --hash=sha256:%s%s' % (h, ' \\' if i < len(hashes) - 1 else '') for i, h in enumerate(hashes)]

@@ -160,9 +160,11 @@ python packaging/package.py                                        # -> dist/out
 - **Not code-signed.** Windows shows SmartScreen's "protected your PC", macOS refuses the first launch until it is
   allowed in System Settings > Privacy & Security — once per version. On a managed machine (AppLocker, Smart App
   Control, a managed Mac) there may be no way past it: the read-mes say so and point to the pip install.
-- **Python 3.12 is frozen in**, and 3.12 no longer gets Windows / macOS installers, so the interpreter inside a
-  build cannot be newer than 3.12.10. Moving the builds to a line that still gets installers (3.14) needs one
-  round of its own: the version in the workflow, `cp312` in `pin.py`'s `wheel_ok`, and a full run.
-- **Not reproducible** byte for byte, and the actions are pinned by tag, not by commit.
+- **The frozen Python is named in two places that must agree**: `FROZEN` in `pin.py` (which wheels are pinned) and
+  `python-version` of the `build` and `pinned-unit` jobs (`tests.test_workflows` holds them together). It is the
+  current release line, 3.15, so that the interpreter inside a build still gets security releases; moving it is
+  those two lines, `python packaging/pin.py` for the hashes, and a full run — plus the private regression suite
+  through a build frozen with it, which only a machine with the fixtures can run.
+- **Not reproducible** byte for byte.
 - **Never run on a machine that is not a build runner**: an old Windows, a locked-down office PC. One reviewer
   per system should try a release candidate before a release is announced.
