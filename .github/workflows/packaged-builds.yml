@@ -15,12 +15,14 @@ name: Packaged builds
 # Runs on main, by hand (Actions > Packaged builds > Run workflow), and on any branch named
 # packaging/… — the way to try a change to the build without touching main.
 #
-# A RELEASE is published as a PRE-RELEASE (INSTALL.md, Maintainer): no installed tool is offered a pre-release.
-# This workflow then runs on its tag — the unit suite, the wheel that was uploaded (its SHA-256, its version, the
-# same feature checks), the upgrade from older releases, the three builds (each of which also replaces ITSELF from
-# its own download) — and only if EVERY job passed are the packaged files attached. Each build then updates itself
-# from the release over the network, as a reviewer's copy will, and only after that is a final release marked
-# Latest. A failed job leaves it a pre-release: nothing is offered to a reviewer that did not pass.
+# A RELEASE is started by `python packaging/release.py start`: the release commit is pushed as a branch and a tag — not
+# to main — and published as a PRE-RELEASE, which no installed tool is offered. This workflow then runs on its tag:
+# the release is held a pre-release whatever it was published as; the WHEEL is built here; the unit suite, the
+# command-line install, the upgrade from older releases and the three builds (each of which also replaces ITSELF
+# from its own download) are tried — and only if EVERY job passed are the wheel and the packaged files attached.
+# Each build, and a command-line install, then updates itself from the release over the network, as a reviewer's
+# copy will. Nothing here marks a release Latest or touches main: `python packaging/release.py finish` does both,
+# back to back, and refuses unless this run passed whole. A failed job leaves a pre-release nobody is offered.
 
 on:
   push:
@@ -74,11 +76,13 @@ jobs:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
-          python-version: '3.12'
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: '3.12.10'            # exactly: what is frozen into a build is not whatever 3.12 is today
 
       - name: The version is the release's (a release only)
         if: github.event_name == 'release'
@@ -198,9 +202,12 @@ jobs:
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
           if (-not (Test-Path $iscc)) {
-            choco install innosetup --no-progress -y
+            choco install innosetup --version=6.7.1 --no-progress -y
             $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           }
+          # the compiler that makes the installer reviewers run: the 6.x line this script was written for, not whatever is newest
+          $engine = (& $iscc /? 2>&1 | Out-String)
+          if ($engine -notmatch 'Inno Setup 6\.') { throw "the installer compiler is not Inno Setup 6.x: $(($engine -split "`n")[0])" }
           & $iscc packaging\windows-installer.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
           $setup = "dist\out\xl-eyes-$v-windows-x64-setup.exe"
@@ -276,7 +283,7 @@ jobs:
         shell: bash
         run: cat dist/out/SHA256SUMS-*.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: xl-eyes-${{ matrix.name }}
           path: dist/out/*
@@ -303,12 +310,12 @@ jobs:
     steps:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'            # the interpreter the builds freeze
       - name: Install the pinned build set
         shell: bash
         run: |
@@ -351,9 +358,11 @@ jobs:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: ${{ matrix.python }}
 
@@ -391,9 +400,11 @@ jobs:
       - name: Keep line endings as committed
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: '3.12'
 
@@ -445,105 +456,143 @@ jobs:
     if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/packaging/')
     uses: ./.github/workflows/ci.yml
 
-  # The WHEEL a release carries is what `pxrd update` installs — and it is built and uploaded by hand. A release only:
-  # exactly one wheel, named for the tag, matching SHA256SUMS.txt, installed into a clean Python and put through the
-  # same checks as everything else (its modules, code digest and data files against the tag's source).
+  # The WHEEL is what `pxrd update` installs. It is BUILT HERE, from the commit under test, with the pinned
+  # setuptools — not on a maintainer's machine — and checked: one wheel, named for the version, holding exactly the
+  # modules git tracks, installed into a clean Python and put through the same checks as every copy. On a release
+  # `attach` puts it there with its SHA-256: no file of a release is uploaded by hand.
   wheel:
-    name: the release's wheel
-    if: github.event_name == 'release'
+    name: the wheel
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       PXRD_NO_UPDATE_CHECK: '1'
       PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: '3.12'
 
-      - name: Download it
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+      - name: Build it, with the pinned setuptools
         run: |
           set -euo pipefail
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.whl' --pattern 'SHA256SUMS.txt' --dir "$RUNNER_TEMP/rel"
-          ls -la "$RUNNER_TEMP/rel"
+          python - <<'PY'
+          import re
+          text = open('packaging/requirements-build.txt', encoding='utf-8').read()
+          m = re.search(r'(?m)^setuptools==\S+(?: ;[^\\\n]*)? \\\n(?:[ \t]+--hash=sha256:[0-9a-f]{64}(?: \\)?\n)+', text)
+          assert m, 'setuptools is not pinned with its hash in packaging/requirements-build.txt'
+          open('setuptools.txt', 'w', encoding='utf-8').write(m.group(0))
+          print(m.group(0))
+          PY
+          python -m pip install --require-hashes --only-binary :all: -r setuptools.txt
+          v=$(python packaging/package.py --print-version)
+          mkdir -p "dist/$v"
+          python -m pip wheel . --no-deps --no-build-isolation --wheel-dir "dist/$v"
+          test "$(ls "dist/$v" | wc -l)" -eq 1 || { ls "dist/$v"; echo "exactly one wheel is built"; exit 1; }
+          test -f "dist/$v/pxrd_review-$v-py3-none-any.whl" || { ls "dist/$v"; echo "the wheel is not pxrd_review-$v-py3-none-any.whl"; exit 1; }
+          # every module git tracks is in it, and no module git does not track (a stale build folder packed deleted ones)
+          python - "$v" <<'PY'
+          import subprocess, sys, zipfile
+          v = sys.argv[1]
+          inside = sorted(n for n in zipfile.ZipFile('dist/%s/pxrd_review-%s-py3-none-any.whl' % (v, v)).namelist() if n.startswith('pxrd_review/') and n.endswith('.py'))
+          tracked = sorted(n for n in subprocess.run(['git', 'ls-files', 'pxrd_review'], capture_output=True, text=True, check=True).stdout.split('\n') if n.endswith('.py'))
+          assert inside == tracked, 'in the wheel and not tracked: %s; tracked and not in the wheel: %s' % (sorted(set(inside) - set(tracked)), sorted(set(tracked) - set(inside)))
+          print('%d modules, the ones git tracks' % len(inside))
+          PY
+          (cd "dist/$v" && sha256sum "pxrd_review-$v-py3-none-any.whl" > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
-      - name: One wheel, of this version, with the hash that was published
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/rel"
-          v="${TAG#v}"
-          test "$(ls *.whl | wc -l)" -eq 1 || { echo "a release carries exactly one wheel"; exit 1; }
-          test -f "pxrd_review-$v-py3-none-any.whl" || { echo "the wheel is not pxrd_review-$v-py3-none-any.whl"; exit 1; }
-          grep -E "^[0-9a-f]{64}  pxrd_review-$v-py3-none-any\.whl$" SHA256SUMS.txt > wheel.sum || { echo "SHA256SUMS.txt does not list the wheel"; exit 1; }
-          sha256sum --check --strict wheel.sum
-
-      - name: Installed, it passes what every copy passes — and is the tag's code
+      - name: Installed, it passes what every copy passes — and is this commit's code
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install "$RUNNER_TEMP"/rel/*.whl
+          python -m pip install dist/*/pxrd_review-*.whl
           cd "$RUNNER_TEMP"
           python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
 
-      # what an installed tool will do with THIS release once the packaged files are beside the wheel: the hash must
+      # what an installed tool will do with the release once the packaged files are beside the wheel: the hash must
       # still be found (a second checksum file sorts before SHA256SUMS.txt and does not list the wheel)
-      - name: The updater finds the wheel and its hash on this release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+      - name: The updater would find this wheel and its hash on a release
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
-          python - "$RUNNER_TEMP/release.json" <<'PY'
-          import json, sys, urllib.request
+          python - "$(python packaging/package.py --print-version)" <<'PY'
+          import json, sys
           from pxrd_review import update as U
-          rel = json.load(open(sys.argv[1]))
-          rel['assets'] = sorted(rel['assets'] + [{'name': 'SHA256SUMS-packaged.txt', 'browser_download_url': 'packaged:'}], key=lambda a: a['name'].lower())
+          v = sys.argv[1]; whl = 'pxrd_review-%s-py3-none-any.whl' % v
+          base = 'https://github.com/%s/releases/download/v%s/' % (U.REPO, v)
+          rel = {'tag_name': 'v' + v, 'html_url': base, 'assets': [{'name': n, 'browser_download_url': base + n} for n in sorted(['SHA256SUMS-packaged.txt', 'SHA256SUMS.txt', whl], key=str.lower)]}
+          sums = open('dist/%s/SHA256SUMS.txt' % v, encoding='utf-8').read()
           def fetch(url, timeout=None):
               if url == U.RELEASE_API: return json.dumps(rel)
-              if url == U.MAIN_INIT: raise OSError('not asked')
-              if url == 'packaged:': return '0' * 64 + '  xl-eyes-x.zip\n'
-              return urllib.request.urlopen(url, timeout=30).read().decode()
+              if url == U.RELEASES_API: return json.dumps([rel])
+              if url.endswith('/SHA256SUMS-packaged.txt'): return '0' * 64 + '  xl-eyes-x.zip\n'
+              if url.endswith('/SHA256SUMS.txt'): return sums
+              raise OSError('not asked: %s' % url)
           U.checkout = lambda: None
           r = U.check(fetch)
           print({k: r[k] for k in ('release', 'wheel_name', 'sha256', 'error')})
-          assert r['wheel'] and r['sha256'] and len(r['sha256']) == 64, 'the updater would not verify this wheel'
+          assert r['wheel_name'] == whl and r['sha256'] == sums.split()[0], 'the updater would not verify this wheel'
           assert U.pip_command(info=r)[-1].endswith('#sha256=' + r['sha256'])
           PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: wheel
+          path: |
+            dist/*/pxrd_review-*.whl
+            dist/*/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
 
   # A packaging/… branch REHEARSES the end of the gate: the files are collected and verified exactly as for a
   # release, with no permission to write anything.
   rehearse:
     name: the packaged files, as a set (a rehearsal)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/packaging/')
-    needs: [build, pinned-unit, command-line, upgrade, unit]
+    needs: [build, pinned-unit, command-line, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           path: got
           pattern: xl-eyes-*
           merge-multiple: true
       - run: python3 packaging/verify_assets.py got
 
-  # A release gets its packaged builds here, and only here: after EVERY job above passed on its tag. It is still a
-  # pre-release then: `self-update` tries the files where they now are, and `promote` marks a final release Latest —
-  # the moment installed tools are offered it.
+  # A release under this gate is a PRE-RELEASE, whatever it was published as: one published without the flag is the
+  # release every installed tool is offered, at once, before a single check has run — it is put back here, in the
+  # first seconds of the run, and nothing is attached to a release this job did not hold.
+  hold:
+    name: held as a pre-release
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .prerelease)" = "true"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$latest" != "$TAG" || { echo "$TAG is still what GitHub answers as the latest release"; exit 1; }
+          echo "$TAG is held as a pre-release; the latest release is $latest"
+
+  # A release gets its files here, and only here: the wheel and the packaged builds, after EVERY job above passed on
+  # its tag. It is still a pre-release then; `self-update` tries the files where they now are.
   attach:
     name: attach
     if: github.event_name == 'release'
-    needs: [build, pinned-unit, command-line, upgrade, unit, wheel]
+    needs: [hold, build, pinned-unit, command-line, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -552,36 +601,80 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           path: got
           pattern: xl-eyes-*
           merge-multiple: true
 
-      - name: Exactly the four files, each matching the SHA-256 its build recorded
-        run: python3 packaging/verify_assets.py got "$TAG"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
+        with:
+          name: wheel
+          path: whl
 
-      # the tag may not have moved since these files were built from it (a history rewrite, a re-tag), and files
-      # reviewers may already have are never replaced by a later rebuild
-      - name: The tag is still the commit that was built, and nothing published is overwritten
+      - name: Exactly the four builds, each matching the SHA-256 its build recorded — and the one wheel, matching its own
+        run: |
+          set -euo pipefail
+          python3 packaging/verify_assets.py got "$TAG"
+          v="${TAG#v}"
+          find whl -type f | sort
+          test "$(find whl -type f | wc -l)" -eq 2
+          cd "$(dirname "$(find whl -name SHA256SUMS.txt)")"
+          grep -E "^[0-9a-f]{64}  pxrd_review-$v-py3-none-any\.whl$" SHA256SUMS.txt > wheel.sum || { echo "SHA256SUMS.txt does not list pxrd_review-$v-py3-none-any.whl"; exit 1; }
+          test "$(wc -l < SHA256SUMS.txt)" -eq 1
+          sha256sum --check --strict wheel.sum && rm wheel.sum
+
+      # the tag may not have moved since these files were built from it (a history rewrite, a re-tag)
+      - name: The tag is still the commit that was built
         run: |
           set -euo pipefail
           now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           test "$now" = "$GITHUB_SHA" || { echo "the tag $TAG is now $now; these files were built from $GITHUB_SHA"; exit 1; }
+
+      # A file reviewers may already have is never replaced: one that is on the release already must be this run's,
+      # byte for byte (an upload that broke off half-way is then simply carried on), and anything else stops here.
+      - name: Attach
+        run: |
+          set -euo pipefail
+          mkdir all had
+          cp got/* all/; find whl -type f -exec cp {} all/ \;
+          ls -la all
+          test "$(ls all | wc -l)" -eq 7
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name' > have.txt
-          for f in got/*; do
-            if grep -qxF "$(basename "$f")" have.txt; then echo "$(basename "$f") is already on the release: not replaced"; exit 1; fi
+          while read -r n; do
+            [ -n "$n" ] || continue
+            test -f "all/$n" || { echo "$n is on the release and is not one of this run's seven files"; exit 1; }
+          done < have.txt
+          for f in all/*; do
+            n=$(basename "$f")
+            if grep -qxF "$n" have.txt; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$n" -D had --clobber
+              cmp -s "$f" "had/$n" || { echo "$n is already on the release with other bytes: not replaced"; exit 1; }
+              echo "$n is already there, byte for byte"
+            else
+              gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+            fi
           done
 
-      - name: Attach
-        run: gh release upload "$TAG" got/* --repo "$GITHUB_REPOSITORY"
+      # INSTALL.md sends reviewers to the end of a release's notes for the install line: written here, with the hash
+      # of the wheel that was just attached
+      - name: The install line, at the end of the notes
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          sha=$(cut -d' ' -f1 "$(find whl -name SHA256SUMS.txt)")
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -q "#sha256=$sha" notes.md; then
+            printf '\n\nSHA-256 of the wheel: `%s`\n\n```\npip install --upgrade "https://github.com/%s/releases/download/%s/pxrd_review-%s-py3-none-any.whl#sha256=%s"\n```\n' "$sha" "$GITHUB_REPOSITORY" "$TAG" "$v" "$sha" >> notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          fi
 
-  # Each build then updates ITSELF from the release, over the network, as a reviewer's copy will (self-update.yml) —
-  # before the release is marked Latest.
+  # Each build — and a command-line install — then updates ITSELF from the release, over the network, as a reviewer's
+  # copy will (self-update.yml).
   self-update:
     if: github.event_name == 'release'
     needs: attach
@@ -602,21 +695,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
       - id: find
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
-          tag=$(python3 - <<'PY'
-          import json
-          from pxrd_review.update import vkey
-          have = [r['tag_name'] for r in json.load(open('releases.json')) if not r.get('draft') and vkey(r.get('tag_name') or '') >= vkey('0.23.0rc5')
-                  and sum(1 for a in r.get('assets') or [] if a.get('name', '').startswith('xl-eyes-')) >= 4]
-          print(max(have, key=vkey) if have else '')
-          PY
-          )
+          tag=$(python3 packaging/release.py newest)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "newest release with builds: ${tag:-none}"
 
@@ -627,28 +712,17 @@ jobs:
     with:
       tag: ${{ needs.newest-release.outputs.tag }}
 
-  promote:
-    name: mark Latest
+  # The last job: nothing is marked and nothing is moved here. `python packaging/release.py finish <version>` reads this
+  # run — every job of it — and only then moves main to the release commit and marks the release Latest, together.
+  ready:
+    name: every check passed
     if: github.event_name == 'release'
     needs: [attach, self-update]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 5
     env:
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      # a final version (1.2.3) becomes the release tools are offered; a release candidate (1.2.3rc1) stays a pre-release
-      - name: Mark Latest
-        run: |
-          set -euo pipefail
-          if [[ "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
-            # … and it IS what GitHub now answers an installed tool with (the address `update` asks)
-            now=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-            test "$now" = "$TAG" || { echo "GitHub names $now as the latest release, not $TAG"; exit 1; }
-            echo "$TAG is now the latest release"
-          else
-            echo "$TAG is a pre-release version: left as one"
-          fi
+      - run: |
+          echo "$TAG passed every check, its files are attached, and each build updated itself from it."
+          echo "It is still a pre-release, and main has not moved:  python packaging/release.py finish ${TAG#v}"

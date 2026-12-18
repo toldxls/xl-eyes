@@ -45,47 +45,36 @@ jobs:
           - { os: macos-15-intel, name: macos-x86_64, ext: dmg }
     env:
       PYTHONUTF8: '1'
-      GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: '3.12'
       - name: The build this run made
         if: inputs.built_here
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: xl-eyes-${{ matrix.name }}
           path: got
       - name: The build the release carries
         if: ${{ !inputs.built_here }}
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "xl-eyes-${TAG#v}-${{ matrix.name }}.${{ matrix.ext }}" -D got
-      # the newest EARLIER release whose build for this system can update itself and can send a token with its
-      # question to GitHub (0.23.0rc5 was the first that does both)
+      # the newest EARLIER release whose build for this system can update itself, can send a token with its question,
+      # and passed its own gate (packaging/release.py older: a final version still held as a pre-release did not)
       - name: An earlier build to update from, if there is one
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
-          python - "$TAG" "-${{ matrix.name }}.${{ matrix.ext }}" <<'PY' > older.txt
-          import json, sys
-          from pxrd_review.update import vkey
-          tag, suffix = sys.argv[1], sys.argv[2]
-          best = None
-          for r in json.load(open('releases.json')):
-              t = r.get('tag_name') or ''
-              name = 'xl-eyes-%s%s' % (t.lstrip('vV'), suffix)
-              if r.get('draft') or not (vkey('0.23.0rc5') <= vkey(t) < vkey(tag)) or name not in [a.get('name') for a in r.get('assets') or []]:
-                  continue
-              if best is None or vkey(t) > vkey(best[0]):
-                  best = (t, name)
-          print(' '.join(best) if best else '')
-          PY
+          python packaging/release.py older "$TAG" "-${{ matrix.name }}.${{ matrix.ext }}" > older.txt
           read -r old_tag old_name < <(tr -d '\r' < older.txt) || true      # Windows' Python ends the line with a CR
           if [ -n "${old_tag:-}" ]; then
             gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D older
@@ -108,3 +97,50 @@ jobs:
           else
             python packaging/selfupdate_test.py "$this" --live
           fi
+
+  # The command-line install does the same, the same way: an earlier release's wheel installed with pip, then
+  # `pxrd update` — which must find this release, take its wheel by the SHA-256 published here, and be this version.
+  command-line:
+    name: command line
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: An earlier release's wheel, or this one's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python packaging/release.py older "$TAG" wheel > older.txt
+          read -r old_tag old_name < older.txt || true
+          if [ -n "${old_tag:-}" ]; then
+            gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D "$RUNNER_TEMP/old"
+            echo "FORCE=" >> "$GITHUB_ENV"; echo "updating from $old_tag"
+          else
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "pxrd_review-${TAG#v}-py3-none-any.whl" -D "$RUNNER_TEMP/old"
+            echo "FORCE=--force" >> "$GITHUB_ENV"; echo "no earlier release to update from: this one is put over itself"
+          fi
+      - name: pip install it, then update
+        env:
+          PXRD_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "$RUNNER_TEMP"/old/*.whl
+          cd "$RUNNER_TEMP"
+          before=$(python -c "import pxrd_review; print(pxrd_review.__version__)")
+          out=$(pxrd update --pre $FORCE) || { echo "$out"; echo "pxrd update failed"; exit 1; }
+          echo "$out"
+          after=$(python -c "import pxrd_review; print(pxrd_review.__version__)")
+          echo "$before -> $after"
+          test "$after" = "${TAG#v}" || { echo "after the update the install is $after, not ${TAG#v}"; exit 1; }
+          grep -q '#sha256=' <<<"$out" || { echo "the update did not name a hash-pinned wheel"; exit 1; }
+          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"

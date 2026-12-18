@@ -14,8 +14,12 @@ on:
 # the security invariants hold, the unit tests (tests/, synthetic throughout) pass on every Python
 # of the matrix, and the wheel builds cleanly with no secrets or corpus in it.
 
+permissions:
+  contents: read
+
 jobs:
   build:
+    timeout-minutes: 30
     # 3.9 is the floor in pyproject.toml (and what macOS's own python3 still is), but GitHub's
     # Ubuntu 26.04 image has no 3.9 build: that leg stays on 24.04, the last image that carries it.
     runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
@@ -24,10 +28,12 @@ jobs:
       matrix:
         python-version: ['3.9', '3.11', '3.12']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: ${{ matrix.python-version }}
 

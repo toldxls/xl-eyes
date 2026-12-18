@@ -30,17 +30,24 @@ jobs:
       - name: A job that was never given a machine?
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100&filter=latest" --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.id)\t\(.name)"' > cancelled.tsv
-          found=""
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN")
+          # a push run of a commit that is no longer its branch's head was superseded: its rerun would cancel the newer one
+          if [ "$(jq -r .event <<<"$run")" = "push" ]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(jq -r .head_branch <<<"$run")" --jq .sha)
+            if [ "$head" != "$(jq -r .head_sha <<<"$run")" ]; then echo "run $RUN is of a commit that is no longer its branch's head: left alone"; exit 0; fi
+          fi
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100&filter=latest")
+          never=""; other=""
           while IFS=$'\t' read -r id name; do
             [ -n "$id" ] || continue
-            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
-              echo "never started: $name"; found=1
-            fi
-          done < cancelled.tsv
-          if [ -n "$found" ]; then
-            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
-            echo "run $RUN: its unfinished jobs are run again (attempt ${{ github.event.workflow_run.run_attempt }} of 3 was short of a machine)"
+            notes=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message')     # a failed question fails the step: it is not read as "no"
+            if grep -q 'not acquired by Runner' <<<"$notes"; then never="$never $id"; echo "never given a machine: $name"; else other="$other $id"; echo "cancelled otherwise: $name"; fi
+          done < <(jq -r '.jobs[] | select(.conclusion == "cancelled") | "\(.id)\t\(.name)"' <<<"$jobs")
+          # every cancelled job must be one GitHub never started: a run cancelled by hand has others, and is left alone.
+          # Only THOSE jobs are run again (and what waits for them) — a job that ran and failed gets no second try here.
+          if [ -n "$never" ] && [ -z "$other" ]; then
+            for id in $never; do gh run rerun --repo "$GITHUB_REPOSITORY" --job "$id"; done
+            echo "run $RUN: the jobs GitHub never started are run again (attempt ${{ github.event.workflow_run.run_attempt }} of 3 was short of a machine)"
           else
-            echo "run $RUN ended ${{ github.event.workflow_run.conclusion }} with every job given a machine: nothing to run again"
+            echo "run $RUN ended ${{ github.event.workflow_run.conclusion }} with nothing to run again here"
           fi
