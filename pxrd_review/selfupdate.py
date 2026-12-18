@@ -25,6 +25,8 @@ import os, sys, json, time, shutil, hashlib, zipfile, tempfile, subprocess, urll
 
 STAGE, NEW, OLD = '.xl-eyes-update', '.xl-eyes-new', '.xl-eyes-old'      # beside the copy; removed by sweep()
 LOCK = '.stager.pid'                                # in STAGE: the process that is staging there
+LOCK_FRESH = 3600.0                                 # seconds a mark is believed: an update takes minutes
+HANDOVER = 'reopen.json'                            # in the cache folder: the open tab's port and token, for the tool reopened through macOS
 APP, EXE = 'xl-eyes.app', 'xl-eyes.exe'
 MAX_BYTES = 600 * 1000 * 1000                       # no build is near this: a download that passes it is not one
 NEED_FREE = 700 * 1000 * 1000                       # the download, the unpacked copy and the old copy, for a moment
@@ -390,7 +392,10 @@ def stage(info=None, archive=None, sha256=None, say=None):
         raise UpdateError('an update is already being prepared here')
     if not _clear(sdir):
         raise UpdateError('what an earlier update left could not be removed: %s' % sdir)
-    os.mkdir(sdir, 0o700)
+    try:
+        os.mkdir(sdir, 0o700)
+    except OSError as ex:                                   # (Windows tells a folder's permissions only when it is written to)
+        raise UpdateError('the folder this copy is in cannot be written to from this account: %s (%s)' % (box, ex))
     _MINE.add(os.path.realpath(sdir))                       # this process's own sweep must not take it either
     try:
         with open(os.path.join(sdir, LOCK), 'w') as f:
@@ -428,9 +433,11 @@ def stage(info=None, archive=None, sha256=None, say=None):
             raise UpdateError('the new copy says it is %s, not %s — nothing was changed' % (version or 'nothing', expect or 'a version'))
         tell('the new copy (%s) passed its test' % version)
         return {'container': box, 'src': src, 'pairs': _pairs(src, box, lay), 'exe': lay['exe'], 'new_exe': new_exe, 'version': version}
-    except BaseException:
+    except BaseException as ex:
         _MINE.discard(os.path.realpath(sdir))
         _clear(sdir)
+        if isinstance(ex, (OSError, subprocess.SubprocessError, zipfile.BadZipFile)):
+            raise UpdateError('the new copy could not be prepared here (%s) — nothing was changed' % ex)
         raise
 
 
@@ -442,12 +449,25 @@ def stager_alive(sdir):
     tool's sweep starts a few seconds after it opens: an update begun in those seconds lost its unpacked copy to it.)"""
     if os.path.realpath(sdir) in _MINE:
         return True
+    lock = os.path.join(sdir, LOCK)
     try:
-        with open(os.path.join(sdir, LOCK)) as f:
+        with open(lock) as f:
             pid = int(f.read().strip() or 0)
+        age = time.time() - os.path.getmtime(lock)
     except (OSError, ValueError):
         return False
-    return pid != os.getpid() and alive(pid)
+    # a mark names its holder by a number, and numbers are given out again: one older than an update could take is
+    # left over, whoever answers to it now (an update prepared from a terminal left its stage until the next start)
+    return pid != os.getpid() and age < LOCK_FRESH and alive(pid)
+
+
+def abandon(st_or_box):
+    """A stage that will not be finished after all (the hand-over failed): given up, and removed — left claimed, every
+    further Update now of this session answered 'an update is already being prepared here'."""
+    box = st_or_box['container'] if isinstance(st_or_box, dict) else st_or_box
+    sdir = os.path.join(box, STAGE)
+    _MINE.discard(os.path.realpath(sdir))
+    _clear(sdir)
 
 
 def launch_finish(st, relaunch=None, env_extra=None, cwd=None):
@@ -481,6 +501,19 @@ def launch_finish(st, relaunch=None, env_extra=None, cwd=None):
             f.write(str(helper.pid))
     except OSError:
         pass
+    return helper
+
+
+def took_over(helper, seconds=4.0):
+    """Did the finish step accept the job? It waits for this process to end, so one that is still running a few
+    seconds on has; one that has ended refused (it is not the copy staged here, an argument it will not take) — and
+    this tool must then NOT close: nothing would come back."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if helper.poll() is not None:
+            return False
+        time.sleep(0.2)
+    return True
 
 
 # ------------------------------------------------------------------ finish
@@ -524,7 +557,7 @@ def _registry_version(box, version):
         pass
 
 
-def swap(box, src, pairs, exe, version, ask=None, copy=None):
+def swap(box, src, pairs, exe, version, ask=None, copy=None, recheck=None):
     """The exchange itself, in two parts. The slow one first: the new entries are COPIED beside the old ones (into NEW;
     the unpacked copy cannot be moved — it is the program running this), with nothing of the old copy touched. Then,
     entry by entry, the old one is moved into OLD and the new one into its place: two renames, so the time during
@@ -543,6 +576,11 @@ def swap(box, src, pairs, exe, version, ask=None, copy=None):
                 raise UpdateError('the new copy is missing %s' % s)
         for s, d in pairs:
             copy(os.path.join(src, s), os.path.join(new, d))
+        # the copying took a while: anything opened from this folder meanwhile (a second click on the app) is running
+        # from the files about to be moved — looked for AGAIN, at the last moment before the first of them moves
+        still = recheck() if recheck else None
+        if still:
+            raise UpdateError('xl-eyes was opened again from this folder meanwhile (process %s)' % ', '.join(str(p) for p in still))
         for s, d in pairs:
             if os.path.lexists(os.path.join(box, d)):
                 _retry(os.rename, os.path.join(box, d), os.path.join(old, d))
@@ -572,6 +610,51 @@ def swap(box, src, pairs, exe, version, ask=None, copy=None):
     return ''
 
 
+SECRET = ('PXRD_GUI_TOKEN', 'PXRD_GITHUB_TOKEN')
+
+
+def _handover_file(env=None):
+    from pxrd_review import paths as P
+    home = (env or os.environ).get('PXRD_REVIEW_HOME')
+    cache = os.path.join(os.path.abspath(os.path.expanduser(home)), '.cache') if home else P.cache_dir()
+    return os.path.join(cache, HANDOVER)
+
+
+def _hand_over(values, env=None):
+    """What the reopened tool needs and no other account may read, in a file only the owner can open."""
+    path = _handover_file(env)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _clear(path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(values, f)
+        return True
+    except OSError:
+        return False
+
+
+def take_handover(fresh=300.0):
+    """At the tool's start: the token an update left for it (read once, then gone). Only a file of this account's own,
+    not a link, and recent; a setting already in the environment wins."""
+    path = _handover_file()
+    try:
+        st = os.lstat(path)
+        mine = os.name == 'nt' or st.st_uid == os.getuid()
+        if not (mine and (st.st_mode & 0o170000) == 0o100000 and time.time() - st.st_mtime < fresh):
+            return False
+        with open(path, encoding='utf-8') as f:
+            values = json.load(f)
+    except (OSError, ValueError):
+        return False
+    finally:
+        _clear(path)
+    for k, v in (values.items() if isinstance(values, dict) else ()):
+        if k in ('PXRD_GUI_TOKEN',) and isinstance(v, str) and k not in os.environ:
+            os.environ[k] = v
+    return True
+
+
 def finder_launched():
     """Was this tool opened by macOS itself (the Finder, the Dock, `open`) and not typed in a terminal? Then it is an
     application to macOS — a Dock icon, its own entry under Privacy — and is reopened as one."""
@@ -590,8 +673,12 @@ def _open_as_app(cmd, env=None):
     env = os.environ if env is None else env
     line = ['/usr/bin/open', '-n', '-g', app]                # a new instance (the old one has just gone), not brought to the front: the tab is
     for k in sorted(env):
-        if k.startswith('PXRD_'):
+        # a command line is readable by every account of the machine while it runs: the tab's token goes by a file
+        # of the owner's alone (take_handover), and a GitHub token is not this tool's to pass on at all
+        if k.startswith('PXRD_') and k not in SECRET:
             line += ['--env', '%s=%s' % (k, env[k])]
+    if env.get('PXRD_GUI_TOKEN') and not _hand_over({'PXRD_GUI_TOKEN': env['PXRD_GUI_TOKEN']}, env):
+        return False
     try:
         r = subprocess.run(line + ['--args'] + list(cmd[1:]), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         return r.returncode == 0
@@ -626,21 +713,40 @@ def _open_again(cmd, cwd, as_app=False):
             out.close()
 
 
-def finish(box, src, pairs, exe, pid, version, was=None, relaunch=None, cwd=None, wait=90.0, as_app=False):
+def _listening(port):
+    import socket
+    try:
+        with socket.create_connection(('127.0.0.1', int(port)), timeout=2):
+            return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def finish(box, src, pairs, exe, pid, version, was=None, relaunch=None, cwd=None, wait=90.0, as_app=False, linger=15.0):
     """Run by the NEW copy from where it was unpacked: wait for the old tool to close, exchange the files, open the tool
     again. Writes how it ended where the reopened tool reads it."""
     res = {'ok': False, 'was': was, 'to': version, 'error': None, 'when': time.strftime('%Y-%m-%d %H:%M:%S')}
     print('[update] %s: %s -> %s in %s' % (res['when'], was, version, box), flush=True)
+    port = os.environ.get('PXRD_GUI_PORT') if relaunch else None
     if not _wait_gone(pid, wait):
-        res['error'] = 'the tool did not close (process %s): nothing was changed' % pid
-        print('[update] ' + res['error'], flush=True)
-        _write_result(res)
-        return res                                          # it is still open: there is nothing to open again
-    more = others(os.path.join(box, exe))
+        if port and not _listening(port):
+            # the number still answers and nothing listens where the tool did: the tool has closed, and its number was
+            # given to another process (Windows hands them out again at once). Waiting longer would reopen nothing.
+            print('[update] process %s still answers, but nothing listens on port %s: the tool has closed' % (pid, port), flush=True)
+        else:
+            res['error'] = 'the tool did not close (process %s): nothing was changed' % pid
+            print('[update] ' + res['error'], flush=True)
+            _write_result(res)
+            return res                                      # it is still open: there is nothing to open again
+    target = os.path.join(box, exe)
+    more, end = others(target), time.monotonic() + linger
+    while more and time.monotonic() < end:                  # what the closed tool had started (a pdf worker inside one call, a rerun)
+        time.sleep(0.5); more = others(target)              # ends with it, a moment later: waited for, not taken for a second window
     if more:
-        res['error'] = 'another xl-eyes window is open (process %s): nothing was changed' % ', '.join(str(p) for p in more)
+        res['error'] = ('another xl-eyes process is still running from this copy (process %s) — a second window, or work the closed one '
+                        'had started: nothing was changed' % ', '.join(str(p) for p in more))
     else:
-        res['error'] = swap(box, src, pairs, exe, version) or None
+        res['error'] = swap(box, src, pairs, exe, version, recheck=lambda: others(target)) or None
     res['ok'] = not res['error']
     if res['ok']:
         _registry_version(box, version)
@@ -668,6 +774,14 @@ def finish_main(a):
         stage_dir = canon(os.path.join(box, STAGE)) + os.sep
         plain = lambda n: isinstance(n, str) and n and n not in ('.', '..') and not any(c in n for c in '/\\') and not n.startswith('.')
         ok = (isinstance(pairs, list) and pairs and all(isinstance(p, list) and len(p) == 2 and plain(p[0]) and plain(p[1]) for p in pairs)
+              # the stage is a FOLDER of this container (a link there would make any copy 'the staged one'), the entries
+              # are the build's own — the app under whatever name it has, or the exe and what came with it under their
+              # own names — and the executable asked for its version afterwards is inside one of them
+              and not os.path.islink(os.path.join(box, STAGE)) and os.path.isdir(os.path.join(box, STAGE))
+              and (all(p[0] == APP and p[1].lower().endswith('.app') for p in pairs) and len(pairs) == 1 if sys.platform == 'darwin'
+                   else all(p[0] == p[1] for p in pairs) and EXE in [p[0] for p in pairs])
+              and all(os.path.lexists(os.path.join(src, p[0])) for p in pairs)
+              and a.exe.replace('\\', '/').split('/')[0] in [p[1] for p in pairs]
               and (canon(src) + os.sep).startswith(stage_dir)
               and canon(sys.executable).startswith(canon(src) + os.sep)
               and (relaunch is None or (isinstance(relaunch, list) and relaunch and all(isinstance(x, str) for x in relaunch)
@@ -695,9 +809,11 @@ def sweep(delay=5.0, tries=4):
         for _ in range(tries):
             time.sleep(delay)
             left = False
+            if stager_alive(os.path.join(box, STAGE)):      # an update is at work here: its unpacked copy, the copy it is
+                left = True; continue                       # putting in place and the old one it keeps to go back to are all its
             for name in (STAGE, NEW, OLD):
                 p = os.path.join(box, name)
-                if not os.path.lexists(p) or (name == STAGE and stager_alive(p)):
+                if not os.path.lexists(p):
                     continue
                 left = not _clear(p) or left
             if not left:

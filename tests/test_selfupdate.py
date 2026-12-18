@@ -298,26 +298,58 @@ class Finish(unittest.TestCase):
 
     def test_an_application_is_reopened_as_one(self):
         # macOS opened the tool (the Finder, the Dock): it is reopened through macOS, with its arguments and its PXRD_
-        # settings handed over by name — started directly it would answer the tab but have no Dock icon
+        # settings handed over by name — started directly it would answer the tab but have no Dock icon. The tab's
+        # token does not go on that command line (every account of the machine can read one): it is left in a file
+        # only the owner can open, which the reopened tool reads once and removes.
         app = os.path.join(self.tmp.name, 'Apps', 'xl-eyes.app'); exe = os.path.join(app, 'Contents', 'MacOS', 'xl-eyes')
         tree(self.tmp.name, {'Apps/xl-eyes.app/Contents/MacOS/xl-eyes': 'x'})
+        home = os.path.join(self.tmp.name, 'a home'); handed = os.path.join(home, '.cache', S.HANDOVER)
         cmd = [exe, '-m', 'pxrd_review.gui.review_gui', '/a batch', '--port', '8123', '--no-browser']
-        env = {'PXRD_GUI_TOKEN': 'tok', 'PXRD_GUI_PORT': '8123', 'PXRD_REVIEW_HOME': '/h', 'HOME': '/Users/x', 'SECRET_OF_ANOTHER_PROGRAM': 's'}
+        env = {'PXRD_GUI_TOKEN': 'tok', 'PXRD_GUI_PORT': '8123', 'PXRD_REVIEW_HOME': home, 'PXRD_GITHUB_TOKEN': 'gh-secret', 'HOME': '/Users/x', 'SECRET_OF_ANOTHER_PROGRAM': 's'}
         ran = []
         def run(line, **kw):
             ran.append(line); return mock.Mock(returncode=0)
         with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', side_effect=run), \
-                mock.patch.object(S.os.path, 'exists', side_effect=lambda p: True), mock.patch.object(S.subprocess, 'Popen', side_effect=AssertionError('started directly')), \
-                mock.patch.dict(os.environ, env, clear=True):
+                mock.patch.object(S.subprocess, 'Popen', side_effect=AssertionError('started directly')), mock.patch.dict(os.environ, env, clear=True):
             S._open_again(cmd, self.tmp.name, as_app=True)
-        self.assertEqual(ran, [['/usr/bin/open', '-n', '-g', app, '--env', 'PXRD_GUI_PORT=8123', '--env', 'PXRD_GUI_TOKEN=tok', '--env', 'PXRD_REVIEW_HOME=/h',
+        self.assertEqual(ran, [['/usr/bin/open', '-n', '-g', app, '--env', 'PXRD_GUI_PORT=8123', '--env', 'PXRD_REVIEW_HOME=' + home,
                                 '--args', '-m', 'pxrd_review.gui.review_gui', '/a batch', '--port', '8123', '--no-browser']])
-        # macOS will not (an older `open`, a refusal): started directly, as a tool typed in a terminal always is
+        self.assertFalse(any('tok' in x or 'gh-secret' in x for x in ran[0]))
+        with open(handed) as f:
+            self.assertEqual(json.load(f), {'PXRD_GUI_TOKEN': 'tok'})                 # the tab's token — and never GitHub's
+        if os.name != 'nt':
+            self.assertEqual(os.stat(handed).st_mode & 0o777, 0o600)
+        # … taken once by the reopened tool, then gone
+        with mock.patch.dict(os.environ, {'PXRD_REVIEW_HOME': home}, clear=True):
+            self.assertTrue(S.take_handover()); self.assertEqual(os.environ.get('PXRD_GUI_TOKEN'), 'tok')
+            self.assertFalse(os.path.exists(handed)); self.assertFalse(S.take_handover())
+        # not one that is old, not a link, not anything but the token, and never over a setting already made
+        for make, want in ((lambda: (tree(home, {'.cache/' + S.HANDOVER: '{"PXRD_GUI_TOKEN": "old"}'}), os.utime(handed, (1, 1))), None),
+                           (lambda: tree(home, {'.cache/' + S.HANDOVER: '{"PXRD_REVIEW_HOME": "/elsewhere", "PATH": "/x"}'}), None),
+                           (lambda: tree(home, {'.cache/' + S.HANDOVER: 'not json'}), None)):
+            make()
+            with mock.patch.dict(os.environ, {'PXRD_REVIEW_HOME': home}, clear=True):
+                S.take_handover()
+                self.assertEqual((os.environ.get('PXRD_GUI_TOKEN'), os.environ.get('PATH'), os.environ.get('PXRD_REVIEW_HOME')), (want, None, home))
+            self.assertFalse(os.path.lexists(handed))                             # whatever it was, it does not stay
+        if os.name != 'nt':
+            tree(home, {'elsewhere.json': '{"PXRD_GUI_TOKEN": "planted"}'}); os.symlink(os.path.join(home, 'elsewhere.json'), handed)
+            with mock.patch.dict(os.environ, {'PXRD_REVIEW_HOME': home}, clear=True):
+                self.assertFalse(S.take_handover()); self.assertNotIn('PXRD_GUI_TOKEN', os.environ)
+            self.assertTrue(os.path.exists(os.path.join(home, 'elsewhere.json')))  # the link went, not what it pointed at
+        tree(home, {'.cache/' + S.HANDOVER: '{"PXRD_GUI_TOKEN": "tok"}'})
+        with mock.patch.dict(os.environ, {'PXRD_REVIEW_HOME': home, 'PXRD_GUI_TOKEN': 'set already'}, clear=True):
+            S.take_handover(); self.assertEqual(os.environ['PXRD_GUI_TOKEN'], 'set already')
+        # macOS will not (an older `open`, a refusal), or the token could not be left: started directly, as a tool typed in a terminal always is
         for refuses, as_app in ((mock.Mock(returncode=1), True), (OSError('no open'), True), (AssertionError('asked macOS'), False)):
             with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', side_effect=[refuses] if not isinstance(refuses, Exception) else refuses), \
-                    mock.patch.object(S.subprocess, 'Popen') as direct, mock.patch.object(P, 'data_home', return_value=self.tmp.name):
+                    mock.patch.object(S.subprocess, 'Popen') as direct, mock.patch.object(P, 'data_home', return_value=self.tmp.name), mock.patch.dict(os.environ, {'PXRD_REVIEW_HOME': home}):
                 S._open_again(cmd, self.tmp.name, as_app=as_app)
             self.assertEqual(direct.call_args[0][0], cmd)
+        with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S, '_hand_over', return_value=False), mock.patch.object(S.subprocess, 'run', side_effect=AssertionError('opened without its token')), \
+                mock.patch.object(S.subprocess, 'Popen') as direct, mock.patch.object(P, 'data_home', return_value=self.tmp.name), mock.patch.dict(os.environ, env, clear=True):
+            S._open_again(cmd, self.tmp.name, as_app=True)
+        self.assertEqual(direct.call_args[0][0], cmd)
         with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.os, 'getppid', return_value=1):
             self.assertTrue(S.finder_launched())
         with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.os, 'getppid', return_value=4321):
@@ -332,10 +364,41 @@ class Finish(unittest.TestCase):
         again.assert_called_once()
         self.assertIn('put back', S.last_result()['error'])
 
-    def test_another_window_of_the_tool_and_nothing_is_exchanged(self):
+    def test_another_process_of_this_copy_and_nothing_is_exchanged(self):
         with mock.patch.object(S, 'others', return_value=[4242]), mock.patch.object(S, '_open_again'), mock.patch('builtins.print'):
+            res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', self.gone_pid(), '9', linger=0.3)
+        self.assertIn('another xl-eyes process', res['error']); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')
+        # what the closed tool had started (a pdf worker inside one call) ends a moment after it: waited for, not refused
+        seen = iter([[4242], [4242], [], []])
+        with mock.patch.object(S, 'others', side_effect=lambda exe: next(seen, [])), mock.patch.object(S, '_open_again'), mock.patch.object(S, 'ask_version', return_value='9'), mock.patch('builtins.print'):
+            res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', self.gone_pid(), '9', linger=10)
+        self.assertTrue(res['ok'], res); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'new')
+
+    def test_opened_again_during_the_copy_and_nothing_is_moved(self):
+        # the copying takes a while; a second click on the app in that time runs from the files about to be moved
+        calls = []
+        def others(exe):
+            calls.append(exe); return [] if len(calls) == 1 else [777]             # nobody when asked first, somebody at the last look
+        with mock.patch.object(S, 'others', side_effect=others), mock.patch.object(S, '_open_again'), mock.patch.object(S, 'ask_version', return_value='9'), mock.patch('builtins.print'):
             res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', self.gone_pid(), '9')
-        self.assertIn('another xl-eyes window', res['error']); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')
+        self.assertIn('opened again from this folder meanwhile (process 777)', res['error']); self.assertIn('not touched', res['error'])
+        self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old'); self.assertEqual(listing(self.box)['_internal/a'], 'old')
+        self.assertFalse(os.path.exists(os.path.join(self.box, S.NEW)))
+
+    def test_a_number_given_to_another_process_does_not_hold_the_update(self):
+        # Windows hands a process's number out again at once: "still running" may be somebody else. Nothing listening
+        # where the tool listened says it has closed; something listening says it has not.
+        import socket
+        srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1); port = str(srv.getsockname()[1])
+        try:
+            with mock.patch.dict(os.environ, {'PXRD_GUI_PORT': port}), mock.patch.object(S, '_open_again') as again, mock.patch('builtins.print'):
+                res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', os.getpid(), '9', relaunch=['x'], wait=0.3)
+            self.assertIn('did not close', res['error']); again.assert_not_called(); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'old')
+        finally:
+            srv.close()
+        with mock.patch.dict(os.environ, {'PXRD_GUI_PORT': port}), mock.patch.object(S, '_open_again') as again, mock.patch.object(S, 'ask_version', return_value='9'), mock.patch('builtins.print'):
+            res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', os.getpid(), '9', relaunch=['x'], wait=0.3)
+        self.assertTrue(res['ok'], res); again.assert_called_once(); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'new')
 
     def args(self, **over):
         a = dict(container=self.box, src=self.src, pairs=json.dumps(self.pairs), exe='xl-eyes.exe', pid='1', version='9', was='8', relaunch=None, cwd=None)
@@ -343,7 +406,7 @@ class Finish(unittest.TestCase):
         return mock.Mock(**a)
 
     def test_only_the_staged_copy_finishes_and_only_its_own_folder(self):
-        with mock.patch.object(S, 'finish', return_value={'ok': True}) as fin, mock.patch('builtins.print'):
+        with mock.patch.object(S, 'finish', return_value={'ok': True}) as fin, mock.patch('builtins.print'), mock.patch.object(S.sys, 'platform', 'win32'):
             self.assertEqual(S.finish_main(self.args()), 2)                       # not a packaged build
             with mock.patch.object(P, 'frozen', return_value=True):
                 inside = os.path.join(self.src, 'xl-eyes.exe')
@@ -351,14 +414,46 @@ class Finish(unittest.TestCase):
                     self.assertEqual(S.finish_main(self.args()), 2)               # the INSTALLED copy asked to finish: not the staged one
                 with mock.patch.object(S.sys, 'executable', inside):
                     elsewhere = os.path.join(self.tmp.name, 'elsewhere'); tree(elsewhere, {'xl-eyes.exe': 'x'})
+                    tree(self.box, {'Thesis/chapter.txt': 'not the tool', 'other.exe': 'another program'}); tree(self.src, {'Thesis/x': 'x'})
                     for bad in (dict(container=elsewhere), dict(src=elsewhere), dict(pairs='[["../x", "y"]]'), dict(pairs='[["a", "b/c"]]'), dict(pairs='[[".hidden", "x"]]'),
                                 dict(pairs='[]'), dict(pairs='not json'), dict(exe='../xl-eyes.exe'), dict(exe=os.path.join(self.box, 'xl-eyes.exe')), dict(pid='0'),
-                                dict(relaunch=json.dumps(['/bin/sh', '-c', 'x'])), dict(relaunch=json.dumps([inside]))):
+                                dict(relaunch=json.dumps(['/bin/sh', '-c', 'x'])), dict(relaunch=json.dumps([inside])),
+                                dict(pairs='[["xl-eyes.exe", "Thesis"]]'),                        # an entry of the build put over something else
+                                dict(pairs='[["Thesis", "Thesis"]]'),                             # … or the build's own entries not among them
+                                dict(pairs='[["_internal", "_internal"], ["xl-eyes.exe", "xl-eyes.exe"], ["nowhere", "nowhere"]]'),   # an entry the unpacked copy does not hold
+                                dict(exe='other.exe')):                                           # its version asked of a program that is not one of the entries
                         self.assertEqual(S.finish_main(self.args(**bad)), 2, bad)
                     fin.assert_not_called()
                     ok = json.dumps([os.path.join(self.box, 'xl-eyes.exe'), '-m', 'pxrd_review.gui.review_gui'])
                     self.assertEqual(S.finish_main(self.args(relaunch=ok)), 0)
                     fin.assert_called_once()
+
+    @unittest.skipIf(os.name == 'nt', 'links need a privilege on Windows')
+    def test_a_link_where_the_stage_should_be_makes_no_copy_the_staged_one(self):
+        # D/.xl-eyes-update -> the folder of the INSTALLED tool: with it, the installed copy "ran from the stage folder"
+        # of D and was let loose on D's other entries
+        installed = os.path.join(self.tmp.name, 'Installed'); d = os.path.join(self.tmp.name, 'D')
+        tree(installed, {'xl-eyes.exe': 'the installed tool', '_internal/a': 'x'}); tree(d, {'xl-eyes.exe': 'x', '_internal/a': 'x', 'Thesis/chapter.txt': 'keep'})
+        os.symlink(installed, os.path.join(d, S.STAGE))
+        a = self.args(container=d, src=os.path.join(d, S.STAGE))
+        with mock.patch.object(S, 'finish', return_value={'ok': True}) as fin, mock.patch('builtins.print'), mock.patch.object(S.sys, 'platform', 'win32'), \
+                mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S.sys, 'executable', os.path.join(installed, 'xl-eyes.exe')):
+            self.assertEqual(S.finish_main(a), 2)
+        fin.assert_not_called()
+
+    def test_the_app_under_its_own_name_only(self):
+        box = os.path.join(self.tmp.name, 'Applications'); src = os.path.join(box, S.STAGE); inside = os.path.join(src, 'xl-eyes.app', 'Contents', 'MacOS', 'xl-eyes')
+        tree(box, {'My eyes.app/Contents/MacOS/xl-eyes': 'old', 'Other.app/x': 'another program'}); tree(src, {'xl-eyes.app/Contents/MacOS/xl-eyes': 'new'})
+        a = lambda **over: self.args(**dict(dict(container=box, src=src, pairs='[["xl-eyes.app", "My eyes.app"]]', exe='My eyes.app/Contents/MacOS/xl-eyes'), **over))
+        with mock.patch.object(S, 'finish', return_value={'ok': True}) as fin, mock.patch('builtins.print'), mock.patch.object(S.sys, 'platform', 'darwin'), \
+                mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S.sys, 'executable', inside):
+            for bad in (dict(pairs='[["xl-eyes.app", "Documents"]]', exe='Documents/Contents/MacOS/xl-eyes'),       # the app put over a folder that is no app
+                        dict(pairs='[["Other.app", "My eyes.app"]]'),                                              # something that is not the build's app
+                        dict(pairs='[["xl-eyes.app", "My eyes.app"], ["xl-eyes.app", "Other.app"]]'),              # … and over a second app as well
+                        dict(exe='Other.app/x')):
+                self.assertEqual(S.finish_main(a(**bad)), 2, bad)
+            fin.assert_not_called()
+            self.assertEqual(S.finish_main(a()), 0); fin.assert_called_once()
 
 
 class Stage(unittest.TestCase):
@@ -447,9 +542,16 @@ class Sweep(unittest.TestCase):
             with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(S, 'layout', return_value={'container': box, 'exe': 'xl-eyes.exe', 'entry': None}):
                 S.sweep(delay=0.01).join(10)
                 self.assertEqual(sorted(os.listdir(box)), ['keep.txt', 'xl-eyes.exe'])
-                tree(box, {S.STAGE + '/' + S.LOCK: str(os.getppid()), S.OLD + '/x': 'old'})
+                tree(box, {S.STAGE + '/' + S.LOCK: str(os.getppid()), S.OLD + '/x': 'old', S.NEW + '/x': 'being put in place'})
                 S.sweep(delay=0.01, tries=1).join(10)
-                self.assertEqual(sorted(os.listdir(box)), [S.STAGE, 'keep.txt', 'xl-eyes.exe'])       # an update being prepared right now is left alone
+                # an update at work here is left alone, whole: its unpacked copy, the copy it is putting in place, and the
+                # old one it keeps to go back to (taken from under it, a failed exchange had nothing to put back)
+                self.assertEqual(sorted(os.listdir(box)), sorted([S.STAGE, S.NEW, S.OLD, 'keep.txt', 'xl-eyes.exe']))
+                # … but a mark older than any update takes is left over: the number in it is somebody else's by now
+                old = time.time() - S.LOCK_FRESH - 60; os.utime(os.path.join(box, S.STAGE, S.LOCK), (old, old))
+                self.assertFalse(S.stager_alive(os.path.join(box, S.STAGE)))
+                S.sweep(delay=0.01, tries=1).join(10)
+                self.assertEqual(sorted(os.listdir(box)), ['keep.txt', 'xl-eyes.exe'])
                 tree(box, {S.STAGE + '/' + S.LOCK: str(os.getpid())})             # … a stale mark of this very process is not one
                 S.sweep(delay=0.01, tries=1).join(10)
                 self.assertEqual(sorted(os.listdir(box)), ['keep.txt', 'xl-eyes.exe'])
@@ -531,7 +633,8 @@ class TheWindowAndTheCommand(unittest.TestCase):
     def test_update_now_stages_hands_over_and_closes(self):
         exits = []
         with mock.patch.object(S, 'stage', side_effect=lambda info, say=None: say('downloading: 3 MB of 40', replace=True) or say('downloading: 40 MB of 40', replace=True) or self.ST) as stage, \
-                mock.patch.object(S, 'launch_finish') as fin, mock.patch.object(U.os, '_exit', side_effect=exits.append), mock.patch.object(U.time, 'sleep'):
+                mock.patch.object(S, 'launch_finish') as fin, mock.patch.object(S, 'took_over', return_value=True) as took, \
+                mock.patch.object(U.os, '_exit', side_effect=exits.append), mock.patch.object(U.time, 'sleep'):
             first = U.gui_update(['/a batch', '--port', '8123'], {'PXRD_GUI_TOKEN': 't', 'PXRD_GUI_PORT': '8123'})
             self.assertEqual(first['how'], 'download'); self.assertIn(first['state'], ('running', 'restarting'))
             for _ in range(200):
@@ -546,6 +649,29 @@ class TheWindowAndTheCommand(unittest.TestCase):
         self.assertEqual(st, self.ST)
         self.assertEqual(kw['relaunch'], P.module_argv('pxrd_review.gui.review_gui') + ['/a batch', '--port', '8123', '--no-browser'])   # the same folder, port — and tab
         self.assertEqual(kw['env_extra'], {'PXRD_GUI_TOKEN': 't', 'PXRD_GUI_PORT': '8123'})
+        took.assert_called_once_with(fin.return_value)
+
+    def test_the_tool_does_not_close_unless_the_new_copy_took_over(self):
+        # the finish step refused the job (it ended at once), or could not be started: closing now, nothing would come
+        # back — the tool stays, says so, and the stage is given up so that the next Update now starts afresh
+        for launch in (dict(return_value=mock.Mock(poll=lambda: 2)), dict(side_effect=OSError('cannot start'))):
+            U._run.update(state='idle', log='', rc=None, how=None)
+            with mock.patch.object(S, 'stage', return_value=self.ST), mock.patch.object(S, 'launch_finish', **launch), mock.patch.object(S, 'took_over', return_value=False), \
+                    mock.patch.object(S, 'abandon') as abandon, mock.patch.object(U.os, '_exit', side_effect=AssertionError('closed')):
+                U.gui_update(['folder'], {})
+                r = self.wait()
+            self.assertEqual((r['state'], r['how']), ('failed', 'download'), r); abandon.assert_called_once_with(self.ST)
+        helper = mock.Mock(); helper.poll.side_effect = [None, None, 2]
+        with mock.patch.object(S.time, 'sleep'):
+            self.assertFalse(S.took_over(helper, seconds=5))                      # it ended while it was watched: it did not take over
+        helper = mock.Mock(); helper.poll.return_value = None
+        self.assertTrue(S.took_over(helper, seconds=0.3))                         # still there: it is waiting for this tool to close
+        # a stage given up is nobody's: removed, and not 'being prepared' any more
+        with tempfile.TemporaryDirectory() as box:
+            sdir = os.path.join(box, S.STAGE); tree(sdir, {'top/xl-eyes.exe': 'x', S.LOCK: str(os.getpid())})
+            with mock.patch.object(S, '_MINE', {os.path.realpath(sdir)}):
+                self.assertTrue(S.stager_alive(sdir)); S.abandon({'container': box})
+                self.assertFalse(os.path.exists(sdir)); self.assertFalse(S.stager_alive(sdir)); self.assertEqual(S._MINE, set())
 
     def test_a_failure_leaves_the_tool_running_and_says_why(self):
         for boom, why in ((S.UpdateError('the download is not the file the release published'), 'not the file the release published'),
@@ -569,10 +695,11 @@ class TheWindowAndTheCommand(unittest.TestCase):
         with mock.patch.object(P, 'frozen', return_value=False):
             self.assertNotIn('frozen', U.status())                                # an ordinary install says nothing of it
 
-    def run_main(self, argv, info=None, why='', stage=None):
+    def run_main(self, argv, info=None, why='', stage=None, took=True):
         out = io.StringIO()
         with mock.patch.object(U, 'check', return_value=dict(self.INFO, **(info or {}))), mock.patch.object(S, 'why_not', return_value=why), \
                 mock.patch.object(S, 'stage', side_effect=stage or (lambda *a, **k: self.ST)) as st, mock.patch.object(S, 'launch_finish') as fin, \
+                mock.patch.object(S, 'took_over', return_value=took), mock.patch.object(S, 'abandon') as self.abandoned, \
                 mock.patch.object(U, 'checkout', return_value=None), mock.patch('sys.stdout', out):
             rc = U.main(argv)
         return rc, out.getvalue(), st, fin
@@ -594,6 +721,14 @@ class TheWindowAndTheCommand(unittest.TestCase):
             raise S.UpdateError('the new copy did not pass its own test')
         rc, out, st, fin = self.run_main([], stage=fails)
         self.assertEqual(rc, 3); self.assertIn('NOT updated', out); self.assertIn(self.INFO['bundle'], out); fin.assert_not_called()
+        # anything else that goes wrong is said the same way — a sentence and the download, never a traceback
+        def breaks(*a, **k):
+            raise PermissionError(13, 'Access is denied')
+        rc, out, st, fin = self.run_main([], stage=breaks)
+        self.assertEqual(rc, 3); self.assertIn('NOT updated: PermissionError', out); self.assertIn(self.INFO['bundle'], out)
+        # and a finish step that would not take over: said, the stage given up
+        rc, out, st, fin = self.run_main([], took=False)
+        self.assertEqual(rc, 3); self.assertIn('would not take over', out); self.abandoned.assert_called_once_with(self.ST)
 
     def test_from_a_file_only_with_its_hash_and_only_a_packaged_build(self):
         rc, out, st, fin = self.run_main(['--from-file', 'x.dmg'])

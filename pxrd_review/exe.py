@@ -86,7 +86,9 @@ def _windowless_log(argv):
     session token), is never written THROUGH a link, and takes the process's own stdout and stderr too, so that what
     the pdf workers and MuPDF print lands in it as well."""
     from pxrd_review import paths as P
-    if not (P.frozen() and sys.platform == 'darwin') or any(not a.startswith('-psn') for a in argv):
+    # (a tool reopened after an update comes with arguments — its folder, its port — and is the Finder's all the same;
+    #  the finish step of an update is not: its own output is the update's log)
+    if not (P.frozen() and sys.platform == 'darwin') or (argv[:1] == ['update'] and '--finish' in argv):
         return None
     try:
         if os.getppid() != 1 or (sys.stdout is not None and sys.stdout.isatty()):

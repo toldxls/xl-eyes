@@ -4664,6 +4664,9 @@ def _main(ap, args):
         if STATE['order']:
             start_analysis()                                # background; the server comes up at once
 
+    if P.frozen():
+        from pxrd_review import selfupdate
+        selfupdate.take_handover()                   # reopened through macOS after an update: the open tab's token, left in a file of the owner's
     relaunched = os.environ.get('PXRD_GUI_PORT', '').isdigit()
     if relaunched:
         args.port = int(os.environ['PXRD_GUI_PORT'])          # a relaunch after Update now: same port

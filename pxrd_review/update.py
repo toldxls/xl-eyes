@@ -103,9 +103,9 @@ def _get(url, timeout=TIMEOUT):
     # others and is refused. PXRD_GITHUB_TOKEN, when set, is sent with the question — to api.github.com only, never
     # with a download or to any other host.
     token = (os.environ.get('PXRD_GITHUB_TOKEN') or '').strip()
-    if token and url.startswith(API):
-        headers['Authorization'] = 'Bearer ' + token
     req = urllib.request.Request(url, headers=headers)
+    if token and url.startswith(API):
+        req.add_unredirected_header('Authorization', 'Bearer ' + token)   # not carried along, should the API ever redirect elsewhere
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
         return r.read().decode('utf-8', 'replace')
 
@@ -388,7 +388,13 @@ def _frozen_update(gui_argv, env_extra):
         relaunch = P.module_argv('pxrd_review.gui.review_gui') + list(gui_argv)
         if '--no-browser' not in relaunch:
             relaunch.append('--no-browser')                   # the open tab reloads; no second tab
-        S.launch_finish(st, relaunch=relaunch, env_extra=env_extra)
+        try:
+            helper = S.launch_finish(st, relaunch=relaunch, env_extra=env_extra)
+            if not S.took_over(helper):
+                raise S.UpdateError('the new copy would not take over (it ended with %s) — nothing was changed' % helper.poll())
+        except BaseException:
+            S.abandon(st)                                     # the stage is nobody's now: the next Update now starts afresh
+            raise
     except Exception as ex:
         why = str(ex) if isinstance(ex, S.UpdateError) else 'the update could not be prepared (%s: %s)' % (type(ex).__name__, ex)
         with _run_lock:
@@ -397,7 +403,7 @@ def _frozen_update(gui_argv, env_extra):
     with _run_lock:
         _run.update(state='restarting', rc=0, how='download',
                     log=_run['log'] + '\nclosing — the new copy takes this one\'s place and reopens the tool')
-    time.sleep(2.0)                                           # let the page read 'restarting'
+    time.sleep(1.5)                                           # let the page read 'restarting'
     os._exit(0)
 
 def _frozen_main(a, info):
@@ -425,8 +431,16 @@ def _frozen_main(a, info):
         return 3
     try:
         st = S.stage(archive=os.path.abspath(a.from_file), sha256=a.sha256, say=say) if a.from_file else S.stage(info, say=say)
-        S.launch_finish(st)
-    except S.UpdateError as ex:
+        try:
+            helper = S.launch_finish(st)
+            if not S.took_over(helper):
+                raise S.UpdateError('the new copy would not take over (it ended with %s) — nothing was changed' % helper.poll())
+        except BaseException:
+            S.abandon(st)
+            raise
+    except Exception as ex:                                   # whatever it was: said in a sentence, with the download, never a traceback
+        if not isinstance(ex, S.UpdateError):
+            ex = '%s: %s' % (type(ex).__name__, ex)
         print('\nNOT updated: %s\nThe download, to replace this copy by hand: %s' % (ex, download))
         return 3
     print('The new copy (%s) takes this one\'s place as this command ends — a few seconds. Then  update --check  says what is installed.' % st['version'])
