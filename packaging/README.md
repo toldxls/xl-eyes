@@ -58,9 +58,14 @@ pre-release. Publishing runs the workflow on the tag:
 | `command-line` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python |
 | `upgrade` | an old release installed, used, upgraded: state kept, the new code in place |
 | `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, and tested again as packed |
+| `pinned-unit` | the unit suite on exactly the libraries a build freezes, on the three systems — beside the build, not inside it (it was a third of the longest job) |
 | `attach` | only if ALL of the above passed: the four files verified as a set, the tag still the commit that was built, nothing already published replaced — attached (the release is still a pre-release) |
 | `self-update` | each build updates ITSELF from the release, over the network (`selfupdate_test.py --live`): the release record, the download, the published SHA-256, the exchange — and, from the newest earlier release whose build can update itself, the window's own Update now to this one |
 | `promote` | only then: a final version is marked **Latest** |
+
+A clean gate takes about seven minutes. `self-update` is a workflow of its own (`self-update.yml`): a `packaging/…` branch
+rehearses it against the newest release that has builds (this branch's test, that release's files), and it can be run by
+hand for any release (Actions > Self-update from a release) — a change to it no longer costs a release candidate.
 
 A job GitHub never gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times
 short) is no verdict: `.github/workflows/rerun-unstarted.yml` runs such a run's unfinished jobs again, twice at most —

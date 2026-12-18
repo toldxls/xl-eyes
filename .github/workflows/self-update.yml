@@ -1,0 +1,110 @@
+name: Self-update from a release
+
+# Each packaged build updates ITSELF from a release, over the network, as a reviewer's copy will: the release record,
+# the download, the SHA-256 the release publishes, the exchange (packaging/selfupdate_test.py --live). And where an
+# earlier release has a build that can update itself, that build is installed and its window's Update now brings it to
+# this one.
+#
+# Called by the release gate (packaged-builds.yml) with the files that run built, after they are attached and before
+# the release is marked Latest; by a packaging/… branch as a rehearsal against the newest release that has builds
+# (this branch's test, the release's files); and by hand, for any release:  Actions > Self-update from a release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: the release whose builds update themselves
+        required: true
+        type: string
+      built_here:
+        description: the builds are the calling run's artifacts (a release gate), not downloaded from the release
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the release whose builds update themselves (for example v0.23.0rc6)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  from-the-release:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64,  ext: zip }
+          - { os: macos-latest,   name: macos-arm64,  ext: dmg }
+          - { os: macos-15-intel, name: macos-x86_64, ext: dmg }
+    env:
+      PYTHONUTF8: '1'
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: The build this run made
+        if: inputs.built_here
+        uses: actions/download-artifact@v4
+        with:
+          name: xl-eyes-${{ matrix.name }}
+          path: got
+      - name: The build the release carries
+        if: ${{ !inputs.built_here }}
+        shell: bash
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "xl-eyes-${TAG#v}-${{ matrix.name }}.${{ matrix.ext }}" -D got
+      # the newest EARLIER release whose build for this system can update itself and can send a token with its
+      # question to GitHub (0.23.0rc5 was the first that does both)
+      - name: An earlier build to update from, if there is one
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" > releases.json
+          python - "$TAG" "-${{ matrix.name }}.${{ matrix.ext }}" <<'PY' > older.txt
+          import json, sys
+          from pxrd_review.update import vkey
+          tag, suffix = sys.argv[1], sys.argv[2]
+          best = None
+          for r in json.load(open('releases.json')):
+              t = r.get('tag_name') or ''
+              name = 'xl-eyes-%s%s' % (t.lstrip('vV'), suffix)
+              if r.get('draft') or not (vkey('0.23.0rc5') <= vkey(t) < vkey(tag)) or name not in [a.get('name') for a in r.get('assets') or []]:
+                  continue
+              if best is None or vkey(t) > vkey(best[0]):
+                  best = (t, name)
+          print(' '.join(best) if best else '')
+          PY
+          read -r old_tag old_name < <(tr -d '\r' < older.txt) || true      # Windows' Python ends the line with a CR
+          if [ -n "${old_tag:-}" ]; then
+            gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D older
+            echo "FROM=older/$old_name" >> "$GITHUB_ENV"
+            echo "updating from $old_tag"
+          else
+            echo "no earlier release has a build that updates itself: this build is put over itself only"
+          fi
+      # GitHub rations anonymous API questions per address, and a build machine shares its address with many others
+      # (a macOS runner was refused for six minutes): the tool sends this run's token with its question.
+      - name: It updates itself from the release
+        shell: bash
+        env:
+          PXRD_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          this=$(ls got/xl-eyes-*-${{ matrix.name }}.${{ matrix.ext }})
+          if [ -n "${FROM:-}" ]; then
+            python packaging/selfupdate_test.py "$this" --live --from "$FROM"
+          else
+            python packaging/selfupdate_test.py "$this" --live
+          fi

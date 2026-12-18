@@ -73,17 +73,18 @@ def version_of(exe, env):
         return None
 
 
-def result(home, wait=600):
+def result(home, wait=300):
     """How the finish step ended (it runs after the command that started it has returned)."""
     path = os.path.join(home, '.cache', S.RESULT)
     end = time.time() + wait
-    while time.time() < end:
+    while True:
         try:
             with open(path, encoding='utf-8') as f:
                 return json.load(f)
         except (OSError, ValueError):
+            if time.time() >= end:
+                return None
             time.sleep(0.5)
-    return None
 
 
 def identity(exe):
@@ -320,11 +321,14 @@ def live(artifact, older, tmp):
     # whoever starts the tool collects it when it ends — the Finder, a shell: at once. This script is that parent here.
     import threading
     threading.Thread(target=win.wait, daemon=True).start()
-    end = time.time() + 900; now = None; last = {}
+    end = time.time() + 420; now = None; last = {}
     while time.time() < end:
         code, st = page.get('/api/update/status', wait=0)
         if st.get('state') == 'failed':
             last = st; break
+        said = result(home2, wait=0)                          # the finish step's own word: a failure is known the moment it is written,
+        if said and not said.get('ok'):                      # not when this script's patience ends (it once waited a quarter of an hour)
+            last = {'log': 'the finish step: %s' % said.get('error')}; break
         code, ver = page.get('/api/version', wait=0)
         now = ver.get('installed')
         if now == want:
