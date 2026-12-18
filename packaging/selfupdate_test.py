@@ -61,7 +61,7 @@ def install(artifact, box):
     return box, os.path.join(box, S.APP, 'Contents', 'MacOS', 'xl-eyes')
 
 
-def run(exe, args, env, timeout=1200):
+def run(exe, args, env, timeout=600):          # well under the job's own limit: a child that hangs is reported, with what it printed
     return subprocess.run([exe] + args, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env, timeout=timeout, stdin=subprocess.DEVNULL)
 
 
@@ -85,6 +85,19 @@ def result(home, wait=300):
             if time.time() >= end:
                 return None
             time.sleep(0.5)
+
+
+def what_was_logged(*homes):
+    """After a FAIL: what the tool and the finish step themselves wrote — the reason is there, not in this script."""
+    for home in homes:
+        for rel in (os.path.join('.cache', 'update.log'), os.path.join('.cache', S.RESULT), 'pxrd.log'):
+            p = os.path.join(home, rel)
+            try:
+                with open(p, encoding='utf-8', errors='replace') as f:
+                    text = f.read()[-2500:]
+            except OSError:
+                continue
+            print('      ---- %s\n%s' % (p, ''.join('      | ' + ln + '\n' for ln in text.splitlines())), flush=True)
 
 
 def identity(exe):
@@ -175,6 +188,15 @@ def offline(artifact, tmp):
             f.write('only the old copy has this')
     was = identity(exe); digest = sha(artifact)
     stage_dir, old_dir = os.path.join(lay['container'], S.STAGE), os.path.join(lay['container'], S.OLD)
+    try:
+        return _offline(artifact, tmp, home, env, box, root, exe, lay, files, keep_root, v, was, digest, stage_dir, old_dir)
+    finally:
+        if FAILS:
+            what_was_logged(home)
+        stop_all(exe)                                        # a window this script started does not outlive it (nor its scratch folder)
+
+
+def _offline(artifact, tmp, home, env, box, root, exe, lay, files, keep_root, v, was, digest, stage_dir, old_dir):
 
     print('refused:', flush=True)
     r = run(exe, ['update', '--from-file', artifact], env)
@@ -222,7 +244,7 @@ def offline(artifact, tmp):
     pairs = [[S.APP, lay['entry']]] if lay['entry'] else [['_internal', '_internal'], [S.EXE, S.EXE]]
     relaunch = [exe, '-m', 'pxrd_review.gui.review_gui', batch, '--port', str(port), '--no-browser', '--no-auto-exit']
     was = identity(exe)
-    os.remove(os.path.join(home, '.cache', S.RESULT))
+    S._clear(os.path.join(home, '.cache', S.RESULT))
     helper = subprocess.Popen([new_exe, 'update', '--finish', '--container', lay['container'], '--src', src, '--pairs', json.dumps(pairs), '--exe', lay['exe'],
                                '--pid', str(win.pid), '--version', v, '--was', v, '--relaunch', json.dumps(relaunch), '--cwd', tmp]
                               + (['--as-app'] if sys.platform == 'darwin' else []),      # as for a tool the Finder opened: reopened through macOS
@@ -260,7 +282,6 @@ def offline(artifact, tmp):
     line(not os.path.exists(stage_dir) and not os.path.exists(old_dir), 'what the update left beside the copy was removed at the start', sorted(os.listdir(lay['container'])))
     ok, got = check_beside(keep_root, files)
     line(ok, 'the files beside the tool are still as they were', got if not ok else '')
-    stop_all(exe)
     return exe
 
 
@@ -271,14 +292,23 @@ def live(artifact, older, tmp):
     for k in ('PXRD_NO_UPDATE_CHECK', 'PXRD_GUI_TOKEN', 'PXRD_GUI_PORT'):
         env.pop(k, None)
     this_box = os.path.join(tmp, 'this build'); _, this_exe = install(artifact, this_box)
+    try:
+        _live(artifact, older, tmp, home, env, this_exe)
+    finally:
+        if FAILS:
+            what_was_logged(home)
+        stop_all(this_exe)
+
+
+def _live(artifact, older, tmp, home, env, this_exe):
     want = version_of(this_exe, env)
     print('from GitHub (%s):' % want, flush=True)
     was = identity(this_exe)
-    for attempt in range(6):                                 # the anonymous GitHub API is rationed per address: a build machine shares its own
+    for attempt in range(3):                                 # (a hiccup of the network; a refusal for lack of a token would not pass with waiting)
         r = run(this_exe, ['update', '--pre', '--force'], env)
         if 'could not reach GitHub' not in r.stdout:
             break
-        time.sleep(60)
+        time.sleep(20)
     line(r.returncode == 0 and 'takes this one' in r.stdout, 'update --pre --force: the release\'s build downloaded, its published SHA-256 matched, tested',
          (r.stdout + r.stderr).strip()[-400:])
     res = result(home)
@@ -290,37 +320,38 @@ def live(artifact, older, tmp):
     home2 = os.path.join(tmp, 'home-older'); os.makedirs(home2)
     env2 = dict(env, PXRD_REVIEW_HOME=home2, PXRD_UPDATE_PRE='1')
     _, exe = install(older, os.path.join(tmp, 'older build'))
+    try:
+        _update_now(exe, env2, home2, tmp, want)
+    finally:
+        if FAILS:
+            what_was_logged(home2)
+        stop_all(exe)
+
+
+def _update_now(exe, env2, home2, tmp, want):
+    import threading
     old_v = version_of(exe, env2)
     batch = os.path.join(tmp, 'batch live'); os.makedirs(batch)
     port, token = free_port(), 'live-%d' % os.getpid()
     win = start_window(exe, batch, port, token, env2)
     page = Page(port, token)
-    ver = {}; rationed = 0
-    end = time.time() + 900
-    while time.time() < end:
-        code, ver = page.get('/api/version', wait=120)
-        if ver.get('status') == 'done' and (ver.get('result') or {}).get('newer'):
+    ver = {}
+    end = time.time() + 300
+    while time.time() < end and win.poll() is None:          # the copy asks GitHub once per start: its answer, whatever it is, ends the wait
+        code, ver = page.get('/api/version', wait=60)
+        if ver.get('status') in ('done', 'disabled'):
             break
-        if ver.get('status') == 'done' and 'rate limit' in str((ver.get('result') or {}).get('error')):
-            # the copy asks once per start. GitHub rations anonymous questions per address, and a build before 0.23.0rc5
-            # cannot send a token: it is opened again a few times — and if this address stays refused, that is said and
-            # the rest is not run (it needs GitHub's answer; the build did nothing wrong)
-            rationed += 1
-            stop_all(exe)
-            if rationed > 5:
-                print('  --    SKIPPED: GitHub answers this machine\'s address "rate limit exceeded", and the older build (%s) has no token to send' % old_v, flush=True)
-                return
-            time.sleep(75)
-            win = start_window(exe, batch, port, token, env2)
-            continue
-        time.sleep(3)
+        time.sleep(2)
     resv = ver.get('result') or {}
-    line(ver.get('installed') == old_v and resv.get('newer') and resv.get('newest') == want and ver.get('in_place') is True,
-         'the older copy (%s) sees %s and can update itself' % (old_v, want), {k: resv.get(k) for k in ('newest', 'newer', 'update_name', 'error')})
+    # an older build here can send the token it is given: "rate limit exceeded" means the token was not sent or not taken
+    sees = line(win.poll() is None and ver.get('installed') == old_v and resv.get('newer') and resv.get('newest') == want and ver.get('in_place') is True,
+                'the older copy (%s) sees %s and can update itself' % (old_v, want),
+                {k: resv.get(k) for k in ('newest', 'newer', 'update_name', 'error')} if win.poll() is None else 'the window ended with %s' % win.poll())
+    if not sees:
+        return                                               # nothing to update to: said (a FAIL), and not waited on
     code, r = page.get('/api/update', method='POST')
     line(code == 200 and r.get('ok'), 'Update now is accepted', r)
     # whoever starts the tool collects it when it ends — the Finder, a shell: at once. This script is that parent here.
-    import threading
     threading.Thread(target=win.wait, daemon=True).start()
     end = time.time() + 420; now = None; last = {}
     while time.time() < end:
@@ -342,7 +373,6 @@ def live(artifact, older, tmp):
         pass
     line(win.poll() is not None, 'and the old process is gone')
     line((ver.get('last') or {}).get('ok') is True and (ver.get('last') or {}).get('was') == old_v, 'it says the update went through', ver.get('last'))
-    stop_all(exe)
 
 
 def main():

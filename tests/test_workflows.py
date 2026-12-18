@@ -1,0 +1,154 @@
+"""The release gate's own files, checked before they are pushed — a workflow is otherwise first run by GitHub, minutes
+later, on a release. What is held here: every file parses and every bash step is valid bash; every action is named by
+its exact commit and no checkout leaves credentials behind; nothing but the two jobs that must can write to the
+repository, and no job marks a release Latest or pushes main (packaging/release.py finish does, and only it); the files
+are attached only after every check; and the job names that `release.py finish` insists on are the names this workflow
+gives its jobs.
+"""
+import importlib.util, itertools, os, re, shutil, subprocess, tempfile, unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FLOWS = os.path.join(ROOT, '.github', 'workflows')
+try:
+    import yaml
+except ImportError:                                           # not one of the tool's libraries: where it is absent the text checks still run
+    yaml = None
+
+
+def text(name):
+    with open(os.path.join(FLOWS, name), encoding='utf-8') as f:
+        return f.read()
+
+
+def names():
+    return sorted(n for n in os.listdir(FLOWS) if n.endswith(('.yml', '.yaml')))
+
+
+class Text(unittest.TestCase):
+    def test_every_action_is_named_by_its_commit(self):
+        for n in names():
+            for ln in text(n).splitlines():
+                m = re.match(r'\s*(?:- )?uses:\s*(\S+)', ln)
+                if not m or m.group(1).startswith('./'):
+                    continue
+                self.assertRegex(m.group(1), r'^[\w.-]+/[\w./-]+@[0-9a-f]{40}$', '%s: %s — a tag can be moved to other code; name the commit (and the tag in a comment)' % (n, ln.strip()))
+                self.assertRegex(ln, r'#\s*v\d', '%s: %s — say which version that commit is' % (n, ln.strip()))
+
+    def test_no_checkout_leaves_its_credentials_in_the_folder(self):
+        for n in names():
+            lines = text(n).splitlines()
+            for i, ln in enumerate(lines):
+                if 'uses: actions/checkout@' in ln:
+                    self.assertIn('persist-credentials: false', ' '.join(lines[i + 1:i + 4]), '%s line %d' % (n, i + 1))
+
+    def test_nothing_here_marks_a_release_latest_or_moves_main(self):
+        for n in names():
+            body = '\n'.join(ln for ln in text(n).splitlines() if not ln.strip().startswith('#'))
+            self.assertNotRegex(body, r'--latest\b', n)
+            self.assertNotRegex(body, r'git\s+push', n)
+            self.assertNotIn('continue-on-error', body, n)
+            self.assertNotRegex(body, r'\balways\(\)', n)
+        with open(os.path.join(ROOT, 'packaging', 'release.py'), encoding='utf-8') as f:
+            finish = f.read()
+        self.assertIn("'--prerelease=false', '--latest'", finish); self.assertIn("'%s:refs/heads/main' % sha", finish)    # the one place both are done
+
+
+@unittest.skipUnless(yaml, 'PyYAML is not installed')
+class Parsed(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.flows = {n: yaml.safe_load(text(n)) for n in names()}
+        cls.gate = cls.flows['packaged-builds.yml']['jobs']
+
+    def test_every_need_is_a_job(self):
+        for n, flow in self.flows.items():
+            for jid, job in flow['jobs'].items():
+                needs = job.get('needs') or []
+                for need in ([needs] if isinstance(needs, str) else needs):
+                    self.assertIn(need, flow['jobs'], '%s: %s needs %s' % (n, jid, need))
+
+    def test_the_files_are_attached_only_after_every_check_and_cleared_only_after_the_update_was_tried(self):
+        self.assertEqual(set(self.gate['attach']['needs']), {'hold', 'build', 'pinned-unit', 'command-line', 'upgrade', 'unit', 'wheel'})
+        self.assertEqual(set(self.gate['ready']['needs']), {'attach', 'self-update'})
+        self.assertEqual(self.gate['self-update']['needs'], 'attach')
+        for jid in ('hold', 'attach', 'self-update', 'ready'):
+            self.assertEqual(self.gate[jid].get('if'), "github.event_name == 'release'", jid)
+        for jid in ('build', 'pinned-unit', 'command-line', 'upgrade', 'wheel'):
+            self.assertIsNone(self.gate[jid].get('if'), '%s must run for every event: attach waits for it' % jid)
+
+    def test_only_the_two_jobs_that_must_can_write(self):
+        for n, flow in self.flows.items():
+            top = (flow.get('permissions') or {})
+            self.assertIn(top.get('contents'), ('read', None), n)
+            if n != 'rerun-unstarted.yml':
+                self.assertEqual(top.get('contents'), 'read', '%s: say it — a workflow without the line holds whatever the repository grants' % n)
+            for jid, job in flow['jobs'].items():
+                writes = sorted(k for k, v in (job.get('permissions') or {}).items() if v == 'write')
+                want = ['contents'] if (n, jid) in (('packaged-builds.yml', 'hold'), ('packaged-builds.yml', 'attach')) else []
+                self.assertEqual(writes, want, '%s: %s' % (n, jid))
+        # … and neither of the two runs anything that was built or downloaded: no interpreter is started on a file of the release
+        for jid in ('hold', 'attach'):
+            for step in self.gate[jid]['steps']:
+                self.assertNotRegex(step.get('run') or '', r'(?m)selfupdate_test|smoke\.py|^\s*(python\S* -m )?pip install|xl-eyes(\.exe)? ', jid)
+
+    def test_every_job_stops_by_itself(self):
+        for n, flow in self.flows.items():
+            for jid, job in flow['jobs'].items():
+                if 'uses' in job:
+                    continue                                  # a called workflow: its own jobs carry the limit
+                self.assertLessEqual(job.get('timeout-minutes', 10 ** 6), 40, '%s: %s — a hung job holds a release run for six hours otherwise' % (n, jid))
+
+    @unittest.skipUnless(shutil.which('bash'), 'no bash here')
+    def test_every_bash_step_is_bash(self):
+        bad = []
+        for n, flow in self.flows.items():
+            for jid, job in flow['jobs'].items():
+                runs_on = str(job.get('runs-on', ''))
+                for i, step in enumerate(job.get('steps') or []):
+                    shell = step.get('shell') or ('bash' if 'windows' not in runs_on and 'matrix' not in runs_on else None)
+                    if 'run' not in step or shell != 'bash':
+                        continue
+                    script = re.sub(r'\$\{\{.*?\}\}', 'X', step['run'])
+                    with tempfile.NamedTemporaryFile('w', suffix='.sh', delete=False, encoding='utf-8') as f:
+                        f.write(script)
+                    try:
+                        r = subprocess.run(['bash', '-n', f.name], capture_output=True, text=True)
+                    finally:
+                        os.unlink(f.name)
+                    if r.returncode != 0:
+                        bad.append('%s: %s step %d (%s): %s' % (n, jid, i + 1, step.get('name'), r.stderr.strip()[:200]))
+        self.assertEqual(bad, [], '\n'.join(bad))
+
+    # -------------------------------------------------------- the names release.py finish insists on
+    def job_names(self, flow, prefix=''):
+        """Every job as GitHub will name it in a run: the name with its matrix values filled in; a called workflow's
+        jobs behind the caller's name."""
+        out = []
+        for jid, job in flow['jobs'].items():
+            label = job.get('name') or jid
+            if 'uses' in job:
+                called = self.flows[os.path.basename(job['uses'])]
+                out += self.job_names(called, prefix + label + ' / ')
+                continue
+            matrix = (job.get('strategy') or {}).get('matrix') or {}
+            combos = matrix.get('include') if 'include' in matrix and len(matrix) == 1 else [dict(zip(matrix, vals)) for vals in itertools.product(*[v for v in matrix.values()])] if matrix else [{}]
+            for combo in combos:
+                out.append(prefix + re.sub(r'\$\{\{\s*matrix\.([\w-]+)\s*\}\}', lambda m: str(combo.get(m.group(1), m.group(0))), label))
+        return out
+
+    def test_what_finish_asks_of_a_run_is_what_this_workflow_runs(self):
+        spec = importlib.util.spec_from_file_location('release_script_w', os.path.join(ROOT, 'packaging', 'release.py'))
+        R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+        have = self.job_names(self.flows['packaged-builds.yml'])
+        for pattern, count in R.REQUIRED:
+            hits = [n for n in have if re.fullmatch(pattern, n)]
+            self.assertEqual(len(hits), count, '%r: %s' % (pattern, hits))
+        covered = [n for n in have if any(re.fullmatch(p, n) for p, _ in R.REQUIRED) or any(re.fullmatch(p, n) for p in R.MAY_SKIP)]
+        self.assertEqual(sorted(set(have) - set(covered)), [], 'a job of the gate that finish would not know what to make of')
+        # no name is claimed by two patterns (a job counted twice would hide a missing one)
+        for n in have:
+            self.assertLessEqual(sum(1 for p, _ in R.REQUIRED if re.fullmatch(p, n)), 1, n)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -102,11 +102,20 @@ def after(work):
     notes = os.path.join(out, 'my notes.txt')
     L(os.path.isfile(notes), 'and so is what the reviewer kept beside them')
     # the folder is remembered: a bare `pxrd review`, typed somewhere else, finds it
+    # (the copies the OLD version wrote are dated back first: "reviewed again" is then told by a copy written NOW — the old
+    #  copy carries the finding too, and a new version that printed the folder's name and wrote nothing passed this line)
+    long_ago = 946684800                                    # 2000-01-01
+    copies = [f for f in st['reviewed'] if f.endswith('.docx') and os.path.exists(os.path.join(out, f))]
+    for f in copies:
+        os.utime(os.path.join(out, f), (long_ago, long_ago))
     r = run(['review'], work, cwd=os.path.join(work, 'home'))
     L(r.returncode == 0 and os.path.basename(batch) in (r.stdout + r.stderr), 'the remembered folder is reopened by the new version',
       (r.stderr or r.stdout)[-300:] if r.returncode else '')
     got = smoke.commented(batch)
-    L(bool(got) and all(n > 0 for _, n in got), 'and reviewed again by it: the copy carries the finding (9.12 against the paper\'s 9.123)', ', '.join('%s (%d)' % g for g in got))
+    rewritten = [f for f in copies if os.path.getmtime(os.path.join(out, f)) > long_ago + 86400]
+    L(bool(copies) and rewritten == copies and bool(got) and all(n > 0 for _, n in got),
+      'and reviewed again by it: the copy was written anew and carries the finding (9.12 against the paper\'s 9.123)',
+      '%s; written anew: %s of %s' % (', '.join('%s (%d)' % g for g in got), len(rewritten), len(copies)))
     L(os.path.isfile(notes), 'the reviewer\'s file survived the rerun')
     # the state the old copy wrote is read by the new one from the same place
     L(os.path.isfile(os.path.join(work, 'home', '.cache', 'pxrd_last.json')), 'the launcher memory is where the old version left it')

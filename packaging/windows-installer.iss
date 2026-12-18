@@ -77,3 +77,38 @@ function EarlierCopyHere(): Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\xl-eyes.exe'));
 end;
+
+{ A folder picked by hand that already holds something else — another program's _internal, say — is not installed
+  into: the files would be merged into it, and the uninstaller removes _internal whole. An earlier xl-eyes there is
+  an upgrade; an empty or missing folder is a fresh install; anything else is refused, before a file is written
+  (this is asked in a silent install too). }
+function FolderHoldsSomethingElse(Dir: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := False;
+  if FileExists(AddBackslash(Dir) + 'xl-eyes.exe') then
+    exit;
+  if FindFirst(AddBackslash(Dir) + '*', Rec) then
+  begin
+    try
+      repeat
+        if (Rec.Name <> '.') and (Rec.Name <> '..') then
+        begin
+          Result := True;
+          break;
+        end;
+      until not FindNext(Rec);
+    finally
+      FindClose(Rec);
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if FolderHoldsSomethingElse(ExpandConstant('{app}')) then
+    Result := 'This folder is not empty and holds no earlier xl-eyes:' + #13#10 + ExpandConstant('{app}') + #13#10 + #13#10 +
+              'xl-eyes is installed into a folder of its own. Choose an empty folder, or the folder of an earlier xl-eyes.';
+end;
