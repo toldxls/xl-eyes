@@ -83,6 +83,21 @@
     <div class="set-row"><span class="set-label">Mineral names</span>
       <label class="chk mini" title="tint IMA species names on the .pdf page, underline a likely misspelling; hover one for its Mindat formula (the same switch as the minerals button above the page)"><input type="checkbox" id="set-names"> highlight on the .pdf</label>
     </div>
+    <div class="set-row" id="mk-row" title="A Mindat API key lets the tool refresh its Mindat data by itself. Optional: the tool works without one, on the snapshot it ships with.&#10;&#10;The key is on the mindat.org account page. It is saved on this machine only and sent to nobody but Mindat.">
+      <span class="set-label">Mindat key</span>
+      <span id="mk-state" class="muted">…</span>
+    </div>
+    <div class="set-row" id="mk-edit">
+      <span class="set-label"></span>
+      <input type="password" id="mk-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="paste the API key from the mindat.org account page">
+      <button id="mk-save">Save</button>
+    </div>
+    <div class="set-row" id="mk-actions">
+      <span class="set-label"></span>
+      <button id="mk-refresh" class="ghost" title="Fetch the current IMA species and their data from Mindat now (about a minute). The tool also does this by itself when its snapshot is two weeks old.">Refresh Mindat data</button>
+      <button id="mk-remove" class="ghost" title="Remove the saved key from this machine">Remove key</button>
+    </div>
+    <div class="set-row"><span class="set-label"></span><span id="mk-msg" class="muted"></span></div>
     <div class="set-row">
       <button id="reset-layout" class="ghost">Reset layout &amp; theme</button>
     </div>

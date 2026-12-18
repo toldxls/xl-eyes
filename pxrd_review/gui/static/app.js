@@ -111,22 +111,74 @@ function renderMindatChip(m) {
   chip.title = (m.text || '') + '\n\n' +
     'The group / chemistry / cell cross-checks read this cache.\n' +
     (upgrade
-      ? (stale ? 'For fresher data, install a newer release:\n  ' : 'It ships inside the tool. Newer releases carry a fresher one:\n  ')
-        + act.text + '\n(click to open — or add a free Mindat API key and the tool refreshes itself)'
-      : (stale ? 'To refresh, run:\n  ' : 'Refresh with:\n  ')
-        + act.text + '\n(click to copy)');
+      ? 'It ships inside the tool, and a newer release carries a fresher one. With a free Mindat API key the tool refreshes it by itself.\n'
+      : 'The tool refreshes it by itself when it is two weeks old.\n') +
+    '(click: the Mindat key, and Refresh now)';
   chip.classList.toggle('hidden', window.MODE !== undefined && window.MODE !== 'entries');   // entries-mode only
   chip.classList.toggle('chip-warn', stale);
-  chip.onclick = async () => {
-    if (upgrade) { window.open(act.text, '_blank', 'noopener'); return; }
-    try {
-      await navigator.clipboard.writeText(act.text);
-      const was = chip.textContent;
-      chip.textContent = 'command copied ✓';
-      setTimeout(() => { chip.textContent = was; }, 1400);
-    } catch (_) { /* clipboard blocked — the tooltip still shows the command */ }
-  };
+  // the key is typed into the window (⚙ settings), not into a command: a reviewer with the packaged build has no
+  // command line to type one into
+  chip.onclick = e => { if (e) e.stopPropagation(); openMindatKey(); };
 }
+
+// ---- the Mindat key, in the settings panel ------------------------------------------------
+// Where the key in use comes from and its last four characters are shown — never the key. Saving asks Mindat first.
+let MK_POLL = null;
+function mkRender(r) {
+  if (!r) return;
+  const src = r.source, job = r.refresh || {}, cache = r.cache || {};
+  $('#mk-state').textContent = src === 'env' ? 'set in the environment (MINDAT_API_KEY) ' + (r.hint || '')
+    : src === 'file' ? 'saved on this machine ' + (r.hint || '')
+    : 'none — optional: the tool works on the Mindat data it ships with';
+  $('#mk-edit').classList.toggle('hidden', src === 'env');
+  $('#mk-input').placeholder = src === 'file' ? 'paste another key to replace it' : 'paste the API key from the mindat.org account page';
+  $('#mk-remove').classList.toggle('hidden', src !== 'file');
+  $('#mk-refresh').classList.toggle('hidden', !src);
+  $('#mk-refresh').disabled = job.state === 'running';
+  $('#mk-refresh').textContent = job.state === 'running' ? 'Refreshing…' : 'Refresh Mindat data';
+  let msg = r.note || '';
+  if (job.state && job.state !== 'idle') msg += (msg ? '\n' : '') + job.text;
+  if (!msg) msg = cache.text || '';
+  const m = $('#mk-msg');
+  m.textContent = msg; m.classList.toggle('warn', job.state === 'failed');
+  if (r.cache) renderMindatChip(r.cache);
+  clearTimeout(MK_POLL);
+  if (job.state === 'running') MK_POLL = setTimeout(mkLoad, updWait(2000));
+}
+async function mkLoad() {
+  try { mkRender(await fetch('/api/mindat/key').then(x => x.json())); } catch (_) {}
+}
+async function mkSend(method, url, body) {
+  let r;
+  try {
+    r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).then(x => x.json());
+  } catch (ex) { r = { ok: false, error: String(ex) }; }
+  if (!r || r.ok === false) {
+    const m = $('#mk-msg');
+    m.textContent = (r && r.error) || 'That did not go through.'; m.classList.add('warn');
+    return null;
+  }
+  mkRender(r);
+  return r;
+}
+function openMindatKey() {
+  $('#updatepanel').classList.add('hidden');
+  $('#settings').classList.remove('hidden');
+  mkLoad();
+  try { $('#mk-input').focus(); } catch (_) {}
+}
+$('#mk-save').addEventListener('click', async () => {
+  const v = $('#mk-input').value;
+  if (!v.trim()) return;
+  const m = $('#mk-msg');
+  $('#mk-save').disabled = true; m.textContent = 'asking Mindat about the key…'; m.classList.remove('warn');
+  const r = await mkSend('POST', '/api/mindat/key', { key: v });
+  $('#mk-save').disabled = false;
+  if (r) $('#mk-input').value = '';                 // a saved key does not stay in the page
+});
+$('#mk-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('#mk-save').click(); } });
+$('#mk-remove').addEventListener('click', () => mkSend('DELETE', '/api/mindat/key'));
+$('#mk-refresh').addEventListener('click', () => mkSend('POST', '/api/mindat/refresh'));
 
 // ---- version chip: the installed version, amber when GitHub holds a newer one -------------
 // The server checks once at launch (two anonymous GETs; PXRD_NO_UPDATE_CHECK=1 turns it off) and
@@ -2289,7 +2341,10 @@ function initSplitters() {
 function initAppearance() {
   applyCfg();
   initSplitters();
-  $('#gear').addEventListener('click', e => { e.stopPropagation(); $('#settings').classList.toggle('hidden'); });
+  $('#gear').addEventListener('click', e => {
+    e.stopPropagation(); $('#settings').classList.toggle('hidden');
+    if (!$('#settings').classList.contains('hidden')) mkLoad();          // the Mindat key row says what is set now
+  });
   document.addEventListener('click', e => {
     if (!$('#settings').classList.contains('hidden') &&
         !e.target.closest('#settings') && e.target !== $('#gear')) $('#settings').classList.add('hidden');

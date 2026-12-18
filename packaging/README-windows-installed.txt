@@ -9,6 +9,10 @@ Your files are never changed. Everything the tool writes goes into a "review_out
 entries, as copies. Its settings and caches live in  %USERPROFILE%\.pxrd_review  — not in this folder —
 so a newer version, or removing this one, loses nothing.
 
+A Mindat API key (optional — the tool works without one, on the Mindat data it ships with): the gear
+at the top right of the review window, then "Mindat key". Paste the key from the mindat.org account
+page and press Save; the tool then keeps its Mindat data fresh by itself.
+
 A newer version: the chip at the top right of the review window turns amber. Click it, then Update now: the
 tool downloads the newer version, checks and tests it, puts it in place of this one and opens again.
 Settings and reviews are kept. Should that not go through, the same panel links the download (the

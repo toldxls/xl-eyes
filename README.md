@@ -35,7 +35,8 @@ cell cross-checks work offline out of the box with **no key at all** — the hea
 `[bundled with this release]` when that copy is doing the work. A key only buys **fresher** data:
 with one, the tool auto-refreshes when the snapshot goes stale (Mindat adds species continuously,
 and its data already lags the CNMNC newsletter). Get a key from your **mindat.org** account, then
-use **either** a key file **or** an environment variable:
+set it **in the review window** — ⚙ → **Mindat key**: paste, Save (the tool asks Mindat about the key before keeping it; a
+Refresh button sits beside it) — or by hand, with **either** a key file **or** an environment variable:
 
 *Key file* (set once, persists across sessions — recommended):
 ```

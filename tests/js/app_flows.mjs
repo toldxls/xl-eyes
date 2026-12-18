@@ -333,6 +333,56 @@ try {
         && pipPanel.btn === 'Update now' && pipPanel.copy && /pxrd update/.test(pipPanel.text),
         { cannot: fz, opened, posts: fzPosts, can: inPlace, stale, during, canPosts: ipPosts, failed: fzFailed, afterFail: fzAfterFail, current: fzCurrent, install: pipPanel,
           through: { reloadsWhileStaging, reloadsWhileStillUp, reloadsWhileGone, reloads, reloadedIn, asked, seen } });
+  // 14. the Mindat key is typed into the window (⚙ settings; the Mindat chip opens it): a reviewer with the packaged
+  //     build has no command line to set one on. A key Mindat refuses is said and stays in the field; a saved key
+  //     leaves the page; where it comes from and its last four characters are shown, never the key; Refresh is
+  //     followed to its end; Remove takes it away.
+  const GOOD = '0123456789abcdef0123456789abcdef', BADKEY = 'ffffffffffffffffffffffffffffffff';
+  let keyState = { ok: true, source: null, hint: '', cache: { state: 'ok', text: 'mindat cache: 3 days old', action: { kind: 'upgrade', text: 'https://example.test/releases' } },
+                   refresh: { state: 'idle', text: '' } };
+  const keySent = []; let keyRefreshes = 0;
+  const offs14 = [
+    route(/^\/api\/mindat\/key$/, () => keyState, 'GET'),
+    route(/^\/api\/mindat\/key$/, (m, body) => {
+      keySent.push(JSON.parse(body).key);
+      if (JSON.parse(body).key.trim() === BADKEY) return { ok: false, error: 'Mindat did not accept this key (HTTP 401): it was not saved.' };
+      keyState = Object.assign({}, keyState, { source: 'file', hint: '…cdef' });
+      return Object.assign({ note: 'Mindat accepted the key: saved.', checked: true }, keyState);
+    }, 'POST'),
+    route(/^\/api\/mindat\/key$/, () => { keyState = Object.assign({}, keyState, { source: null, hint: '' }); return Object.assign({ note: 'The key was removed.' }, keyState); }, 'DELETE'),
+    route(/^\/api\/mindat\/refresh$/, () => { keyRefreshes += 1; keyState = Object.assign({}, keyState, { refresh: { state: 'running', text: 'asking Mindat for the IMA species …' } }); return keyState; }, 'POST'),
+  ];
+  const keyPanel = () => ({ open: !$('#settings').classList.contains('hidden'), state: $('#mk-state').textContent, msg: $('#mk-msg').textContent, warn: $('#mk-msg').classList.contains('warn'),
+    field: $('#mk-input').value, edit: !$('#mk-edit').classList.contains('hidden'), remove: !$('#mk-remove').classList.contains('hidden'),
+    refresh: !$('#mk-refresh').classList.contains('hidden'), refreshing: $('#mk-refresh').disabled, label: $('#mk-refresh').textContent });
+  E('UPD_SPEED = 0.02'); $('#settings').classList.add('hidden');
+  E("renderMindatChip({ state: 'stale', text: 'mindat cache: 40 days old', action: { kind: 'upgrade', text: 'https://example.test/releases' } })");
+  const chipTip = $('#mindat-chip').title;
+  $('#mindat-chip').click(); await sleep(60);
+  const k0 = keyPanel();
+  $('#mk-input').value = '  ' + BADKEY + ' '; $('#mk-save').click(); await sleep(60);
+  const kBad = keyPanel();
+  $('#mk-input').value = GOOD; $('#mk-save').click(); await sleep(60);
+  const kSaved = keyPanel(), kShown = w.document.body.textContent + ' ' + w.document.body.innerHTML;
+  $('#mk-refresh').click(); await sleep(30);
+  const kRunning = keyPanel();
+  $('#mk-refresh').click(); await sleep(10);                                 // a second click while it runs: the button is off
+  keyState = Object.assign({}, keyState, { refresh: { state: 'done', text: 'refreshed: 6123 minerals, 480 groups' }, cache: Object.assign({}, keyState.cache, { state: 'ok', text: 'mindat cache: fresh' }) });
+  await sleep(160);
+  const kDone = keyPanel(), chipAfter = $('#mindat-chip').textContent;
+  $('#mk-remove').click(); await sleep(60);
+  const kGone = keyPanel();
+  offs14.forEach(f => f()); $('#settings').classList.add('hidden'); E('UPD_SPEED = 1');
+  check('mindat_key_is_set_in_the_window',
+        /Mindat key/.test(chipTip) && k0.open && /^none/.test(k0.state) && k0.edit && !k0.remove && !k0.refresh
+        && kBad.warn && /did not accept/.test(kBad.msg) && kBad.field.trim() === BADKEY && /^none/.test(kBad.state)
+        && keySent.length === 2 && keySent[1] === GOOD
+        && /saved on this machine …cdef/.test(kSaved.state) && kSaved.field === '' && !kSaved.warn && /accepted/.test(kSaved.msg) && kSaved.remove && kSaved.refresh
+        && !kShown.includes(GOOD) && !kShown.includes(GOOD.slice(0, 12))
+        && kRunning.refreshing && kRunning.label === 'Refreshing…' && keyRefreshes === 1
+        && !kDone.refreshing && /refreshed: 6123 minerals/.test(kDone.msg) && chipAfter === 'mindat ✓'
+        && /^none/.test(kGone.state) && !kGone.remove && !kGone.refresh && /removed/.test(kGone.msg),
+        { chipTip, k0, kBad, keySent: keySent.map(k => k.slice(0, 4) + '…'), kSaved, kRunning, keyRefreshes, kDone, chipAfter, kGone });
 } catch (ex) {
   out._error = { ok: false, detail: String(ex && ex.stack || ex) };
 }

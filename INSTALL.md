@@ -189,12 +189,19 @@ turns the version check off); nothing of a paper or a spectrum is ever sent anyw
 works fully offline without a key; the header tells you how old that snapshot is. A key only
 lets the tool refresh it automatically.
 
-Get a key from your **mindat.org** account page, then in a Command Prompt:
+Get a key from your **mindat.org** account page. Then, in the review window:
+**⚙ (top right) → Mindat key** — paste the key and press **Save**. The tool asks Mindat whether it is
+valid before keeping it, and a **Refresh Mindat data** button appears beside it. That is all: it works
+the same in the packaged build and the command-line install, and survives reboots and upgrades.
+
+The key is kept on your machine only (a file in the tool's own folder, readable by your account alone)
+and is sent to nobody but Mindat. **Remove key** takes it away again.
+
+The older way still works, and wins if both are set — in a Command Prompt:
 ```
 setx MINDAT_API_KEY "YOUR_MINDAT_TOKEN"
 ```
-Close and reopen the Command Prompt (the variable only exists in new windows). This survives
-reboots and upgrades — set it once.
+(close and reopen the Command Prompt afterwards: the variable only exists in new windows).
 
 Check it and see what data you have:
 ```

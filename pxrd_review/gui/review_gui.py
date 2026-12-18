@@ -1058,6 +1058,77 @@ def _mindat_status():
         return {'state': 'missing', 'text': 'mindat cache: unreadable (%s)' % ex,
                 'action': {'kind': 'upgrade', 'text': mindat.RELEASES_URL}}
 
+# ------------------------------------------------------------------ the Mindat key, from the window
+# A key lets the tool refresh its Mindat snapshot. It was set with a command (an environment variable) — nothing a
+# reviewer who installed the packaged build has a place to type. The settings panel takes it instead: pasted, checked
+# with Mindat, written to the key file in the tool's state folder. The key is never sent back to the page (only where
+# it comes from and its last four characters), never put in an address, and goes nowhere but Mindat's API.
+_MINDAT_JOB = {'state': 'idle', 'text': ''}
+_MINDAT_LOCK = threading.Lock()
+
+def _mindat_key_state():
+    from pxrd_review import mindat
+    with _MINDAT_LOCK:
+        job = dict(_MINDAT_JOB)
+    return {'ok': True, 'source': mindat.key_source(), 'hint': mindat.key_hint(), 'cache': _mindat_status(), 'refresh': job}
+
+@app.route('/api/mindat/key')
+def api_mindat_key():
+    return jsonify(_mindat_key_state())
+
+@app.route('/api/mindat/key', methods=['POST'])
+def api_mindat_key_set():
+    """Save a pasted key — after Mindat has been asked about it. Refused by Mindat: not saved. Mindat out of reach:
+    saved, and said to be unchecked."""
+    from pxrd_review import mindat
+    d = request.get_json(silent=True) or {}
+    key = mindat.clean_key(d.get('key'))
+    if not key:
+        return jsonify({'ok': False, 'error': 'That is not a Mindat API key: one run of letters and digits, as the mindat.org account page shows it.'}), 400
+    if mindat.key_source() == 'env':
+        return jsonify({'ok': False, 'error': 'A key is set in the environment (MINDAT_API_KEY) and takes precedence: remove that setting to use one saved here.'}), 409
+    verdict, detail = mindat.check_key(key)
+    if verdict == 'refused':
+        return jsonify({'ok': False, 'error': 'Mindat did not accept this key (%s): it was not saved.' % detail}), 400
+    try:
+        mindat.save_key(key)
+    except OSError as ex:
+        return jsonify({'ok': False, 'error': 'The key could not be saved (%s).' % ex}), 500
+    note = 'Mindat accepted the key: saved.' if verdict == 'ok' else 'Saved — Mindat could not be reached to check it (%s).' % detail
+    return jsonify(dict(_mindat_key_state(), note=note, checked=verdict == 'ok'))
+
+@app.route('/api/mindat/key', methods=['DELETE'])
+def api_mindat_key_remove():
+    from pxrd_review import mindat
+    if mindat.key_source() == 'env':
+        return jsonify({'ok': False, 'error': 'The key is set in the environment (MINDAT_API_KEY): it is removed there, not here.'}), 409
+    had = mindat.remove_key()
+    return jsonify(dict(_mindat_key_state(), note='The key was removed.' if had else 'No key was saved here.'))
+
+@app.route('/api/mindat/refresh', methods=['POST'])
+def api_mindat_refresh():
+    """Refresh the Mindat snapshot now, on a thread (a minute or so); the key panel shows how it ends."""
+    from pxrd_review import mindat
+    if not mindat.api_key():
+        return jsonify({'ok': False, 'error': 'A Mindat API key is needed to refresh: none is set.'}), 400
+    with _MINDAT_LOCK:
+        running = _MINDAT_JOB['state'] == 'running'
+        if not running:
+            _MINDAT_JOB.update(state='running', text='asking Mindat for the IMA species …')
+    if running:                                               # asked again while one is at work: that one's state, no second one
+        return jsonify(_mindat_key_state())                   # (answered OUTSIDE the lock: the state is read under it)
+    def work():
+        try:
+            grp = mindat.refresh(verbose=False, localities=False)
+            done = ('done', 'refreshed: %d minerals, %d groups' % (len(grp.get('minerals', [])), len(grp.get('groups', []))))
+        except Exception as ex:
+            why = str(ex)[:200].replace(mindat.api_key() or '\x00', '…')      # whatever the error quotes, never the key
+            done = ('failed', 'the refresh did not go through (%s): the snapshot in use is unchanged' % why)
+        with _MINDAT_LOCK:
+            _MINDAT_JOB.update(state=done[0], text=done[1])
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify(_mindat_key_state())
+
 def _ln(tag):
     """local-name of a namespaced lxml tag ('{…}ins' -> 'ins')."""
     return tag.rsplit('}', 1)[-1]

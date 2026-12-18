@@ -175,6 +175,9 @@ input[type=range] { accent-color: var(--accent); }
 .set-label { width: 96px; flex: none; color: var(--muted); font-size: .92em; }
 .set-row .seg { flex: 1; }
 .set-row input[type=range] { flex: 1; }
+.set-row input[type=password] { flex: 1; min-width: 0; }
+#mk-msg { white-space: pre-wrap; }
+#mk-msg.warn { color: var(--warn, #e0a030); }
 #opacity-val, #blur-val, #fontsize-val { width: 34px; text-align: right; font-size: .85em; }
 
 /* ============================================================ layout */

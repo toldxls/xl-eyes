@@ -52,6 +52,13 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Added
+- **The Mindat API key is set in the window** (⚙ → Mindat key; the Mindat chip opens it): pasted, checked with Mindat before it
+  is kept, saved in the tool's state folder for the owner alone, removable; a **Refresh Mindat data** button beside it. It had
+  to be set with a command (an environment variable), which a reviewer with the packaged build has no place to type. The key
+  is never shown again — only where it comes from and its last four characters — and goes nowhere but Mindat's API. A key set
+  in the environment still works and takes precedence.
+
 ### Changed
 - **The packaged builds freeze Python 3.15** (they froze 3.12, a line that no longer gets installers for Windows and macOS).
   Every pinned library is at the same version; the tool's output on the regression batch is byte for byte what it was.

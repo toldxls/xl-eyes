@@ -130,6 +130,65 @@ def api_key():
             return f.read().strip()
     return None
 
+def key_source():
+    """Where the key in use comes from: 'env' ($MINDAT_API_KEY, which wins), 'file' (the key file in the tool's state
+    folder — what the window's settings write), or None."""
+    if (os.environ.get('MINDAT_API_KEY') or '').strip():
+        return 'env'
+    try:
+        with open(KEYFILE, encoding='utf-8') as f:
+            return 'file' if f.read().strip() else None
+    except OSError:
+        return None
+
+def key_hint():
+    """The end of the key in use, to tell one key from another — never the key."""
+    k = api_key()
+    return ('…' + k[-4:]) if k and len(k) >= 16 else ''
+
+_KEY_SHAPE = re.compile(r'[A-Za-z0-9_.\-]{16,128}')
+
+def clean_key(text):
+    """A pasted key as the API takes it (quotes, spaces and a leading 'Token ' gone) — or None when it is not one."""
+    k = str(text or '').strip().strip('"\'').strip()
+    if k.lower().startswith('token '):
+        k = k[6:].strip()
+    return k if _KEY_SHAPE.fullmatch(k) else None
+
+def check_key(key, timeout=8):
+    """Does Mindat take this key? -> ('ok' | 'refused' | 'unreachable', detail). One small request to the API, with
+    the key in its header and nothing else; a key Mindat cannot be asked about (offline) is not thereby a bad key."""
+    req = urllib.request.Request(BASE + '/geomaterials/?page-size=1&format=json', headers={'Authorization': 'Token ' + key})
+    try:
+        _OPENER.open(req, timeout=timeout).read(1)
+        return 'ok', ''
+    except urllib.error.HTTPError as ex:
+        code = ex.code
+        ex.close()
+        return ('refused' if code in (401, 403) else 'unreachable'), 'HTTP %d' % code
+    except Exception as ex:
+        return 'unreachable', str(getattr(ex, 'reason', ex))[:120]
+
+def save_key(key):
+    """The key into the key file: the owner's alone to read, written whole or not at all, never through a link."""
+    os.makedirs(os.path.dirname(KEYFILE) or '.', exist_ok=True)
+    tmp = KEYFILE + '.part'
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(key + '\n')
+    os.replace(tmp, KEYFILE)
+    return KEYFILE
+
+def remove_key():
+    """The key file gone. True when there was one. (A key set in the environment is not the tool's to remove.)"""
+    try:
+        os.unlink(KEYFILE)
+        return True
+    except OSError:
+        return False
+
 # ----------------------------------------------------------------------------- fetch (mirrors the Apps Script backoff)
 def _fetch(url, key, max_retries=4):
     if not url.startswith(BASE):
