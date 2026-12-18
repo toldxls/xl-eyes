@@ -1,7 +1,10 @@
 # Installing & running the PXRD review tool
 
-Step-by-step for ICDD reviewers, written for **Windows** (macOS/Linux notes at the end).
-No programming needed — you type a few commands into the black Command Prompt window.
+Step-by-step for ICDD reviewers. There are two ways to have the tool, and they are the same tool:
+
+- **Download the app** — the first section below. Nothing else to install, no commands. **Start here.**
+- **Install it with Python** — sections 1 and 2. For those who already run it from the Command Prompt, or
+  want to script it. Written for **Windows** (macOS/Linux notes at the end).
 
 **You do NOT need a Mindat API key.** A Mindat snapshot ships inside the tool, so the
 classification / chemistry / cell cross-checks work as soon as it is installed. (Older
@@ -9,6 +12,50 @@ instructions told you to ask for `mindat_ima.json` / `mindat_struct.json` and co
 `.cache` folder by hand — **that is no longer necessary**; skip it.)
 
 ---
+
+## Download the app (recommended)
+
+Everything is on the release page — you do **not** need a GitHub account:
+
+### **<https://github.com/toldxls/xl-eyes/releases/latest>**
+
+Scroll to **Assets** at the bottom of the page and take the file for your computer.
+
+**Windows**
+1. Download **`xl-eyes-<version>-windows-x64-setup.exe`** and run it. It installs for your own account: no
+   administrator password is asked for.
+2. Windows shows **"Windows protected your PC"** the first time (the app is not signed with a paid
+   certificate). Click **More info**, then **Run anyway**.
+3. Open **xl-eyes** from the Start menu. A window with some text opens, then your browser opens the review
+   window. To stop the tool, close that text window (or the browser tab).
+
+   *No installer wanted?* Download the **`.zip`** instead, unzip the **whole** folder anywhere, and double-click
+   `xl-eyes.exe` inside it.
+
+**Mac**
+1. Download **`xl-eyes-<version>-macos-arm64.dmg`** for a Mac with Apple silicon (M1 and later), or
+   **`…-macos-x86_64.dmg`** for an Intel Mac. (Apple menu → About This Mac says which.)
+2. Open the file, and drag **xl-eyes** onto **Applications**.
+3. Open xl-eyes from Applications. The first time, macOS says it could not verify the app: click **Done**
+   (not Move to Trash), then open **System Settings → Privacy & Security**, scroll down, and click
+   **Open Anyway**. This is asked once.
+4. Your browser opens the review window. macOS may ask whether xl-eyes may read your Desktop or Documents
+   folder — that is the folder of entries being opened: **Allow**. To stop the tool, close the browser tab.
+
+**Then, on either system**
+- Choose the folder that holds the entry `.docx` **and** the paper `.pdf` files. It is remembered next time.
+- **Updating:** when a newer version exists, the version chip at the top right turns **amber**. Click it, then
+  **Update now**. The tool downloads the new version, checks and tests it, replaces itself, and reopens on the
+  same page. Nothing else to do.
+- How to use the window: [Using the review window](#using-the-review-window) below. Where a paper's text
+  goes (nowhere): section 4.
+
+The app and the Python install are the same tool and keep their settings in the same place, so you can use
+either — or move from one to the other — without losing anything.
+
+---
+
+## Or: install with Python (the command line)
 
 ## 1. Install Python (once)
 
@@ -133,6 +180,9 @@ just use the longer form everywhere below:
 
 ## 3. Run it
 
+**With the app:** open xl-eyes (Start menu, or Applications) and choose the folder in the window.
+
+**From the Command Prompt:**
 ```
 pxrd gui "C:\Users\You\Desktop\2028_PART1"
 ```
@@ -192,7 +242,8 @@ lets the tool refresh it automatically.
 Get a key from your **mindat.org** account page. Then, in the review window:
 **⚙ (top right) → Mindat key** — paste the key and press **Save**. The tool asks Mindat whether it is
 valid before keeping it, and a **Refresh Mindat data** button appears beside it. That is all: it works
-the same in the packaged build and the command-line install, and survives reboots and upgrades.
+the same in the app and the command-line install, and survives reboots and upgrades. (This panel is in
+releases after 0.23.0; in 0.23.0 itself use the Command Prompt line below.)
 
 The key is kept on your machine only (a file in the tool's own folder, readable by your account alone)
 and is sent to nobody but Mindat. **Remove key** takes it away again.

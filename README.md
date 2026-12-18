@@ -14,12 +14,37 @@ consistency, Mindat classification/chemistry, cross-file cell/ESD agreement, and
 reflection-indexing consistency pass.
 
 ## Install
-> **Reviewers (non-developers): follow [INSTALL.md](INSTALL.md)** — Windows install and upgrade
-> for the distributed bundle zip. The steps below are for a checkout.
 
-Requirements: **Python ≥ 3.9** and `pip`. Unzip the archive, then work from inside the
-`pxrd-review-tool` folder. Steps **1** and **5** are the minimum to use the tool; **2–4** add the
-Mindat cross-checks and the verification pass.
+### The download — nothing else to install (recommended)
+
+Get the file for your system from the **[latest release](https://github.com/toldxls/xl-eyes/releases/latest)**:
+
+| System | File | Then |
+|---|---|---|
+| **Windows** (64-bit) | `xl-eyes-<version>-windows-x64-setup.exe` | run it (it installs for your account; no administrator rights), then open **xl-eyes** from the Start menu |
+| | `xl-eyes-<version>-windows-x64.zip` | or unzip the whole folder anywhere and run `xl-eyes.exe` |
+| **macOS**, Apple silicon | `xl-eyes-<version>-macos-arm64.dmg` | open it, drag **xl-eyes** onto **Applications**, open it from there |
+| **macOS**, Intel | `xl-eyes-<version>-macos-x86_64.dmg` | the same |
+
+The review window opens in your browser: choose the folder that holds the entry `.docx` and the paper `.pdf` files.
+There is no Python to install and no command to type.
+
+- **The first launch asks once.** The builds are not signed with a paid certificate, so Windows shows "Windows
+  protected your PC" (More info → Run anyway) and macOS says it could not verify the app (Done, then System
+  Settings → Privacy & Security → Open Anyway). The read-me inside each download has the steps.
+- **It keeps itself current.** When a newer release exists the version chip (top right) turns amber: click it, then
+  **Update now**. The new version is downloaded, checked and tested before anything is changed.
+- **A Mindat API key** (optional) is set in the window: ⚙ → **Mindat key** (in releases after 0.23.0).
+- It is the same tool as the command-line install below — the same checks, the same window, the same settings folder.
+
+Step by step: **[INSTALL.md](INSTALL.md)**.
+
+### With Python and pip — the command line
+
+For those who already use it, for scripting the checks, and for working on the tool. Requirements: **Python ≥ 3.9**
+and `pip`. From a release, the one-line install is at the end of the release's notes ([INSTALL.md](INSTALL.md), section 2).
+From a checkout: work from inside the repository folder. Steps **1** and **5** are the minimum to use the tool;
+**2–4** add the Mindat cross-checks and the verification pass.
 
 **1 — Install.**
 ```
