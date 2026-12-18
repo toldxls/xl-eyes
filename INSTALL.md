@@ -236,85 +236,46 @@ editable install keeps its `.cache/` and `.mindat_key` at the repo root.
 
 ## Maintainer — cutting a release
 
-> Every step matters. Reviewers install and upgrade from **`/releases/latest`** (the wheel and its
-> SHA-256), and a tool of version 0.22.1 or older still upgrades from **`main`** — so a release that is
-> not pushed, or that carries the wrong `.whl`, silently serves an **old tool**.
+> **One moment, for everybody, after every check.** A tool of 0.23 or later — the command-line install and the
+> packaged build alike — follows the release marked **Latest**. A tool of 0.22.1 or older follows **`main`**, by its
+> version number. So a release reaches people at two switches: `main` moving to the release commit, and the release
+> being marked Latest. Both are thrown by ONE command, back to back, and that command refuses unless the whole gate
+> passed. Until then the release commit is on a branch of its own and the release is a pre-release nobody is offered.
 >
-> **The version moves with every release.** An upgrade is offered, and pip installs the wheel, only when
-> its version is HIGHER than the one installed: a wheel re-issued under the same number installs nothing.
-> The workflow refuses a release whose tag is not the code's version or is not newer than every earlier
-> release, and `tests.test_exe` fails when `pyproject.toml` and `pxrd_review/__init__.py` disagree.
+> **The version moves with every release** (pip installs nothing for a number that is not higher), and it moves in
+> the release commit only: never bump it on `main` between releases, and never put a release-candidate number
+> (`…rc1`) on `main` — an old tool takes it for newer than the release that follows.
 
-1. **Refresh the bundled Mindat snapshot** (so reviewers with no API key get current data — and
-   the type localities the GUI shows):
-   ```
-   python3 -m pxrd_review.mindat --refresh --bundle
-   ```
-   Commit `pxrd_review/data/`.
+1. **Refresh the bundled Mindat snapshot** when it has aged (reviewers with no API key get it):
+   `python3 -m pxrd_review.mindat --refresh --bundle`, and commit `pxrd_review/data/`.
 
-2. Bump the version in **both** `pyproject.toml` and `pxrd_review/__init__.py`; update
-   `CHANGELOG.md`; run the regression suite (`pxrd check "<fixtures>"` — every case must PASS).
+2. **The release commit.** Everything to be released is committed. Then, as the LAST commit: the version in both
+   `pyproject.toml` and `pxrd_review/__init__.py`, and `CHANGELOG.md`. Run the unit suite and the regression suite
+   (`pxrd check "<fixtures>"` — every case must PASS). Do **not** push this commit to `main`.
 
-3. **Commit and push `main`.** An older tool (0.22.1 and before) upgrades from `main` the moment main's
-   version is higher than its own, so the commit that moves the version must BE the release: bump the
-   version in the last commit before the tag, never earlier, and never put a release-candidate number
-   (`…rc1`) on `main` — the old updater takes it for newer than the release that follows.
+3. **Start it** — with the notes for reviewers in a file (what changed; no names):
    ```
-   git commit -am "…"
-   git push origin main
+   python packaging/release.py start --notes notes.md
    ```
+   It checks the commit (nothing uncommitted, one version, newer than every release, `main` can be fast-forwarded to
+   it), pushes it as the branch `release/<version>` and the tag `v<version>`, and publishes a **pre-release**. Nothing
+   is uploaded by hand: the gate (**Actions > Packaged builds**, about five minutes) builds the wheel, runs every
+   check, attaches the wheel, the Windows zip and installer and the two macOS disk images with their SHA-256, writes
+   the hash-pinned install line at the end of the notes, and has each build — and a command-line install — update
+   itself from the release as a reviewer's copy will.
 
-4. **Build the wheel into a folder of its own, `dist/<version>/`.** `python3 -m build` does *not*
-   empty `dist/`, so a wheel built straight into it sits beside every earlier release's — and a
-   `dist/*.whl` would then upload an **old** one as the new release's asset. Reviewers are told to
-   download "the `.whl`", so they would install the old tool. One folder per version keeps the
-   earlier wheels and makes the mix-up impossible:
+4. **Finish it**, when that run is green:
    ```
-   python3 -m build --wheel --outdir dist/<version>     # one-time: pip3 install build
-   ls dist/<version>                                    # sanity: exactly ONE .whl, the new version
-   python3 -m zipfile -l dist/<version>/*.whl | grep -c 'pxrd_review/.*\.py '
-   git ls-files 'pxrd_review/*.py' | wc -l              # the two counts must be equal
+   python packaging/release.py finish <version>
    ```
-   `build` stages the package in `build/lib` and never prunes it, so a module deleted from the
-   repo since the last build is still packed into the wheel. If the counts differ, remove
-   `build/` and build again.
+   It reads the run — every job of it, for the commit the tag still names — and the files on the release against
+   their published checksums; then it fast-forwards `main` to the release commit and marks the release **Latest**,
+   and confirms both. If anything is not as it should be it says what, and moves nothing. A failed gate is not
+   repaired in place: fix, and release again under a new version number.
 
-5. **Checksum it** (both hashes go in the release notes), then tag — push that ONE tag by name:
-   ```
-   cd dist/<version> && shasum -a 256 pxrd_review-<version>-py3-none-any.whl > SHA256SUMS.txt && cd ../..
-   git tag -a v<version> -m "v<version> — <headline>" && git push origin v<version>
-   ```
+5. **Look at it once**: `pxrd update --check` from an older install must name the new version.
 
-6. **Publish the release**, attaching the wheel **and** `SHA256SUMS.txt`, and put BOTH hashes in
-   the notes — INSTALL.md tells reviewers to verify against them:
-   ```
-   gh release create v<version> \
-       dist/<version>/pxrd_review-<version>-py3-none-any.whl \
-       dist/<version>/SHA256SUMS.txt \
-       --prerelease --title "v<version> — <headline>" --notes "…"
-   ```
-   **Publish it as a pre-release** (`--prerelease`, not `--latest`): the workflow below marks it Latest
-   itself, once every check passed — until then no reviewer is offered it.
-
-   The notes **must** end with a ready-to-paste, hash-pinned install line — §2A sends reviewers here for
-   it. Pin the **wheel** (an uploaded file never changes; a generated source archive can), with the hash
-   that is in `SHA256SUMS.txt`:
-   ```
-   pip install --upgrade "https://github.com/toldxls/xl-eyes/releases/download/v<version>/pxrd_review-<version>-py3-none-any.whl#sha256=<hash>"
-   ```
-   and carry a line on licences: *"The packaged builds contain PyMuPDF and MuPDF and are distributed under
-   the AGPL-3.0; THIRD-PARTY.txt inside each names every component and where its source is."*
-
-   Publishing starts **Actions > Packaged builds** on the tag. That run checks the wheel just uploaded
-   (its SHA-256, its version, and the same feature checks a build passes), builds and tests the Windows
-   zip / installer and the two macOS disk images, attaches them, has each build update itself from the
-   release as a reviewer's copy will — and only then marks the release **Latest**. Nothing to upload by hand. If a job fails, nothing is attached and the release stays a
-   pre-release that no tool is offered: fix, and release again under a new version (`packaging/README.md`).
-   GitHub's Apple-silicon runners are sometimes not available and cancel a job: `gh run rerun <id> --failed`.
-
-7. **Verify what you actually published** — the check that catches every mistake above at once:
-   ```
-   gh release view v<version> --json assets -q '.assets[].name'    # the NEW wheel + SHA256SUMS.txt (+ the packaged builds, once the run is green)
-   pxrd update --check                                             # from an installed older copy: must name the new version
-   pxrd update && pxrd --version                                   # must print the new version
-   ```
+A release candidate (`1.2.3rc1` as the version) goes through the same two commands and the same gate; `finish` checks
+it and leaves it a pre-release, with `main` untouched. `PXRD_UPDATE_PRE=1` (or `pxrd update --pre`) makes a copy take it.
+If GitHub never gave a job a machine (its Apple-silicon machines are at times short), the run is started again by
+itself; by hand: `gh run rerun <id> --failed`. Details of the gate: `packaging/README.md`.

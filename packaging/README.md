@@ -42,43 +42,45 @@ outside the package-data patterns (extend them in `pyproject.toml`), or starts a
 
 ## A release
 
-An installed copy follows RELEASES (`pxrd update`, the window's Update now: the latest release's wheel, checked
-against its SHA-256 — no hash, no install). So a release is the one moment anything ships, and its version must be
-higher than the last one's, or pip installs nothing and no upgrade is offered. One exception to keep in mind:
-a tool of version 0.22.1 or older still upgrades from `main.zip` whenever main's version number is higher than
-its own — the commit that moves the number on `main` has to BE the release.
+A release reaches people at two switches, and one command throws both, after every check:
 
-**Publish as a pre-release** (INSTALL.md, Maintainer): `/releases/latest` — what every tool asks — never serves a
-pre-release. Publishing runs the workflow on the tag:
+- a tool of **0.23 or later** — the command-line install and the packaged build alike — follows the release marked
+  **Latest** (`pxrd update`, Update now: the release's wheel or build, by its SHA-256 — no hash, no install);
+- a tool of **0.22.1 or older** follows `main`, by its version number.
+
+```
+python packaging/release.py start --notes notes.md     # the release commit: pushed as release/<v> and v<v>, published as a PRE-RELEASE
+python packaging/release.py finish <version>           # the gate passed whole: main -> the release commit, the release -> Latest
+```
+
+Between the two, the gate (`packaged-builds.yml`) runs on the tag. Nothing in it marks a release or touches `main`:
 
 | job | what it settles |
 |---|---|
+| `hold` | the release IS a pre-release, whatever it was published as (one published without the flag is offered to every tool at once) |
 | `unit` | the Linux unit suite on three Pythons (`ci.yml`), with the XML / zip / worker invariants |
-| `wheel` | the wheel that was uploaded by hand: one, named for the tag, matching `SHA256SUMS.txt`, installed clean and put through the smoke test — its code digest against the tag's source; and that the updater finds its hash |
+| `wheel` | the wheel BUILT here from the tag with the pinned setuptools: one, named for the version, exactly the modules git tracks, installed clean and put through the smoke test; and that the updater would find its hash |
 | `command-line` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python |
-| `upgrade` | an old release installed, used, upgraded: state kept, the new code in place |
-| `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, and tested again as packed |
-| `pinned-unit` | the unit suite on exactly the libraries a build freezes, on the three systems — beside the build, not inside it (it was a third of the longest job) |
-| `attach` | only if ALL of the above passed: the four files verified as a set, the tag still the commit that was built, nothing already published replaced — attached (the release is still a pre-release) |
-| `self-update` | each build updates ITSELF from the release, over the network (`selfupdate_test.py --live`): the release record, the download, the published SHA-256, the exchange — and, from the newest earlier release whose build can update itself, the window's own Update now to this one |
-| `promote` | only then: a final version is marked **Latest** |
+| `upgrade` | an old release installed, used, upgraded: state kept, the new code in place, the copies written anew |
+| `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, tested again as packed, and made to replace ITSELF from its own download |
+| `pinned-unit` | the unit suite on exactly the libraries a build freezes, on the three systems |
+| `attach` | only if ALL of the above passed: the wheel and the four builds verified against their checksums, the tag still the commit that was built — attached (a file already there must be this run's, byte for byte), and the hash-pinned install line written at the end of the notes |
+| `self-update` | each build updates itself from the release over the network (`selfupdate_test.py --live`), and — from the newest earlier release that passed its own gate — the window's Update now brings an older build to this one; a command-line install does the same with `pxrd update` |
+| `ready` | says so. Marks nothing |
 
-A clean gate takes about seven minutes. `self-update` is a workflow of its own (`self-update.yml`): a `packaging/…` branch
-rehearses it against the newest release that has builds (this branch's test, that release's files), and it can be run by
-hand for any release (Actions > Self-update from a release) — a change to it no longer costs a release candidate.
+`release.py finish` then reads that run — every job, by name and number (`REQUIRED`; `tests.test_workflows` holds the
+list to the workflow), for the commit the tag still names — and the release's seven files against their published
+checksums; refuses if `main` has moved away or a newer release is already Latest; and only then pushes `main`
+(fast-forward, never forced) and marks the release Latest, and confirms both. A release candidate is checked the
+same way and left a pre-release, `main` untouched. Never put an `rc` number on `main`.
 
-A job GitHub never gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times
-short) is no verdict: `.github/workflows/rerun-unstarted.yml` runs such a run's unfinished jobs again, twice at most —
-once that file is on `main` (GitHub answers `workflow_run` from the default branch only). By hand: `gh run rerun <id> --failed`.
-
-1. release as INSTALL.md says (wheel, tag, `gh release create … --prerelease`);
-2. watch **Actions > Packaged builds** for that release: all jobs green, the files appear, the release turns Latest;
-3. if a job failed, nothing was attached and the release is still a pre-release nobody is offered. A runner that
-   was not available (Apple silicon, often): `gh run rerun <id> --failed`. A real failure: fix it and release
-   again under a NEW version — a re-run rebuilds the same commit, and a tag is never moved.
-
-A release candidate (`1.2.3rc1`) goes through the same gate and stays a pre-release. Never put an `rc` number on
-`main`: an old updater takes `0.23.0rc1` for newer than `0.23.0`.
+A clean gate takes about five minutes. A failed one leaves a pre-release nobody is offered: fix it and release again
+under a NEW version — a re-run rebuilds the same commit, and a tag is never moved. `self-update` is a workflow of its
+own (`self-update.yml`): a `packaging/…` branch rehearses it against the newest release that has builds (this branch's
+test, that release's files), and it can be run by hand for any release once the file is on `main`. A job GitHub never
+gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times short) is no verdict:
+`rerun-unstarted.yml` runs exactly those jobs again, twice at most (also once on `main`); by hand,
+`gh run rerun <id> --failed`.
 
 Checked on every build, as built: `selftest` (13), the manifest against the source and the pins (modules, code
 digest, routes, data bytes, library versions), what is packed and the licences in it, the refusals, a planted
@@ -122,6 +124,8 @@ python packaging/package.py                                        # -> dist/out
   bind address, paths), the licences are inside, nothing private is packed, and killing it leaves no process
   behind. Every line was written to FAIL on a named breakage: when adding one, break the product and watch it.
 - `upgrade_test.py` — the upgrade from an old release, before and after (see above).
+- `release.py` — the release in two commands (`start`, `finish`), and the two questions the workflows ask of the list of
+  releases (`older`, `newest`). Its rules are functions of facts passed in: `tests.test_release`.
 - `selfupdate_test.py <the .dmg / .zip>` — the build replacing ITSELF (`pxrd_review/selfupdate.py`): refused without
   the SHA-256 or with a wrong one, exchanged with the right one (`update --from-file`), and the end of the window's
   Update now alone — a window open on a port, the finish step, the tool answering again on the same port with the
