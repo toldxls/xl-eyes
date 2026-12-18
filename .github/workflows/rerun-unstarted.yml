@@ -1,0 +1,46 @@
+name: Rerun a job GitHub never started
+
+# GitHub's hosted macOS (Apple-silicon) machines are at times short: a job waits in the queue and is then cancelled
+# without having run a step — "The job was not acquired by Runner of type hosted even after multiple attempts". That
+# says nothing about the code, and a release must not stay a pre-release for it: when a run of the packaged builds
+# ends with such a job, its unfinished jobs are run again — twice at most. A run that was cancelled by hand, or
+# superseded by a newer push, carries no such message and is left alone.
+#
+# `workflow_run` is answered only from the default branch: this file does nothing until it is on main.
+
+on:
+  workflow_run:
+    workflows: ["Packaged builds"]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: A job that was never given a machine?
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100&filter=latest" --jq '.jobs[] | select(.conclusion == "cancelled") | "\(.id)\t\(.name)"' > cancelled.tsv
+          found=""
+          while IFS=$'\t' read -r id name; do
+            [ -n "$id" ] || continue
+            if gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].message' | grep -q 'not acquired by Runner'; then
+              echo "never started: $name"; found=1
+            fi
+          done < cancelled.tsv
+          if [ -n "$found" ]; then
+            gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
+            echo "run $RUN: its unfinished jobs are run again (attempt ${{ github.event.workflow_run.run_attempt }} of 3 was short of a machine)"
+          else
+            echo "run $RUN ended ${{ github.event.workflow_run.conclusion }} with every job given a machine: nothing to run again"
+          fi

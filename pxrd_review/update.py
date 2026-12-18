@@ -446,6 +446,7 @@ def main(argv=None):
     for hidden in ('--container', '--src', '--pairs', '--exe', '--pid', '--version', '--was', '--relaunch', '--cwd'):
         ap.add_argument(hidden, help=argparse.SUPPRESS)       # the finish step of a packaged build's update (selfupdate)
     ap.add_argument('--finish', action='store_true', help=argparse.SUPPRESS)
+    ap.add_argument('--as-app', action='store_true', help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.finish:
         from pxrd_review import selfupdate as S

@@ -62,6 +62,10 @@ pre-release. Publishing runs the workflow on the tag:
 | `self-update` | each build updates ITSELF from the release, over the network (`selfupdate_test.py --live`): the release record, the download, the published SHA-256, the exchange — and, from the newest earlier release whose build can update itself, the window's own Update now to this one |
 | `promote` | only then: a final version is marked **Latest** |
 
+A job GitHub never gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times
+short) is no verdict: `.github/workflows/rerun-unstarted.yml` runs such a run's unfinished jobs again, twice at most —
+once that file is on `main` (GitHub answers `workflow_run` from the default branch only). By hand: `gh run rerun <id> --failed`.
+
 1. release as INSTALL.md says (wheel, tag, `gh release create … --prerelease`);
 2. watch **Actions > Packaged builds** for that release: all jobs green, the files appear, the release turns Latest;
 3. if a job failed, nothing was attached and the release is still a pre-release nobody is offered. A runner that

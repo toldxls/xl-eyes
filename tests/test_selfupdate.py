@@ -292,9 +292,38 @@ class Finish(unittest.TestCase):
         with mock.patch.object(S, '_open_again') as again, mock.patch.object(S, 'ask_version', return_value='9'), mock.patch('builtins.print'):
             res = S.finish(self.box, self.src, self.pairs, 'xl-eyes.exe', self.gone_pid(), '9', was='8', relaunch=relaunch, cwd=self.tmp.name)
         self.assertTrue(res['ok'], res); self.assertEqual(listing(self.box)['xl-eyes.exe'], 'new')
-        again.assert_called_once_with(relaunch, self.tmp.name)
+        again.assert_called_once_with(relaunch, self.tmp.name, False)
         last = S.last_result()
         self.assertEqual((last['ok'], last['was'], last['to'], last['error']), (True, '8', '9', None))
+
+    def test_an_application_is_reopened_as_one(self):
+        # macOS opened the tool (the Finder, the Dock): it is reopened through macOS, with its arguments and its PXRD_
+        # settings handed over by name — started directly it would answer the tab but have no Dock icon
+        app = os.path.join(self.tmp.name, 'Apps', 'xl-eyes.app'); exe = os.path.join(app, 'Contents', 'MacOS', 'xl-eyes')
+        tree(self.tmp.name, {'Apps/xl-eyes.app/Contents/MacOS/xl-eyes': 'x'})
+        cmd = [exe, '-m', 'pxrd_review.gui.review_gui', '/a batch', '--port', '8123', '--no-browser']
+        env = {'PXRD_GUI_TOKEN': 'tok', 'PXRD_GUI_PORT': '8123', 'PXRD_REVIEW_HOME': '/h', 'HOME': '/Users/x', 'SECRET_OF_ANOTHER_PROGRAM': 's'}
+        ran = []
+        def run(line, **kw):
+            ran.append(line); return mock.Mock(returncode=0)
+        with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', side_effect=run), \
+                mock.patch.object(S.os.path, 'exists', side_effect=lambda p: True), mock.patch.object(S.subprocess, 'Popen', side_effect=AssertionError('started directly')), \
+                mock.patch.dict(os.environ, env, clear=True):
+            S._open_again(cmd, self.tmp.name, as_app=True)
+        self.assertEqual(ran, [['/usr/bin/open', '-n', '-g', app, '--env', 'PXRD_GUI_PORT=8123', '--env', 'PXRD_GUI_TOKEN=tok', '--env', 'PXRD_REVIEW_HOME=/h',
+                                '--args', '-m', 'pxrd_review.gui.review_gui', '/a batch', '--port', '8123', '--no-browser']])
+        # macOS will not (an older `open`, a refusal): started directly, as a tool typed in a terminal always is
+        for refuses, as_app in ((mock.Mock(returncode=1), True), (OSError('no open'), True), (AssertionError('asked macOS'), False)):
+            with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', side_effect=[refuses] if not isinstance(refuses, Exception) else refuses), \
+                    mock.patch.object(S.subprocess, 'Popen') as direct, mock.patch.object(P, 'data_home', return_value=self.tmp.name):
+                S._open_again(cmd, self.tmp.name, as_app=as_app)
+            self.assertEqual(direct.call_args[0][0], cmd)
+        with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.os, 'getppid', return_value=1):
+            self.assertTrue(S.finder_launched())
+        with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.os, 'getppid', return_value=4321):
+            self.assertFalse(S.finder_launched())             # typed in a terminal: the terminal's
+        with mock.patch.object(S.sys, 'platform', 'win32'), mock.patch.object(S.os, 'getppid', return_value=1):
+            self.assertFalse(S.finder_launched())
 
     def test_failed_the_old_tool_is_opened_again_and_told_why(self):
         with mock.patch.object(S, '_open_again') as again, mock.patch.object(S, 'ask_version', return_value=None), mock.patch('builtins.print'):

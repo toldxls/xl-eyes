@@ -457,6 +457,8 @@ def launch_finish(st, relaunch=None, env_extra=None, cwd=None):
            '--exe', st['exe'], '--pid', str(os.getpid()), '--version', st['version'], '--was', U.installed()]
     if relaunch:
         cmd += ['--relaunch', json.dumps(list(relaunch))]
+        if finder_launched():
+            cmd += ['--as-app']
     cwd = cwd or os.getcwd()
     box = os.path.realpath(st['container']) + os.sep
     if (os.path.realpath(cwd) + os.sep).startswith(box) or not os.path.isdir(cwd):
@@ -570,9 +572,39 @@ def swap(box, src, pairs, exe, version, ask=None, copy=None):
     return ''
 
 
-def _open_again(cmd, cwd):
-    """The tool, started as a double-click starts it: a console of its own on Windows, its log on macOS."""
+def finder_launched():
+    """Was this tool opened by macOS itself (the Finder, the Dock, `open`) and not typed in a terminal? Then it is an
+    application to macOS — a Dock icon, its own entry under Privacy — and is reopened as one."""
+    return sys.platform == 'darwin' and os.getppid() == 1
+
+
+def _open_as_app(cmd, env=None):
+    """The app opened through macOS (`open`), with the tool's own arguments and its PXRD_ settings (the port and the
+    token of the open tab among them: an app opened this way is not given this process's environment). True when
+    macOS took it. A tool started by this process directly would run, and answer the tab — but as nobody's
+    application: no Dock icon, and its access to a folder asked about under the name of whatever started it."""
+    exe = os.path.abspath(cmd[0])
+    app = os.path.dirname(os.path.dirname(os.path.dirname(exe)))
+    if not (app.lower().endswith('.app') and os.path.isdir(app) and os.path.exists('/usr/bin/open')):
+        return False
+    env = os.environ if env is None else env
+    line = ['/usr/bin/open', '-n', '-g', app]                # a new instance (the old one has just gone), not brought to the front: the tab is
+    for k in sorted(env):
+        if k.startswith('PXRD_'):
+            line += ['--env', '%s=%s' % (k, env[k])]
+    try:
+        r = subprocess.run(line + ['--args'] + list(cmd[1:]), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _open_again(cmd, cwd, as_app=False):
+    """The tool, started as a double-click starts it: a console of its own on Windows; on macOS through `open` when it
+    was an application to macOS before (`as_app`), else directly, with its log."""
     from pxrd_review import paths as P
+    if as_app and sys.platform == 'darwin' and _open_as_app(cmd):
+        return
     kw = {'cwd': cwd if cwd and os.path.isdir(cwd) else os.path.expanduser('~'), 'env': _fresh_env(), 'close_fds': True}
     out = None
     if os.name == 'nt':
@@ -594,7 +626,7 @@ def _open_again(cmd, cwd):
             out.close()
 
 
-def finish(box, src, pairs, exe, pid, version, was=None, relaunch=None, cwd=None, wait=90.0):
+def finish(box, src, pairs, exe, pid, version, was=None, relaunch=None, cwd=None, wait=90.0, as_app=False):
     """Run by the NEW copy from where it was unpacked: wait for the old tool to close, exchange the files, open the tool
     again. Writes how it ended where the reopened tool reads it."""
     res = {'ok': False, 'was': was, 'to': version, 'error': None, 'when': time.strftime('%Y-%m-%d %H:%M:%S')}
@@ -616,7 +648,7 @@ def finish(box, src, pairs, exe, pid, version, was=None, relaunch=None, cwd=None
     _write_result(res)
     if relaunch:
         try:
-            _open_again(relaunch, cwd)
+            _open_again(relaunch, cwd, as_app)
         except OSError as ex:
             print('[update] the tool could not be opened again: %s' % ex, flush=True)
     return res
@@ -646,7 +678,7 @@ def finish_main(a):
     if not ok:
         print('pxrd update --finish: not the finish step of an update prepared here', file=sys.stderr)
         return 2
-    res = finish(box, src, pairs, a.exe, int(a.pid), a.version, was=a.was, relaunch=relaunch, cwd=a.cwd)
+    res = finish(box, src, pairs, a.exe, int(a.pid), a.version, was=a.was, relaunch=relaunch, cwd=a.cwd, as_app=bool(a.as_app))
     return 0 if res['ok'] else 1
 
 

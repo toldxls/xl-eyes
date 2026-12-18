@@ -222,7 +222,8 @@ def offline(artifact, tmp):
     was = identity(exe)
     os.remove(os.path.join(home, '.cache', S.RESULT))
     helper = subprocess.Popen([new_exe, 'update', '--finish', '--container', lay['container'], '--src', src, '--pairs', json.dumps(pairs), '--exe', lay['exe'],
-                               '--pid', str(win.pid), '--version', v, '--was', v, '--relaunch', json.dumps(relaunch), '--cwd', tmp],
+                               '--pid', str(win.pid), '--version', v, '--was', v, '--relaunch', json.dumps(relaunch), '--cwd', tmp]
+                              + (['--as-app'] if sys.platform == 'darwin' else []),      # as for a tool the Finder opened: reopened through macOS
                               env=dict(env, PXRD_GUI_TOKEN=token, PXRD_GUI_PORT=str(port), PYINSTALLER_RESET_ENVIRONMENT='1'),
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace')
     with open(os.path.join(stage_dir, S.LOCK), 'w') as f:    # as launch_finish hands it on
@@ -242,6 +243,15 @@ def offline(artifact, tmp):
     line((ver.get('last') or {}).get('ok') is True and (ver.get('last') or {}).get('to') == v, 'and says how the update ended', ver.get('last'))
     code, st = Page(port, 'not-the-token').get('/api/version', wait=5)
     line(code == 403, 'another token is still refused', code)
+    if sys.platform == 'darwin':
+        # reopened THROUGH macOS, as the Finder opens it: an application again (a Dock icon, its own name under Privacy) —
+        # a tool the finish step started directly answers the tab just the same, and is nobody's application
+        ls = subprocess.run(['lsappinfo', 'list'], capture_output=True, text=True).stdout
+        app = os.path.realpath(os.path.join(box, S.APP))
+        mine = [e for e in re.split(r'(?m)^\s*\d+\) ', ls)                      # one entry per application: '12) "name" ASN:…'
+                if (re.search(r'bundle path="([^"]*)"', e) and os.path.realpath(re.search(r'bundle path="([^"]*)"', e).group(1)) == app)]
+        line(len(mine) == 1 and 'type="Foreground"' in mine[0] and 'bundleID="io.github.toldxls.xl-eyes"' in mine[0],
+             'macOS has the reopened tool as an application', ' '.join(mine[0].split())[:170] if mine else 'not in its list of applications')
     end = time.time() + 90
     while time.time() < end and (os.path.exists(stage_dir) or os.path.exists(old_dir)):
         time.sleep(1)
