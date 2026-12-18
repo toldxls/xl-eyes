@@ -4,34 +4,9 @@ Notable changes to the PXRD review tool. The format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); the version is the `pxrd-review`
 package version in `pyproject.toml`.
 
-## Unreleased — packaged builds, and updates that follow releases
-
-- **Packaged builds.** The tool frozen with its Python and libraries, for a machine without Python: Windows
-  (`xl-eyes.exe` in a zip, and a per-user installer) and macOS (`xl-eyes.app` in a disk image, Apple silicon and
-  Intel). The same tool as the pip install — `pxrd manifest` and the build's smoke test hold the two to the same
-  commands, modules, window routes, code and data files. Unsigned: Windows and macOS ask once before the first
-  launch. A build contains PyMuPDF / MuPDF and is distributed under the AGPL-3.0 (`THIRD-PARTY.txt`, `licenses/`).
-- **Updates follow releases.** `pxrd update`, the window's Update now and the version chip install the latest
-  RELEASE's wheel, checked against its SHA-256 — no hash, no install. `--force` puts the release back over this
-  copy; `--main` is the development branch, by name only; `--pre` (or `PXRD_UPDATE_PRE=1`) counts release
-  candidates. Tools of 0.22.1 and older keep upgrading from `main` until they have this version.
-- **A packaged build updates itself in place.** The same Update now and `update`: the release's build for the
-  system is downloaded, checked against the SHA-256 the release publishes and asked to test itself beside the
-  running copy; only then does the tool close, the new copy take its place and the tool reopen on the same page.
-  Anything wrong at any step and the old copy goes on, with the download on offer as before.
-- **`pxrd selftest`** (is this copy whole?) and **`pxrd manifest`** (what it is), in both forms.
-- **PyMuPDF stays on its 1.x line** (`PyMuPDF<2`): 2.x has no build for Intel Macs or Python below 3.11 and
-  brings a layout-model stack the tool never loads. A copy that had picked up 2.2 is moved back on upgrade; pip
-  prints one harmless dependency remark about the two add-ons it leaves behind (`INSTALL.md`, Troubleshooting).
-- **A module in the batch folder is no longer imported.** The launcher started its modules with `python -m`, which
-  puts the folder a command is typed in on the import path: a `json.py` lying in a batch was loaded in place of
-  the library. Modules are now started without that folder.
-- Fixed: a pdf worker outlived a tool that was killed (it now stops with it, however the tool ended); two RRUFF
-  store builds inside one second shared a file name, which Windows refused to replace; the window's first answer
-  could take half a minute on networks where a reverse lookup of 127.0.0.1 is slow.
-
 | version | | one line |
 |---|---|---|
+| [0.23.0](#0230--2026-12-17) | 17 Dec | **Packaged builds**: the tool for Windows and macOS with nothing to install first, which update themselves in place. Updates of every form follow the latest RELEASE, by its SHA-256. A module lying in a batch folder is no longer imported. For maintainers: a release is two commands, built and checked by the gate, and reaches everybody at one moment. |
 | [0.22.1](#0221--2026-12-13) | 13 Dec | A review of the whole codebase, every finding reproduced before it was fixed and the fixes gated on the corpus: the entry writer never touches a source under a `Review_out` folder and keeps a tracked Reject and a retyped reference fix; radiation, Z, IMA-number, analysis-count and optics flags that were another mineral's or a misread; a paper-check line's grade is carried by an explicit mark, so notes and doubts are no longer findings (finding-grade lines 906 → 588 over the corpus); the manuscript checks' false comments (site labels, refinement numbers, densities, bond distances, citations); a verdict clicked while the next entry loads is saved under its own entry; CI runs the unit tests |
 | [0.22.0](#0220--2026-12-11) | 11 Dec | A paper's analytical table read whole, so the total it prints can arbitrate (tables adding up to their printed total: 77 → 89 % of the corpus) — element tables' oxygen, comparison tables' own column, several analyses side by side, OCR and glyph forms; the Tables tab: the manuscript check under the site options, `×n rows`, esds for computed bonds; the repository is `xl-eyes` |
 | [0.21.0](#0210--2026-11-05) | 5 Nov | Symmetry codes numbered as the .cif numbers its operators (primes for another translation); a site's own bond-valence options — parameter set, R0 and b, longest bond, composition — from a click on the Bond valence table or `--site`, through to the note and the workbook; Table 2 lists the bonds the bond-valence table counts, with a mean per anion; the second review of 0.19.0–0.20.0; the analysis table's printed total names one mistyped cell; the paper's band assignments checked against themselves; issues #19, #14, #16, #13 |
@@ -75,9 +50,31 @@ package version in `pyproject.toml`.
 | [0.3.0–0.3.5](#035--2026-07-16) | 13–16 Jul | The review GUI; the reference-title check writes a tracked change; two security passes |
 | [0.2.0–0.2.9](#early-releases--2026-07-08-to-07-13) | 8–13 Jul | First packaged release; the docx write path made safe; the early checks |
 
-## [Unreleased]
+## [0.23.0] — 2026-12-17
+**The tool without an install.** Packaged builds for Windows and macOS carry their own Python and libraries, are the same tool
+as the command-line install, and update themselves in place. Updates of every form now follow the latest release, checked
+against the SHA-256 the release publishes.
+
+### Added
+- **Packaged builds.** Windows: `xl-eyes.exe` in a zip, and a per-user installer. macOS: `xl-eyes.app` in a disk image, for
+  Apple silicon and for Intel. Double-click opens the review window; nothing else is installed. The same tool as the pip
+  install — `pxrd manifest` and the build's own test hold the two to the same commands, modules, window routes, code and data
+  files. Unsigned: Windows and macOS ask once before the first launch (the read-me in each download says how). A build
+  contains PyMuPDF / MuPDF and is distributed under the AGPL-3.0 (`THIRD-PARTY.txt`, `licenses/`).
+- **A packaged build updates itself in place.** Update now (the version chip) and `update`: the release's build for the system
+  is downloaded, checked against the SHA-256 the release publishes, and asked to test itself beside the running copy; only then
+  does the tool close, the new copy take its place and the tool reopen on the same page. Anything wrong at any step and the old
+  copy goes on, with the reason on the chip and the download on offer.
+- **`pxrd selftest`** (is this copy whole?) and **`pxrd manifest`** (what it is), in both forms.
+- `pxrd update --pre` / `PXRD_UPDATE_PRE=1`: release candidates count as releases, for trying one.
 
 ### Changed
+- **Updates follow releases.** `pxrd update`, the window's Update now and the version chip install the latest RELEASE's wheel,
+  checked against its SHA-256 — no hash, no install. `--force` puts the release back over this copy; `--main` is the development
+  branch, by name only. A tool of 0.22.1 or older upgrades once more from `main`, and follows releases from then on.
+- **PyMuPDF stays on its 1.x line** (`PyMuPDF<2`): 2.x has no build for Intel Macs or Python below 3.11 and brings a
+  layout-model stack the tool never loads. A copy that had picked up 2.2 is moved back on upgrade; pip prints one harmless
+  dependency remark about the two add-ons it leaves behind (`INSTALL.md`, Troubleshooting).
 - **The Primary-name note on entries of the current template follows the practice of their reviewers** (check21,
   `_normalize_primary_current`), read off the tracked edits to those names: 'Aqua' goes and the water is written 'Hydrate';
   arsenic, antimony and bismuth beside a sulfide, selenide or telluride are named as anions; no hyphen is added to a
@@ -93,6 +90,25 @@ package version in `pyproject.toml`.
   information line ('within 1.2 % of it on every axis', 'a simple multiple of it', '23 % from it on an axis'). It vouches for
   nothing and the cell's status does not move. The comparison had been written to vouch and had never run (it read a key
   the Mindat record does not have). On the corpus: 125 lines — 77 within 3 %, 20 multiples, 28 apart — no status changed.
+
+### Fixed
+- **A module in the batch folder is no longer imported.** The launcher started its modules with `python -m`, which puts the
+  folder a command is typed in on the import path: a `json.py` lying in a batch was loaded in place of the library. Modules are
+  now started without that folder.
+- A folder on the Desktop was called "too slow to count" at a first launch: macOS's own question about reading the folder held
+  the first read, and the folder look's clock counted the wait.
+- A pdf worker outlived a tool that was killed (it now stops with it, however the tool ended); two RRUFF store builds inside
+  one second shared a file name, which Windows refused to replace; the window's first answer could take half a minute on
+  networks where a reverse lookup of 127.0.0.1 is slow.
+- The update panel: a status answer lost while an update was at work was taken for the restart, and the page reloaded early.
+
+### For maintainers
+- **A release is two commands**, `packaging/release.py start` and `finish`. The gate builds the wheel and the packaged builds,
+  checks them, attaches them with their checksums and has each update itself from the release; `finish` then moves `main` and
+  marks the release Latest together — the one moment a release reaches anybody, after every check (`INSTALL.md`, Maintainer).
+- **The unit suite leaves the machine alone**: a state folder and a home folder of its own, no connection off the machine, no
+  search of the Desktop or Documents. It had been starting a rebuild of the machine's RRUFF store on every run.
+- The workflows are checked by the unit suite before they are pushed; every action is named by its commit.
 
 ## [0.22.1] — 2026-12-13
 **A review of the whole codebase** — twenty-one readers, a slice each, and every finding reproduced by a second reader before it

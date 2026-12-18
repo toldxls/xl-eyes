@@ -3,7 +3,7 @@
     python3 -m unittest tests.test_exe -v
 
 What must hold: the exe starts the tool's own modules and NOTHING else (it is not a Python interpreter); a packaged
-copy never runs pip or restarts itself for an "update" — it names the download; the launcher runs a sub-command in
+copy never runs pip (how it updates itself in place is tests.test_selfupdate's); the launcher runs a sub-command in
 process there; and a pdf worker never outlives the tool, however the tool ended. The frozen binary itself is tried by
 packaging/smoke.py on the build machine — here `paths.frozen` is patched.
 """
