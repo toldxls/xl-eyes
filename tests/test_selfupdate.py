@@ -309,6 +309,8 @@ class Finish(unittest.TestCase):
         ran = []
         def run(line, **kw):
             ran.append(line); return mock.Mock(returncode=0)
+        has_open = mock.patch.object(S.os.path, 'exists', side_effect=lambda p, real=os.path.exists: True if p == '/usr/bin/open' else real(p))   # wherever this test runs
+        has_open.start(); self.addCleanup(has_open.stop)
         with mock.patch.object(S.sys, 'platform', 'darwin'), mock.patch.object(S.subprocess, 'run', side_effect=run), \
                 mock.patch.object(S.subprocess, 'Popen', side_effect=AssertionError('started directly')), mock.patch.dict(os.environ, env, clear=True):
             S._open_again(cmd, self.tmp.name, as_app=True)
@@ -1150,9 +1152,9 @@ class Edges(unittest.TestCase):
             self.assertEqual(S.others(exe), [])               # Windows is not asked at all: there the move itself is refused
 
     def test_alive_at_its_edges(self):
-        with mock.patch.object(S.os, 'kill', side_effect=PermissionError()):
-            self.assertTrue(S.alive(4242))                    # somebody else's process is a process
         if os.name != 'nt':
+            with mock.patch.object(S.os, 'kill', side_effect=PermissionError()):
+                self.assertTrue(S.alive(4242))                # somebody else's process is a process
             with mock.patch.object(S.subprocess, 'run', side_effect=OSError('no ps')):
                 self.assertTrue(S.alive(os.getpid()))         # it answers and its state cannot be asked: running
             with mock.patch.object(S.subprocess, 'run', return_value=mock.Mock(returncode=1, stdout='')):

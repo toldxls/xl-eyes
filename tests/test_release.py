@@ -46,7 +46,13 @@ class Rules(unittest.TestCase):
         self.assertIsNone(R.older(rels, 'v0.23.0rc5', '-windows-x64.zip'))            # nothing below it can update itself (rc4 could not send a token; 0.22.1 not at all)
         self.assertEqual(R.older(rels + [rel('v0.23.0', pre=False)], 'v0.24.0', 'wheel')[0], 'v0.23.0')   # … passed and marked: it is one
         self.assertIsNone(R.older([rel('v0.23.0rc6', pre=True, files='.whl')], 'v0.24.0', '-macos-arm64.dmg'))   # the file for THIS system must be there
+        self.assertEqual(R.older(rels, 'v0.24.0', 'windows-x64.zip'), R.older(rels, 'v0.24.0', '-windows-x64.zip'))   # with its dash or without
         self.assertEqual(R.newest(rels), 'v0.23.0rc6')
+        # as the workflows ask, on a command line: the answer on one line, nothing when there is none
+        out = []
+        with mock.patch.object(R, 'releases', return_value=rels), mock.patch.object(R.sys.stdout, 'write', out.append):
+            self.assertEqual(R.main(['older', 'v0.24.0', 'macos-arm64.dmg']), 0); self.assertEqual(R.main(['older', 'v0.23.0rc5', 'wheel']), 0); self.assertEqual(R.main(['newest']), 0)
+        self.assertEqual(out, ['v0.23.0rc6 xl-eyes-0.23.0rc6-macos-arm64.dmg\n', '\n', 'v0.23.0rc6\n'])
         self.assertIsNone(R.newest([rel('v0.23.0rc6', pre=True, files='windows'), rel('v0.22.1')]))       # all four builds, or it is not rehearsed against
 
     def test_a_commit_to_release(self):

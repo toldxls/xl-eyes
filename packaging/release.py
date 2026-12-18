@@ -17,7 +17,7 @@ the release is marked Latest. That is the one moment a release reaches anybody �
 comes after every check, never before. A release candidate (1.2.3rc1) is checked the same way and left as it is:
 a pre-release, `main` untouched.
 
-Also, for the workflows:   release.py older <tag> <asset suffix | wheel>      release.py newest
+Also, for the workflows:   release.py older <tag> <wheel | macos-arm64.dmg | …>      release.py newest
 """
 import argparse, hashlib, json, os, re, subprocess, sys, tempfile
 
@@ -61,8 +61,10 @@ def gated(rel):
 
 
 def older(releases, tag, suffix):
-    """(tag, asset name) of the newest release BELOW `tag` that carries the file for `suffix` ('wheel', or a build's
-    suffix) from a build that can update itself and passed its gate — or None."""
+    """(tag, asset name) of the newest release BELOW `tag` that carries the file for `suffix` ('wheel', or the end of a
+    build's name: 'macos-arm64.dmg') from a build that can update itself and passed its gate — or None."""
+    if suffix != 'wheel':
+        suffix = '-' + suffix.lstrip('-')                  # given without its dash on a command line (an argument that begins with one is an option)
     best = None
     for r in releases:
         t = r.get('tag_name') or ''

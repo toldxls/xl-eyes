@@ -207,7 +207,7 @@ jobs:
           }
           # the compiler that makes the installer reviewers run: the 6.x line this script was written for, not whatever is newest
           $engine = (& $iscc /? 2>&1 | Out-String)
-          if ($engine -notmatch 'Inno Setup 6\.') { throw "the installer compiler is not Inno Setup 6.x: $(($engine -split "`n")[0])" }
+          if ($engine -notmatch 'Inno Setup 6[ .]') { throw "the installer compiler is not Inno Setup 6.x: $(($engine -split "`n")[0])" }
           & $iscc packaging\windows-installer.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
           $setup = "dist\out\xl-eyes-$v-windows-x64-setup.exe"

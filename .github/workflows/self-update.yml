@@ -74,7 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python packaging/release.py older "$TAG" "-${{ matrix.name }}.${{ matrix.ext }}" > older.txt
+          python packaging/release.py older "$TAG" "${{ matrix.name }}.${{ matrix.ext }}" > older.txt
           read -r old_tag old_name < <(tr -d '\r' < older.txt) || true      # Windows' Python ends the line with a CR
           if [ -n "${old_tag:-}" ]; then
             gh release download "$old_tag" --repo "$GITHUB_REPOSITORY" -p "$old_name" -D older
@@ -143,4 +143,4 @@ jobs:
           echo "$before -> $after"
           test "$after" = "${TAG#v}" || { echo "after the update the install is $after, not ${TAG#v}"; exit 1; }
           grep -q '#sha256=' <<<"$out" || { echo "the update did not name a hash-pinned wheel"; exit 1; }
-          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
+          pxrd selftest            # the updated install is whole (what it IS, against its source, is the gate's `wheel` job: here the source is another commit)
