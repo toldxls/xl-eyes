@@ -52,13 +52,14 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-18
+
 ### Added
 - **The Mindat API key is set in the window** (⚙ → Mindat key; the Mindat chip opens it): pasted, checked with Mindat before it
   is kept, saved in the tool's state folder for the owner alone, removable; a **Refresh Mindat data** button beside it. It had
   to be set with a command (an environment variable), which a reviewer with the packaged build has no place to type. The key
   is never shown again — only where it comes from and its last four characters — and goes nowhere but Mindat's API. A key set
   in the environment still works and takes precedence.
-
 - **A download page**, <https://toldxls.github.io/xl-eyes/>: one button for the visitor's computer (Windows; Mac with
   Apple silicon or Intel — where the browser does not say which, both, with how to tell), the first-launch steps, and
   the four files by name. It reads which release is the latest from GitHub and loads nothing else.
