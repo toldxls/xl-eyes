@@ -521,7 +521,8 @@ jobs:
           python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
 
       # what an installed tool will do with the release once the packaged files are beside the wheel: the hash must
-      # still be found (a second checksum file sorts before SHA256SUMS.txt and does not list the wheel)
+      # still be found — in the ONE checksum file a release carries now (the wheel's line, then the builds'), and beside
+      # a second file as releases up to 0.23.0 had (it sorts before SHA256SUMS.txt and does not list the wheel)
       - name: The updater would find this wheel and its hash on a release
         run: |
           set -euo pipefail
@@ -530,19 +531,21 @@ jobs:
           from pxrd_review import update as U
           v = sys.argv[1]; whl = 'pxrd_review-%s-py3-none-any.whl' % v
           base = 'https://github.com/%s/releases/download/v%s/' % (U.REPO, v)
-          rel = {'tag_name': 'v' + v, 'html_url': base, 'assets': [{'name': n, 'browser_download_url': base + n} for n in sorted(['SHA256SUMS-packaged.txt', 'SHA256SUMS.txt', whl], key=str.lower)]}
           sums = open('dist/%s/SHA256SUMS.txt' % v, encoding='utf-8').read()
-          def fetch(url, timeout=None):
-              if url == U.RELEASE_API: return json.dumps(rel)
-              if url == U.RELEASES_API: return json.dumps([rel])
-              if url.endswith('/SHA256SUMS-packaged.txt'): return '0' * 64 + '  xl-eyes-x.zip\n'
-              if url.endswith('/SHA256SUMS.txt'): return sums
-              raise OSError('not asked: %s' % url)
+          builds = '0' * 64 + '  xl-eyes-%s-windows-x64.zip\n' % v
           U.checkout = lambda: None
-          r = U.check(fetch)
-          print({k: r[k] for k in ('release', 'wheel_name', 'sha256', 'error')})
-          assert r['wheel_name'] == whl and r['sha256'] == sums.split()[0], 'the updater would not verify this wheel'
-          assert U.pip_command(info=r)[-1].endswith('#sha256=' + r['sha256'])
+          for files, texts in ((['SHA256SUMS.txt', whl], {'SHA256SUMS.txt': sums + builds}),
+                               (['SHA256SUMS-packaged.txt', 'SHA256SUMS.txt', whl], {'SHA256SUMS.txt': sums, 'SHA256SUMS-packaged.txt': builds})):
+              rel = {'tag_name': 'v' + v, 'html_url': base, 'assets': [{'name': n, 'browser_download_url': base + n} for n in sorted(files, key=str.lower)]}
+              def fetch(url, timeout=None):
+                  if url == U.RELEASE_API: return json.dumps(rel)
+                  if url == U.RELEASES_API: return json.dumps([rel])
+                  if url.rsplit('/', 1)[-1] in texts: return texts[url.rsplit('/', 1)[-1]]
+                  raise OSError('not asked: %s' % url)
+              r = U.check(fetch)
+              print({k: r[k] for k in ('release', 'wheel_name', 'sha256', 'error')})
+              assert r['wheel_name'] == whl and r['sha256'] == sums.split()[0], 'the updater would not verify this wheel'
+              assert U.pip_command(info=r)[-1].endswith('#sha256=' + r['sha256'])
           PY
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
@@ -625,6 +628,7 @@ jobs:
           path: whl
 
       - name: Exactly the four builds, each matching the SHA-256 its build recorded — and the one wheel, matching its own
+        # (verify_assets leaves got/SHA256SUMS-packaged.txt: the four lines that go into the release's one checksum file)
         run: |
           set -euo pipefail
           python3 packaging/verify_assets.py got "$TAG"
@@ -649,13 +653,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir all had
-          cp got/* all/; find whl -type f -exec cp {} all/ \;
+          # six files: the four builds, the wheel, and ONE checksum file that lists all five (the wheel's line, then the
+          # builds' as verified above) — a reviewer's page is not made longer by the tool's own housekeeping
+          cp got/xl-eyes-* all/; find whl -name '*.whl' -exec cp {} all/ \;
+          cat "$(find whl -name SHA256SUMS.txt)" got/SHA256SUMS-packaged.txt > all/SHA256SUMS.txt
+          (cd all && sha256sum --check --strict SHA256SUMS.txt)
+          test "$(wc -l < all/SHA256SUMS.txt)" -eq 5
           ls -la all
-          test "$(ls all | wc -l)" -eq 7
+          test "$(ls all | wc -l)" -eq 6
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name' > have.txt
           while read -r n; do
             [ -n "$n" ] || continue
-            test -f "all/$n" || { echo "$n is on the release and is not one of this run's seven files"; exit 1; }
+            test -f "all/$n" || { echo "$n is on the release and is not one of this run's six files"; exit 1; }
           done < have.txt
           for f in all/*; do
             n=$(basename "$f")
@@ -664,7 +673,9 @@ jobs:
               cmp -s "$f" "had/$n" || { echo "$n is already on the release with other bytes: not replaced"; exit 1; }
               echo "$n is already there, byte for byte"
             else
-              gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+              # with the name it is shown under on the page ("Windows — installer (recommended)", "Not a download: …")
+              label=$(python3 packaging/release.py label "$n")
+              gh release upload "$TAG" "$f#$label" --repo "$GITHUB_REPOSITORY"
             fi
           done
 

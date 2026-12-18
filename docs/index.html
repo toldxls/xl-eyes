@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xl-eyes — download</title>
+<meta name="description" content="xl-eyes: the PXRD review tool. Download for Windows or Mac — nothing else to install.">
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+  :root { --bg: #17130e; --panel: #221b13; --ink: #f4ead9; --muted: #b9a98f; --accent: #f6a63c; --accent-ink: #2b1a05; --line: #3a2d1d; }
+  @media (prefers-color-scheme: light) { :root { --bg: #faf6ef; --panel: #ffffff; --ink: #2b2115; --muted: #6f6250; --accent: #d9861a; --accent-ink: #ffffff; --line: #e6dccb; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
+  header { display: flex; align-items: center; gap: 18px; margin-bottom: 8px; }
+  header img { width: 84px; height: 84px; }
+  h1 { font-size: 2rem; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 1.05rem; margin: 34px 0 10px; }
+  p { margin: 10px 0; }
+  .lead { color: var(--muted); margin: 0 0 26px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 4px; }
+  a.btn { display: inline-block; background: var(--accent); color: var(--accent-ink); text-decoration: none; font-weight: 650; padding: 13px 20px; border-radius: 10px; }
+  a.btn.second { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 550; }
+  a.btn small { display: block; font-weight: 450; opacity: .85; font-size: .82rem; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); font-size: .93rem; }
+  ul { padding-left: 20px; margin: 8px 0; }
+  li { margin: 5px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { color: var(--muted); width: 44%; padding-right: 12px; }
+  footer { margin-top: 40px; color: var(--muted); font-size: .86rem; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <div>
+      <h1>xl-eyes</h1>
+      <div class="muted" id="version">the PXRD review tool</div>
+    </div>
+  </header>
+  <p class="lead">Checks an ICDD powder-diffraction entry against its paper, its structure file and Mindat, and writes its findings as Word comments into a copy. Download it, open it, and the review window opens — there is nothing else to install.</p>
+
+  <div class="card">
+    <h2 id="for" style="margin-top:0">Download</h2>
+    <div class="buttons" id="primary">
+      <a class="btn" href="https://github.com/toldxls/xl-eyes/releases/latest">Go to the latest release<small>choose the file for your computer there</small></a>
+    </div>
+    <p class="muted" id="hint"></p>
+    <p class="muted hidden" id="which-mac"><b>Which Mac?</b> Apple menu → About This Mac. "Chip: Apple M…" is Apple silicon; "Processor: … Intel …" is Intel.</p>
+  </div>
+
+  <h2>The first time you open it</h2>
+  <p>The app is not signed with a paid certificate, so your computer asks once:</p>
+  <ul>
+    <li><b>Windows:</b> "Windows protected your PC" → <b>More info</b> → <b>Run anyway</b>.</li>
+    <li><b>Mac:</b> "Apple could not verify…" → <b>Done</b>, then System Settings → Privacy &amp; Security → <b>Open Anyway</b>.</li>
+  </ul>
+
+  <h2>Already have it?</h2>
+  <p>There is nothing to download. When a newer version exists, the version chip at the top right of the review window turns amber: click it, then <b>Update now</b>.</p>
+
+  <h2 id="all-title">All downloads</h2>
+  <table id="all">
+    <tr><td>Every file of the latest release</td><td><a href="https://github.com/toldxls/xl-eyes/releases/latest">on GitHub</a></td></tr>
+  </table>
+
+  <h2>Prefer the command line?</h2>
+  <p>The same tool installs with Python and pip, on Windows, Mac and Linux: <a href="https://github.com/toldxls/xl-eyes/blob/main/INSTALL.md">step-by-step instructions</a>.</p>
+
+  <footer>
+    A paper is read on your own computer only: nothing of it is sent anywhere.<br>
+    This page asks GitHub which version is the latest. It sets no cookies and loads nothing else.
+    <a href="https://github.com/toldxls/xl-eyes">Source, licences and issues</a>.
+  </footer>
+</main>
+<script>
+// Which file for which computer. The page works without this (the links above go to the release); with it, the
+// visitor is offered the one file for their system, by name.
+const REPO = 'toldxls/xl-eyes';
+const FILES = [                               // the end of each file's name, as a release carries it
+  { end: '-windows-x64-setup.exe', os: 'windows', label: 'Download for Windows', note: 'installer', row: 'Windows — installer (recommended)' },
+  { end: '-windows-x64.zip',       os: 'windows', label: 'Windows, as a zip',     note: 'nothing is installed', row: 'Windows — zip, no installation', minor: true },
+  { end: '-macos-arm64.dmg',       os: 'mac', arch: 'arm', label: 'Download for Mac', note: 'Apple silicon (M1 and later)', row: 'Mac — Apple silicon (M1 and later)' },
+  { end: '-macos-x86_64.dmg',      os: 'mac', arch: 'x86', label: 'Download for Mac', note: 'Intel', row: 'Mac — Intel' },
+];
+function systemOf(nav) {
+  const s = ((nav.userAgentData && nav.userAgentData.platform) || nav.platform || '') + ' ' + (nav.userAgent || '');
+  if (/iphone|ipad|android/i.test(s)) return 'mobile';
+  if (/win/i.test(s)) return 'windows';
+  if (/mac/i.test(s)) return 'mac';
+  if (/linux|x11|cros/i.test(s)) return 'linux';
+  return '';
+}
+async function macChip(nav) {                 // only some browsers say; the others are shown both, with how to tell
+  try {
+    const v = await nav.userAgentData.getHighEntropyValues(['architecture']);
+    return v.architecture === 'arm' ? 'arm' : v.architecture === 'x86' ? 'x86' : '';
+  } catch (_) { return ''; }
+}
+function button(file, asset, second) {
+  const a = document.createElement('a');
+  a.className = 'btn' + (second ? ' second' : ''); a.href = asset.browser_download_url;
+  a.textContent = file.label;
+  const small = document.createElement('small');
+  small.textContent = file.note + ' · ' + Math.round(asset.size / 1e6) + ' MB';
+  a.appendChild(small);
+  return a;
+}
+async function show(release, nav) {
+  const found = FILES.map(f => ({ f, a: (release.assets || []).find(a => a.name.endsWith(f.end) && /^https:\/\/github\.com\//.test(a.browser_download_url)) })).filter(x => x.a);
+  if (found.length !== FILES.length) return false;         // a release without its four builds: the plain links stay
+  const v = String(release.tag_name || '').replace(/^v/, '');
+  const when = release.published_at ? new Date(release.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '';
+  const version = document.getElementById('version');
+  version.textContent = 'version ' + v + (when ? ' · ' + when + ' · ' : ' · ');
+  const notes = document.createElement('a'); notes.href = release.html_url; notes.textContent = 'what changed'; version.appendChild(notes);
+  const sys = systemOf(nav), primary = document.getElementById('primary'), hint = document.getElementById('hint');
+  let mine = found.filter(x => x.f.os === sys);
+  if (sys === 'mac') {
+    const chip = await macChip(nav);
+    if (chip) mine = mine.filter(x => x.f.arch === chip).concat(mine.filter(x => x.f.arch !== chip));
+    else document.getElementById('which-mac').classList.remove('hidden');
+    document.getElementById('for').textContent = 'Download for Mac';
+    primary.replaceChildren(...mine.map((x, i) => button(x.f, x.a, !!chip && i > 0)));
+    hint.textContent = 'Open the file, drag xl-eyes onto Applications, and open it from there.';
+  } else if (sys === 'windows') {
+    document.getElementById('for').textContent = 'Download for Windows';
+    primary.replaceChildren(...mine.map(x => button(x.f, x.a, !!x.f.minor)));
+    hint.textContent = 'Run the installer (it installs for your account; no administrator password), then open xl-eyes from the Start menu.';
+  } else {
+    hint.textContent = sys === 'linux' ? 'There is no packaged build for Linux: the tool installs with Python and pip (below).'
+                     : sys === 'mobile' ? 'xl-eyes runs on a Windows or Mac computer. The downloads are listed below.'
+                     : 'Choose the file for your computer below.';
+    if (sys) primary.replaceChildren();
+  }
+  const all = document.getElementById('all');
+  all.replaceChildren(...found.map(x => {
+    const tr = document.createElement('tr'), a = document.createElement('a');
+    a.href = x.a.browser_download_url; a.textContent = x.a.name;
+    const one = document.createElement('td'), two = document.createElement('td');
+    one.textContent = x.f.row; two.appendChild(a); tr.append(one, two);
+    return tr;
+  }));
+  document.getElementById('all-title').textContent = 'All downloads — version ' + v;
+  return true;
+}
+if (typeof window !== 'undefined' && !window.NO_AUTOSTART) {
+  fetch('https://api.github.com/repos/' + REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => r.ok ? r.json() : Promise.reject(r.status))
+    .then(release => show(release, navigator))
+    .catch(() => {});                          // GitHub not reached: the links to the release are already on the page
+}
+</script>
+<noscript><p style="text-align:center"><a href="https://github.com/toldxls/xl-eyes/releases/latest">Go to the latest release</a></p></noscript>
+</body>
+</html>

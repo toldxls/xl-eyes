@@ -69,7 +69,8 @@ Between the two, the gate (`packaged-builds.yml`) runs on the tag. Nothing in it
 | `ready` | says so. Marks nothing |
 
 `release.py finish` then reads that run — every job, by name and number (`REQUIRED`; `tests.test_workflows` holds the
-list to the workflow), for the commit the tag still names — and the release's seven files against their published
+list to the workflow), for the commit the tag still names — and the release's six files (the four builds, the wheel, one `SHA256SUMS.txt` that
+lists all five), each under its display name (`release.py` `LABELS`), against their published
 checksums; refuses if `main` has moved away or a newer release is already Latest; and only then pushes `main`
 (fast-forward, never forced) and marks the release Latest, and confirms both. A release candidate is checked the
 same way and left a pre-release, `main` untouched. Never put an `rc` number on `main`.
@@ -115,6 +116,13 @@ python packaging/package.py                                        # -> dist/out
   should not wait for someone to look). PyMuPDF is held below 2.0 on purpose (see `pin.py`).
 - `licenses/` — the AGPL-3.0 and Apache-2.0 texts that go into every build. The spec adds each library's own
   licence file and Python's, and WRITES `THIRD-PARTY.txt` from the versions it actually packed.
+- `icons/` — the app's icon: ONE drawing (`xl-eyes.svg`), and what `icons/make.py` makes of it (`.icns` for the
+  macOS app, `.ico` for the Windows exe and installer, `pxrd_review/gui/static/favicon.png` for the browser tab,
+  `xl-eyes.png` for the download page). To change the icon: replace the drawing, run `make.py`, copy
+  `icons/xl-eyes.png` to `docs/icon.png`, commit.
+- `../docs/` — the download page, served as the project's site (GitHub Pages, branch `main`, folder `/docs`): one
+  button for the visitor's system, from the release GitHub marks Latest. Two files and no build step; it follows
+  `main`, so it needs no release. `tests.test_download_page` runs it for each kind of visitor.
 - `verify_assets.py` — the four packaged files of a release as a set: all there, nothing else, each matching the
   SHA-256 its own build recorded. The last check before anything is attached.
 - `smoke.py` — the gate. The frozen tool, as built: it works (`selftest`, a review that pairs the paper and

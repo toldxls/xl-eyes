@@ -144,10 +144,14 @@ if sys.platform == 'win32':
         print('pxrd.spec: no version resource (%s)' % ex)
         version_file = None
 
+# The icon: one drawing (packaging/icons/xl-eyes.svg), made into the two forms by packaging/icons/make.py.
+ICONS = os.path.join(SPECPATH, 'icons')
+
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
     name='xl-eyes',
+    icon=os.path.join(ICONS, 'xl-eyes.ico') if sys.platform == 'win32' else None,
     # a console program on Windows: the sub-commands print, the review window's log is visible, and closing the
     # window stops the tool. On macOS the same binary runs windowless from the .app and prints in a terminal.
     console=(sys.platform != 'darwin'),
@@ -160,7 +164,7 @@ if sys.platform == 'darwin':
     app = BUNDLE(
         coll,
         name='xl-eyes.app',
-        icon=None,
+        icon=os.path.join(ICONS, 'xl-eyes.icns'),
         bundle_identifier='io.github.toldxls.xl-eyes',
         version=VERSION,
         info_plist={'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,

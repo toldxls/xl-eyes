@@ -31,6 +31,7 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 UninstallDisplayName=xl-eyes {#AppVersion}
 UninstallDisplayIcon={app}\xl-eyes.exe
+SetupIconFile=icons\xl-eyes.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist\out

@@ -59,7 +59,17 @@ package version in `pyproject.toml`.
   is never shown again — only where it comes from and its last four characters — and goes nowhere but Mindat's API. A key set
   in the environment still works and takes precedence.
 
+- **A download page**, <https://toldxls.github.io/xl-eyes/>: one button for the visitor's computer (Windows; Mac with
+  Apple silicon or Intel — where the browser does not say which, both, with how to tell), the first-launch steps, and
+  the four files by name. It reads which release is the latest from GitHub and loads nothing else.
+- **An icon**: the macOS app, the Windows program and its installer, and the browser tab of the review window (the
+  command-line install's as well).
+
 ### Changed
+- **A release page that says what to download.** Its notes open with a table — Windows, Mac with Apple silicon, Mac with
+  Intel, each a link — and each file is listed under a plain name ("Windows — installer (recommended)", "Mac — Intel");
+  the files the tool reads for itself say "Not a download". One checksum file (`SHA256SUMS.txt`, the Python package and
+  the four builds) where there were two: six files, not seven. A tool already installed finds its update as before.
 - **The packaged builds freeze Python 3.15** (they froze 3.12, a line that no longer gets installers for Windows and macOS).
   Every pinned library is at the same version; the tool's output on the regression batch is byte for byte what it was.
 

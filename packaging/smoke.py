@@ -135,6 +135,18 @@ def scan_bundle(exe):
     low = [f.lower() for f in files]
     size = sum(os.path.getsize(os.path.join(root, f)) for f in files if not os.path.islink(os.path.join(root, f)))
     line(len(files) > 50, 'the bundle', '%d files, %.0f MB' % (len(files), size / 1e6))
+    if sys.platform == 'darwin' and FROZEN:
+        # the app carries ITS icon (a build without one shows macOS's blank application picture in the Dock and the Finder)
+        import plistlib
+        app = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(exe))))
+        try:
+            with open(os.path.join(app, 'Contents', 'Info.plist'), 'rb') as f:
+                icon = plistlib.load(f).get('CFBundleIconFile') or ''
+            with open(os.path.join(app, 'Contents', 'Resources', icon), 'rb') as f:
+                magic, n = f.read(4), os.path.getsize(f.name)
+        except OSError as ex:
+            icon, magic, n = '', b'', 0
+        line(icon == 'xl-eyes.icns' and magic == b'icns' and n > 50000, 'the app carries its icon', '%s, %d bytes' % (icon or 'none', n))
 
     def private(f):
         base = f.rsplit('/', 1)[-1]

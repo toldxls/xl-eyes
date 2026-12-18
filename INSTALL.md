@@ -15,11 +15,13 @@ instructions told you to ask for `mindat_ima.json` / `mindat_struct.json` and co
 
 ## Download the app (recommended)
 
-Everything is on the release page — you do **not** need a GitHub account:
+Go to the download page — you do **not** need a GitHub account:
 
-### **<https://github.com/toldxls/xl-eyes/releases/latest>**
+### **<https://toldxls.github.io/xl-eyes/>**
 
-Scroll to **Assets** at the bottom of the page and take the file for your computer.
+It offers the file for your computer as one button. (The same files are on the
+[release page](https://github.com/toldxls/xl-eyes/releases/latest): the table at the top of its notes says which is
+which. The files there marked "Not a download" are used by the tool itself.)
 
 **Windows**
 1. Download **`xl-eyes-<version>-windows-x64-setup.exe`** and run it. It installs for your own account: no
@@ -122,7 +124,7 @@ pip install --upgrade "C:\Users\You\Downloads\pxrd_review-<version>-py3-none-any
 ```
 That is also how you upgrade: download the newer `.whl` and run the same command.
 
-*Optional integrity check:* the release also lists `SHA256SUMS.txt`. To confirm the download
+*Optional integrity check:* the release also lists `SHA256SUMS.txt` (shown as "Not a download: checksums…"). To confirm the download
 isn't corrupted, run `certutil -hashfile "<the .whl file>" SHA256` and compare the long hex
 string with the one in that file (or in the release notes).
 

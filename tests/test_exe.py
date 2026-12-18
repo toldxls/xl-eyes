@@ -141,6 +141,40 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(ran, [('pxrd_review.bands', ['CaCO3'])])
 
 
+class Icon(unittest.TestCase):
+    """One drawing, in the forms the builds and the window take (packaging/icons/make.py writes them)."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def read(self, *parts):
+        with open(os.path.join(self.ROOT, *parts), 'rb') as f:
+            return f.read()
+
+    def test_the_files_are_what_each_system_reads(self):
+        import struct
+        icns = self.read('packaging', 'icons', 'xl-eyes.icns')
+        self.assertEqual(icns[:4], b'icns'); self.assertEqual(struct.unpack('>I', icns[4:8])[0], len(icns))
+        kinds, at = [], 8
+        while at < len(icns):                                # every entry is a PNG, and the entries fill the file exactly
+            kind, n = icns[at:at + 4].decode(), struct.unpack('>I', icns[at + 4:at + 8])[0]
+            self.assertEqual(icns[at + 8:at + 16], b'\x89PNG\r\n\x1a\n', kind); kinds.append(kind); at += n
+        self.assertEqual(at, len(icns)); self.assertIn('ic10', kinds); self.assertIn('icp4', kinds)    # 1024 px for the Finder, 16 px for a list
+        ico = self.read('packaging', 'icons', 'xl-eyes.ico')
+        reserved, kind, count = struct.unpack('<HHH', ico[:6])
+        self.assertEqual((reserved, kind), (0, 1)); self.assertGreaterEqual(count, 5)
+        for i in range(count):
+            w, h, _, _, planes, bits, size, offset = struct.unpack('<BBBBHHII', ico[6 + 16 * i:22 + 16 * i])
+            self.assertEqual(ico[offset:offset + 8], b'\x89PNG\r\n\x1a\n'); self.assertLessEqual(offset + size, len(ico))
+        self.assertEqual(self.read('pxrd_review', 'gui', 'static', 'favicon.png')[:8], b'\x89PNG\r\n\x1a\n')
+
+    def test_every_form_is_given_it(self):
+        spec = self.read('packaging', 'pxrd.spec').decode('utf-8')
+        self.assertIn("icon=os.path.join(ICONS, 'xl-eyes.icns')", spec); self.assertIn("icon=os.path.join(ICONS, 'xl-eyes.ico') if sys.platform == 'win32'", spec)
+        self.assertNotIn('icon=None,', spec)
+        self.assertIn('SetupIconFile=icons\\xl-eyes.ico', self.read('packaging', 'windows-installer.iss').decode('utf-8'))
+        for page in ('index.html', 'spectra.html'):          # the browser tab of both windows — in the pip install as in a build
+            self.assertIn('<link rel="icon" type="image/png" href="/static/favicon.png">', self.read('pxrd_review', 'gui', page).decode('utf-8'))
+
+
 class OneTool(unittest.TestCase):
     """The packaged build and the command-line install are the same tool: what one can do the other can, and a change
     that would part them fails here, on every platform, before a build is made."""

@@ -17,7 +17,9 @@ reflection-indexing consistency pass.
 
 ### The download — nothing else to install (recommended)
 
-Get the file for your system from the **[latest release](https://github.com/toldxls/xl-eyes/releases/latest)**:
+### **[toldxls.github.io/xl-eyes](https://toldxls.github.io/xl-eyes/)** — one button for your computer
+
+The same files are on the [latest release](https://github.com/toldxls/xl-eyes/releases/latest), with a table at the top of its notes:
 
 | System | File | Then |
 |---|---|---|

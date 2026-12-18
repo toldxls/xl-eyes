@@ -13,10 +13,10 @@ R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
 
 def rel(tag, pre=False, draft=False, files='all'):
     v = tag.lstrip('v')
-    names = [R.wheel_name(v), 'SHA256SUMS.txt', 'SHA256SUMS-packaged.txt'] + ['xl-eyes-%s%s' % (v, s) for s in R.BUILDS]
+    names = [R.wheel_name(v), 'SHA256SUMS.txt'] + ['xl-eyes-%s%s' % (v, s) for s in R.BUILDS]
     if files != 'all':
         names = [n for n in names if files in n]
-    return {'tag_name': tag, 'prerelease': pre, 'draft': draft, 'assets': [{'name': n, 'digest': 'sha256:' + '1' * 64} for n in names]}
+    return {'tag_name': tag, 'prerelease': pre, 'draft': draft, 'assets': [{'name': n, 'label': R.label_for(n), 'digest': 'sha256:' + '1' * 64} for n in names]}
 
 
 def jobs(**over):
@@ -85,15 +85,65 @@ class Rules(unittest.TestCase):
 
     def test_the_files_are_the_gates(self):
         v = '0.23.0'; names = [R.wheel_name(v)] + ['xl-eyes-%s%s' % (v, s) for s in R.BUILDS]
-        sums = '%s  %s\n' % ('1' * 64, names[0]); packed = ''.join('%s  %s\n' % ('1' * 64, n) for n in names[1:])
+        sums = ''.join('%s  %s\n' % ('1' * 64, n) for n in names)                 # ONE checksum file: the wheel and the four builds
         digests = {n: '1' * 64 for n in names}
-        self.assertEqual(R.judge_release(rel('v' + v, pre=True), v, sums, packed, digests), [])
-        self.assertTrue(any('missing' in w for w in R.judge_release(rel('v' + v, files='.whl'), v, sums, packed, digests)))
+        self.assertEqual(R.judge_release(rel('v' + v, pre=True), v, sums, digests), [])
+        self.assertTrue(any('missing' in w for w in R.judge_release(rel('v' + v, files='.whl'), v, sums, digests)))
         extra = rel('v' + v); extra['assets'].append({'name': 'something-else.zip'})
-        self.assertTrue(any('not the gate' in w for w in R.judge_release(extra, v, sums, packed, digests)))
-        self.assertTrue(any('no published SHA-256' in w for w in R.judge_release(rel('v' + v), v, '', packed, digests)))
-        self.assertTrue(any('its bytes are' in w for w in R.judge_release(rel('v' + v), v, sums, packed, dict(digests, **{names[2]: '2' * 64}))))
-        self.assertTrue(any('its bytes are' in w for w in R.judge_release(rel('v' + v), v, sums, packed, {})))     # a file whose bytes could not be told is not vouched for
+        self.assertTrue(any('not the gate' in w for w in R.judge_release(extra, v, sums, digests)))
+        second = rel('v' + v); second['assets'].append({'name': 'SHA256SUMS-packaged.txt'})
+        self.assertTrue(any('not the gate' in w for w in R.judge_release(second, v, sums, digests)))      # a second checksum file is one file too many now
+        for short in ('', sums.split('\n', 1)[1], sums.rsplit('\n', 2)[0] + '\n'):                        # the file lists all five, or the one it leaves out is said
+            self.assertTrue(any('no published SHA-256' in w for w in R.judge_release(rel('v' + v), v, short, digests)), short[:40])
+        self.assertTrue(any('its bytes are' in w for w in R.judge_release(rel('v' + v), v, sums, dict(digests, **{names[2]: '2' * 64}))))
+        self.assertTrue(any('its bytes are' in w for w in R.judge_release(rel('v' + v), v, sums, {})))     # a file whose bytes could not be told is not vouched for
+
+    def test_every_file_is_shown_under_a_plain_name(self):
+        v = '0.24.0'
+        got = {n: R.label_for(n) for n in [R.wheel_name(v), 'SHA256SUMS.txt'] + ['xl-eyes-%s%s' % (v, s) for s in R.BUILDS]}
+        self.assertEqual(got['xl-eyes-0.24.0-windows-x64-setup.exe'], 'Windows — installer (recommended)')
+        self.assertEqual(got['xl-eyes-0.24.0-windows-x64.zip'], 'Windows — zip, no installation')
+        self.assertEqual(got['xl-eyes-0.24.0-macos-arm64.dmg'], 'Mac — Apple silicon (M1 and later)'); self.assertEqual(got['xl-eyes-0.24.0-macos-x86_64.dmg'], 'Mac — Intel')
+        self.assertTrue(got[R.wheel_name(v)].startswith('Not a download')); self.assertTrue(got['SHA256SUMS.txt'].startswith('Not a download'))
+        self.assertEqual(len(set(got.values())), 6)                                # six files, six different names
+        with self.assertRaises(R.Stop):
+            R.label_for('notes.txt')                                               # a file with no name to show is not a release's file
+        out = []
+        with mock.patch.object(R.sys.stdout, 'write', out.append):
+            self.assertEqual(R.main(['label', 'all/xl-eyes-0.24.0-macos-x86_64.dmg']), 0)       # as the attach step asks, with the folder it sits in
+        self.assertEqual(out, ['Mac — Intel\n'])
+        # a file uploaded without its name (by hand, or by an older run) is not what a gate leaves
+        names = [R.wheel_name(v)] + ['xl-eyes-%s%s' % (v, s) for s in R.BUILDS]
+        sums = ''.join('%s  %s\n' % ('1' * 64, n) for n in names); bare = rel('v' + v)
+        bare['assets'][3]['label'] = ''
+        why = R.judge_release(bare, v, sums, {n: '1' * 64 for n in names})
+        self.assertEqual(len(why), 1); self.assertIn('is shown on the page as', why[0])
+
+    def test_the_notes_open_with_which_file_for_which_computer(self):
+        t = R.download_table('0.24.0')
+        self.assertTrue(t.startswith('## Download'))
+        for s in R.BUILDS:
+            self.assertIn('https://github.com/%s/releases/download/v0.24.0/xl-eyes-0.24.0%s' % (R.REPO, s), t)
+        self.assertLess(t.index('Windows'), t.index('Apple silicon')); self.assertIn('Run anyway', t); self.assertIn('Open Anyway', t)
+        self.assertNotIn('.whl', t); self.assertNotIn('SHA256', t)                 # what is not a download is not offered as one
+        done = []
+        def sh(*cmd, check=True, cwd=None):
+            done.append(cmd)
+            if cmd[:2] == ('git', 'merge-base'):
+                return mock.Mock(returncode=0, stdout='')
+            if cmd[:3] == ('git', 'rev-parse', '-q'):
+                return mock.Mock(returncode=1, stdout='')
+            if cmd[:2] == ('git', 'rev-parse'):
+                return 'a' * 40
+            return '' if check else mock.Mock(returncode=0, stdout='')
+        out = []
+        with mock.patch.object(R, 'sh', sh), mock.patch.object(R, 'releases', return_value=[rel('v0.23.0')]), mock.patch.object(R, 'code_version', return_value='0.24.0rc1'), \
+                mock.patch('builtins.print', lambda *a, **k: out.append(' '.join(str(x) for x in a))):
+            self.assertEqual(R.main(['start', '--dry-run']), 0)
+        said = '\n'.join(out)
+        self.assertLess(said.index('## Download'), said.index('A release candidate'))        # the table first, whatever the notes say
+        self.assertIn('xl-eyes-0.24.0rc1-windows-x64-setup.exe', said)
+        self.assertFalse([c for c in done if c[:2] == ('git', 'push') or c[:3] == ('gh', 'release', 'create')])   # a dry run publishes nothing
 
 
 class Finish(unittest.TestCase):

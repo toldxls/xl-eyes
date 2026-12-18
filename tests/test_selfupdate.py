@@ -112,6 +112,27 @@ class WhatARelaseOffers(unittest.TestCase):
             r = U.check(self.fetch(rel))
             self.assertTrue(r['update']); self.assertIsNone(r['update_sha256'])          # no published hash: stage() refuses it
 
+    def test_one_checksum_file_for_the_wheel_and_the_builds(self):
+        # a release from 0.24 on carries ONE checksum file, listing the wheel and the four builds: the hash of each is found in it
+        rel = self.release(); rel['assets'] = [a for a in rel['assets'] if a['name'] != 'SHA256SUMS-packaged.txt']
+        one = ('a' * 64 + '  pxrd_review-9.0.0-py3-none-any.whl\n'
+               + ''.join('%s  xl-eyes-9.0.0%s\n' % (c * 64, s) for c, s in (('b', '-windows-x64.zip'), ('e', '-windows-x64-setup.exe'), ('c', '-macos-arm64.dmg'), ('d', '-macos-x86_64.dmg'))))
+        asked = []
+        def fetch(url, timeout=None):
+            asked.append(url)
+            if url == U.MAIN_INIT: return '__version__ = "0.0.1"\n'
+            if url in (U.RELEASE_API, U.RELEASES_API): return json.dumps(rel if url == U.RELEASE_API else [rel])
+            if url.endswith('/SHA256SUMS.txt'): return one
+            raise OSError(url)
+        for plat, machine, name, sha in (('win32', 'AMD64', 'xl-eyes-9.0.0-windows-x64.zip', 'b' * 64), ('darwin', 'arm64', 'xl-eyes-9.0.0-macos-arm64.dmg', 'c' * 64),
+                                         ('darwin', 'x86_64', 'xl-eyes-9.0.0-macos-x86_64.dmg', 'd' * 64)):
+            del asked[:]
+            with mock.patch.object(P, 'frozen', return_value=True), mock.patch.object(sys, 'platform', plat), mock.patch('platform.machine', return_value=machine), \
+                    mock.patch.object(U, '_beside_exe', return_value=[]):
+                r = U.check(fetch)
+            self.assertEqual((r['update_name'], r['update_sha256'], r['sha256']), (name, sha, 'a' * 64))
+            self.assertEqual(len([u for u in asked if u.endswith('SHA256SUMS.txt')]), 1)          # read once for both
+
     def test_release_candidates_only_when_asked(self):
         final, rc = self.release('v9.0.0'), self.release('v9.1.0rc2', pre=True)
         every = [self.release('v9.1.0rc1', pre=True), rc, final, dict(self.release('v9.9.0'), draft=True)]

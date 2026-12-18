@@ -28,6 +28,14 @@ from pxrd_review.update import REPO, vkey                    # noqa: E402
 
 FIRST_SELF_UPDATING = '0.23.0rc5'       # the first build that updates itself AND can send a token with its question
 BUILDS = ('-macos-arm64.dmg', '-macos-x86_64.dmg', '-windows-x64-setup.exe', '-windows-x64.zip')
+# What a release's files are CALLED on its page (GitHub shows this beside the download, in place of the file name):
+# a reviewer picks by system, and is told which files are not for picking. By the end of the file's name.
+LABELS = (('-windows-x64-setup.exe', 'Windows — installer (recommended)'),
+          ('-windows-x64.zip', 'Windows — zip, no installation'),
+          ('-macos-arm64.dmg', 'Mac — Apple silicon (M1 and later)'),
+          ('-macos-x86_64.dmg', 'Mac — Intel'),
+          ('.whl', 'Not a download for the app: the Python package, for the command-line install (pip)'),
+          ('SHA256SUMS.txt', 'Not a download: checksums, read by the tool\'s own updater'))
 LICENCE = ('The packaged builds contain PyMuPDF and MuPDF and are distributed under the AGPL-3.0; THIRD-PARTY.txt inside '
            'each names every component and where its source is.')
 
@@ -41,6 +49,31 @@ MAY_SKIP = (r'the packaged files, as a set \(a rehearsal\)', r'the newest releas
 
 class Stop(Exception):
     """The release does not go on, for this reason."""
+
+
+def label_for(name):
+    """The display name of a release file — every file a release carries has one."""
+    for end, label in LABELS:
+        if name.endswith(end):
+            return label
+    raise Stop('%s is not a file of a release: no label for it' % name)
+
+
+def download_table(version):
+    """The top of a release's notes: which file for which computer, as four links — the list of files below it on the
+    page cannot be ordered or grouped, and begins with the files that are not downloads at all."""
+    d = 'https://github.com/%s/releases/download/v%s/xl-eyes-%s' % (REPO, version, version)
+    return ('## Download\n\n'
+            '| Your computer | Download |\n|---|---|\n'
+            '| **Windows** | **[Installer](%s-windows-x64-setup.exe)** (recommended) · or [a zip, nothing installed](%s-windows-x64.zip) |\n'
+            '| **Mac** with Apple silicon (M1 and later) | **[Disk image](%s-macos-arm64.dmg)** |\n'
+            '| **Mac** with an Intel processor | **[Disk image](%s-macos-x86_64.dmg)** |\n\n'
+            'Open it and the review window opens — there is nothing else to install. *Which Mac?* Apple menu → About This Mac.\n\n'
+            'The first launch asks once, because the app is not signed with a paid certificate: on Windows, **More info → Run anyway**; '
+            'on a Mac, **Done**, then System Settings → Privacy & Security → **Open Anyway**.\n\n'
+            'Already using xl-eyes? Nothing to download: the version chip at the top right of the window offers the update.\n\n'
+            '*The other files under "Assets" below are used by the tool itself — its updater and the command-line install — and are '
+            'not downloads to pick from.*\n\n---\n\n' % (d, d, d, d))
 
 
 def is_final(v):
@@ -114,18 +147,19 @@ def judge_run(run, jobs, sha):
     return why
 
 
-def judge_release(rel, version, sums, sums_packaged, digests):
-    """Why the release's FILES are not what a gate leaves — [] when they are. `sums` / `sums_packaged`: the text of the
-    two checksum files; `digests`: {asset name: sha256 hex} as GitHub (or a download) gives them."""
+def judge_release(rel, version, sums, digests):
+    """Why the release's FILES are not what a gate leaves — [] when they are. `sums`: the text of the one checksum file
+    (it lists the wheel and the four builds); `digests`: {asset name: sha256 hex} as GitHub (or a download) gives them."""
     why = []
-    want = [wheel_name(version), 'SHA256SUMS.txt', 'SHA256SUMS-packaged.txt'] + ['xl-eyes-%s%s' % (version, s) for s in BUILDS]
+    want = [wheel_name(version), 'SHA256SUMS.txt'] + ['xl-eyes-%s%s' % (version, s) for s in BUILDS]
     have = sorted(a.get('name') for a in rel.get('assets') or [])
     why += ['missing from the release: %s' % n for n in want if n not in have]
     why += ['on the release and not the gate\'s: %s' % n for n in have if n not in want]
     listed = {}
-    for text in (sums or '', sums_packaged or ''):
-        for m in re.finditer(r'(?m)^([0-9a-f]{64})\s+\*?(\S+)\s*$', text):
-            listed[m.group(2)] = m.group(1)
+    for m in re.finditer(r'(?m)^([0-9a-f]{64})\s+\*?(\S+)\s*$', sums or ''):
+        listed[m.group(2)] = m.group(1)
+    shown = {a.get('name'): a.get('label') or '' for a in rel.get('assets') or []}
+    why += ['%s is shown on the page as %r, not as %r' % (n, shown[n] or n, label_for(n)) for n in want if n in shown and shown[n] != label_for(n)]
     for n in want:
         if n.startswith('SHA256SUMS'):
             continue
@@ -204,6 +238,7 @@ def cmd_start(a):
             notes = f.read().strip()
     else:
         notes = default_notes(version)
+    notes = download_table(version) + notes
     notes += '\n\nThe packaged builds are unsigned: Windows SmartScreen and macOS Gatekeeper ask before the first launch (the read-me inside each download says how). ' + LICENCE + '\n'
     title = a.title or ('v%s — release candidate (not for review work)' % version if not is_final(version) else 'v%s' % version)
     print('releasing %s from %s' % (version, sha[:10]))
@@ -253,7 +288,7 @@ def gate_state(version):
                         texts[n] = f.read()
                 else:
                     digests[n] = _sha256(os.path.join(d, n))
-        why += judge_release(rel, version, texts.get('SHA256SUMS.txt'), texts.get('SHA256SUMS-packaged.txt'), digests)
+        why += judge_release(rel, version, texts.get('SHA256SUMS.txt'), digests)
     return rel, sha, run, jobs, why
 
 
@@ -274,7 +309,7 @@ def cmd_finish(a):
         why.append('the latest release is %s: %s would move it backwards' % (latest, tag))
     if why:
         raise Stop('%s is NOT finished — nothing was moved or marked:\n  - ' % tag + '\n  - '.join(why))
-    print('%s: the gate passed (%d jobs, run %s) for %s, and the release carries its seven files with the checksums published for them' % (tag, len(jobs), run['id'], sha[:10]))
+    print('%s: the gate passed (%d jobs, run %s) for %s, and the release carries its six files with the checksums published for them' % (tag, len(jobs), run['id'], sha[:10]))
     if not is_final(version):
         print('a release candidate: left a pre-release, main not moved.')
         return 0
@@ -296,6 +331,7 @@ def main(argv=None):
     s = sub.add_parser('start'); s.add_argument('--notes'); s.add_argument('--title'); s.add_argument('--dry-run', action='store_true')
     f = sub.add_parser('finish'); f.add_argument('version'); f.add_argument('--dry-run', action='store_true')
     o = sub.add_parser('older'); o.add_argument('tag'); o.add_argument('suffix')
+    lb = sub.add_parser('label'); lb.add_argument('name')
     sub.add_parser('newest')
     a = ap.parse_args(argv)
     try:
@@ -303,6 +339,9 @@ def main(argv=None):
             return cmd_start(a)
         if a.cmd == 'finish':
             return cmd_finish(a)
+        if a.cmd == 'label':
+            sys.stdout.write(label_for(os.path.basename(a.name)) + '\n')
+            return 0
         if a.cmd == 'older':
             got = older(releases(), a.tag, a.suffix)
             sys.stdout.write((' '.join(got) if got else '') + '\n')
