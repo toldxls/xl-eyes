@@ -60,6 +60,15 @@ class RouteGauntlet(unittest.TestCase):
         for where in (P.cache_dir(), P.keyfile(), cli.MEM, R.store_dir()):
             self.assertTrue(inside(where), where)                                      # the caches, the Mindat key, the launcher's memory, the RRUFF store
         self.assertFalse(os.path.exists(P.keyfile()))                                  # no key of the machine's is in reach
+        # … and no folder of the machine's is looked through: the OMNIC copy of the RRUFF library is searched for under
+        # the Desktop, Documents, Downloads and home folders — here nothing is, and nothing is found
+        from pxrd_review import omnic_lib as OL
+        self.assertEqual(OL.SEARCH_ROOTS, ()); self.assertTrue(inside(OL._remember_file()))
+        self.assertTrue(inside(os.path.expanduser('~')), os.path.expanduser('~'))      # '~' itself is the run's own: ~/RRUFF, ~/.pxrd_review are not the machine's
+        with mock.patch.object(OL.os, 'listdir', side_effect=AssertionError('a folder of this machine was listed')), \
+                mock.patch.object(OL.os, 'scandir', side_effect=AssertionError('a folder of this machine was listed')):
+            OL._SEARCHED[0] = None
+            self.assertIsNone(OL.find_library())
         # a connection to another machine, and a name looked up, are refused — and this machine still answers
         for refused in (lambda: socket.create_connection(('192.0.2.1', 9), timeout=2), lambda: socket.getaddrinfo('rruff.net', 443),
                         lambda: urllib.request.urlopen('https://api.github.com/', timeout=2)):

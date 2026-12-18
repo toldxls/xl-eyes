@@ -7,6 +7,7 @@ It runs on a reviewer's or a developer's own machine, and it must leave that mac
              every test — and every tool a test starts — shared it with the real work done from that checkout.
   network    nothing leaves the machine: a connection to anything but this machine itself is refused. The tool's
              network calls (Mindat, GitHub, rruff.net) are answered by the tests' own stand-ins.
+  folders    the tool looks through the Desktop, Documents, Downloads and home folders for a RRUFF library: not here.
 
 Both are set here, before any test module (or the package) is imported; tests.test_gui_routes holds the suite to them.
 What brought it about: the every-route test called the RRUFF fetch route with nothing redirected, and each run of the
@@ -16,6 +17,9 @@ import atexit, os, shutil, socket, tempfile
 
 HOME = tempfile.mkdtemp(prefix='pxrd_tests_home_')
 RRUFF_STORE = os.path.join(HOME, 'rruff_store')
+USER = os.path.join(HOME, 'user')             # '~' for the run: the tool looks in the home folder too (~/RRUFF, ~/.pxrd_review, the folder chooser)
+os.makedirs(USER)
+os.environ['HOME'] = os.environ['USERPROFILE'] = USER
 os.environ['PXRD_REVIEW_HOME'] = HOME
 os.environ['PXRD_RRUFF_STORE'] = RRUFF_STORE
 os.environ['PXRD_NO_UPDATE_CHECK'] = '1'
@@ -57,3 +61,14 @@ def _this_machine_only():
 
 
 _this_machine_only()
+
+
+def _no_search_of_this_machine():
+    # the RRUFF library a reviewer may keep as an OMNIC copy is LOOKED FOR — two levels down from the Desktop,
+    # Documents, Downloads and home folders. In a test that is this machine's folders listed and its own library
+    # opened: nothing is looked for here; a test that needs a library names its own (omnic_lib.SEARCH_ROOTS / REMEMBER).
+    from pxrd_review import omnic_lib
+    omnic_lib.SEARCH_ROOTS = ()
+
+
+_no_search_of_this_machine()
