@@ -19,7 +19,7 @@ unzipped), in a folder with a space in its name, beside files that are not the t
 the swap), and with --from an OLDER build the window's own Update now, from that version to this one.
 A line that passes says what was seen; any FAIL exits 1.
 """
-import hashlib, http.cookiejar, json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
+import hashlib, http.client, http.cookiejar, json, os, re, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -124,7 +124,8 @@ class Page:
                     return r.status, json.loads(r.read().decode('utf-8'))
             except urllib.error.HTTPError as ex:
                 return ex.code, {}
-            except (OSError, ValueError):
+            except (OSError, ValueError, http.client.HTTPException):
+                # … HTTPException: the tool closes for its update while it is answering (an answer cut short is no answer)
                 if time.time() > end:
                     return None, {}
                 time.sleep(0.5)
