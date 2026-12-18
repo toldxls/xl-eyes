@@ -5321,23 +5321,26 @@ def verify(ex, text, cif=None, comp=None, bv=None, powder=None, coords=None):
                      'D_meas %.3f vs D_calc %.3f (%+.1f %%)%s' % (Dm, Dc, (Dm - Dc) / Dc * 100, '' if gap <= 0.04 else ' — beyond the usual 4 %'))
         if gap > 0.04 and gap <= 0.5:
             lines.append('density: D_meas %.3f vs D_calc %.3f (%+.1f %%) — beyond the usual agreement; a misread value, or a porous or impure sample [unverified]' % (Dm, Dc, (Dm - Dc) / Dc * 100))
-    # Mindat's cell for a known species, when nothing in the paper checked its cell: a co-equal proxy — agreement
-    # vouches for the reading, a difference is a doubt (another determination, a polytype), never a finding
+    # Mindat's cell for a known species, when nothing in the paper checked its cell: set beside the paper's, for comparison
+    # only. It is a co-equal proxy with cells of its own age and setting, so it vouches for nothing — the cell's status
+    # stays what the paper's own evidence made it — and a difference is no doubt about the paper.
     if f.get('cell') and f['cell']['status'] == 'nooracle' and cc.get('cell') and ex.get('name'):
         try:
             from pxrd_review import extra_checks as X
             rec_ = X.mindat_struct(ex['name'], exact=True)
-            mind = X._cell_lengths((rec_ or {}).get('cell') or {}) if rec_ else None
+            mind = X._cell_lengths(rec_) if rec_ else None                # the record carries a, b, c itself; 0 for an axis a uniaxial cell does not state
             mine = X._cell_lengths({k: cc['cell'].get(k) for k in ('a', 'b', 'c')})
         except Exception:
             mind = mine = None
         if mind and mine:
             diff_ = X._len_maxdiff(mine, mind)
-            if diff_ < 0.03:
-                _set(f, 'cell', 'agrees', 'mindat', "Mindat's cell for %s agrees (axes within %.1f %%)" % (ex['name'], diff_ * 100))
-            else:
-                _set(f, 'cell', 'unverified', 'mindat', "Mindat's cell for %s differs (%.0f %% on an axis) — another determination or setting" % (ex['name'], diff_ * 100))
-                lines.append("cell: Mindat's cell for %s (%s) differs from the paper's by %.0f %% on an axis — another determination, setting or polytype [unverified]" % (ex['name'], ', '.join('%.3f' % x for x in mind), diff_ * 100))
+            said = ('within %.1f %% of it on every axis' % (diff_ * 100) if diff_ < 0.03
+                    else 'a simple multiple of it on an axis — a supercell or another polytype' if X._len_rational(mine, mind)
+                    else '%.0f %% from it on an axis — another determination or setting, or a cell read amiss here' % (diff_ * 100))
+            heads = [ln for ln in lines if not ln.startswith(' ')]
+            under = bool(heads) and heads[-1].startswith('cell:')            # a line of the cell's own section where it has one, else a section of one line
+            lines.append("%sMindat lists %s Å for %s; the paper's cell is %s (a comparison, not a check) (information)"
+                         % ('  ' if under else 'cell: ', ', '.join('%.3f' % x for x in mind), ex['name'], said))
     # the species
     sp = species_check(ex, comp)
     _set(f, 'name', sp['status'], 'species' if sp['status'] != 'nooracle' else None, sp['detail'])

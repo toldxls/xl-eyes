@@ -77,6 +77,23 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Changed
+- **The Primary-name note on entries of the current template follows the practice of their reviewers** (check21,
+  `_normalize_primary_current`), read off the tracked edits to those names: 'Aqua' goes and the water is written 'Hydrate';
+  arsenic, antimony and bismuth beside a sulfide, selenide or telluride are named as anions; no hyphen is added to a
+  'Hydrogen <oxoanion>' and no oxoanion is moved before Hydroxide. Against 45 tracked edits: 21 reproduced exactly (the
+  older rules: 1); of 171 accepted names 4 still spoken on (13). Still a note. Entries with one 'Primary' row keep the older
+  rules and their flag.
+- **A coefficient the paper's own analysis does not give is a flag of `pxrd proposal`** as it is a red line of the
+  Manuscript window ('Al: paper 2.590, from the paper's own wt% 2.829'), and its Word comment stands on the coefficient
+  in the manuscript's formula. On the corpus it had been the only finding of its section in 8 of 11 papers, and the
+  annotated copy said nothing of the composition there. A bond-valence cell left blank where the paper's own distances
+  give a bond stays a red line of the window only.
+- **Mindat's cell is set beside a paper's cell for comparison only**, where nothing in the paper checks that cell: one
+  information line ('within 1.2 % of it on every axis', 'a simple multiple of it', '23 % from it on an axis'). It vouches for
+  nothing and the cell's status does not move. The comparison had been written to vouch and had never run (it read a key
+  the Mindat record does not have). On the corpus: 125 lines — 77 within 3 %, 20 multiples, 28 apart — no status changed.
+
 ## [0.22.1] — 2026-12-13
 **A review of the whole codebase** — twenty-one readers, a slice each, and every finding reproduced by a second reader before it
 was fixed. The fixes were then gated on the corpus, and the gates changed several of them: over 1,144 papers the paper checks'

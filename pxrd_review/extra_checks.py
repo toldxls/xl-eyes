@@ -4219,15 +4219,44 @@ def check22_cross_sources(e, cif_data, dft_data):
         pass
     return out
 
+# The entries of the current template (the names block carries the IMA symbol row beside the chemical name) are named by
+# another practice, read off the tracked edits made to their Primary names: 'Aqua' goes and the water is a 'Hydrate'
+# (8 of 10 names that carried it); arsenic, antimony and bismuth beside a sulfide, selenide or telluride are written as
+# anions (23 of 26); a 'Hydrogen <oxoanion>' is NOT hyphenated and an oxoanion is NOT moved before Hydroxide (none of
+# either in 45 edits, eleven names left standing). Rules that need the formula — an aluminosilicate, a vanadate for
+# 'Vanadium Oxide', a cation dropped — stay the reviewer's. Against those edits: 21 of 45 reproduced exactly (the old
+# rules: 1), 4 of 171 accepted names still spoken on (13).
+_SEMIMETAL_ANION = {'Arsenic': 'Arsenide', 'Antimony': 'Antimonide', 'Bismuth': 'Bismuthide'}
+_CHALCOGENIDES = {'Sulfide', 'Selenide', 'Telluride'}
+
+def _normalize_primary_current(nm):
+    """(suggested name, [what was changed]) for the chemical name of a current-template entry."""
+    toks = nm.split(); why = []
+    if 'Aqua' in toks:
+        toks = [t for t in toks if t != 'Aqua']
+        if 'Hydrate' not in toks:
+            toks.append('Hydrate')
+        why.append("'Aqua' is written as Hydrate")
+    have = set(toks)
+    if (have & _CHALCOGENIDES) and (have & set(_SEMIMETAL_ANION)) and not (have & (OXOANIONS | {'Oxide', 'Hydroxide', 'Hydrate'})) \
+            and any(t not in _SEMIMETAL_ANION and not re.search(r'(?:ide|ate|ite)$', t) for t in toks):     # a metal beside them: 'Bismuth Telluride' stays
+        toks = [_SEMIMETAL_ANION.get(t, t) for t in toks]
+        why.append('arsenic, antimony and bismuth beside a sulfide, selenide or telluride are named as anions')
+    return ' '.join(toks), why
+
 def check21_primary_name(e, text):
     nm = (e.primary or '').strip()
     if not nm:
         return []
+    if getattr(e, 'symbol', None):
+        # a note: the rules reproduce half of what the reviewers changed, and say nothing of the rest
+        suggested, why = _normalize_primary_current(nm)
+        if suggested != nm:
+            return [Finding('primary_name', 'note', "Primary name %r — suggest %r (%s)." % (nm, suggested, '; '.join(why)), None, 'primary')]
+        return []
     suggested = _normalize_primary(nm)
     if suggested and suggested != nm:
-        # an entry whose names block also carries the IMA symbol row: the convention has not been measured on those
-        # entries (their chemical name was not reachable before the two rows were told apart) — a note until it is
-        return [Finding('primary_name', 'note' if getattr(e, 'symbol', None) else 'flag',
+        return [Finding('primary_name', 'flag',
                 "Primary name %r — suggest %r (remove 'Aqua'; hyphenate Hydrogen-oxoanion; "
                 "oxoanions before Hydroxide/Hydrate)." % (nm, suggested), None, 'primary')]
     return []

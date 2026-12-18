@@ -17,7 +17,8 @@ import os, re, sys, glob, argparse, shutil
 # a line of the report that is a finding (the GUI's rule for the paper checks, plus this tool's own wordings)
 _FLAG = re.compile(r' vs |but the \.cif|but it is bonded|is bonded to .* not|does not|do not|lacks its lattice|is the wrong operator|is not needed|'
                    r'has no symmetry code|no such site|stated, but|in different places|differ|cell the manuscript does not report|not in the table|'
-                   r'cited here but has no entry|listed but never cited|reproduced by no combination|(?<!\b0 )disagree', re.I)
+                   r'cited here but has no entry|listed but never cited|reproduced by no combination|(?<!\b0 )disagree|'
+                   r": paper \d[\d.]*, from the paper's own wt% \d", re.I)        # a coefficient the paper's own analysis does not give
 
 
 def is_flag(s):
@@ -87,9 +88,25 @@ def _cif_anchors(rec):
 _TOKEN = re.compile(r'[A-Za-z]{0,3}\d+(?:\.\d+)?[A-Za-z]?')
 
 
+def _coefficient_anchors(line):
+    """The anchors of a coefficient line of the composition check ('Fe: paper 0.530, from the paper's own wt% 0.476'): the
+    coefficient as the manuscript's formula writes it — 'Fe0.530', 'Fe0.53', then the bare number. Only the paper's side: the
+    value recomputed from the wt% stands nowhere in the manuscript."""
+    m = re.match(r"\s*([A-Z][a-z]?)(\d)?[+−-]?: paper (\d+\.\d+), from the paper's own wt% \d", line)
+    if not m:
+        return []
+    el, v = m.group(1), m.group(3)
+    forms = [v] + ([v[:-1]] if v.endswith('0') and len(v.split('.')[1]) > 2 else [])
+    return [el + f for f in forms] + forms
+
+
 def _find_anchor(a, text):
     """Where the anchor stands in a paragraph, or -1. A number or a site label is matched as a whole token: '0.98' is not in
-    '10.985', nor 'S2' in 'H2S2O7'."""
+    '10.985', nor 'S2' in 'H2S2O7'. A formula's coefficient ('Fe0.53' in 'Ca1.98Fe0.53Si3.01') starts at its element and
+    ends at its last digit, whatever stands before it."""
+    if re.fullmatch(r'[A-Z][a-z]?\d+\.\d+', a):
+        m = re.search(r'(?<![A-Za-z])%s(?!\d)' % re.escape(a), text)
+        return m.start() if m else -1
     if not _TOKEN.fullmatch(a):
         return text.find(a)
     m = re.search(r'(?<![A-Za-z0-9.])%s(?![A-Za-z0-9]|\.\d)' % re.escape(a), text)
@@ -199,7 +216,7 @@ def review(target, cif=None, checkcif=None, out_dir=None, annotate_copy=True, qu
         for ln in lines:
             s = ln.strip()
             if ln.startswith('  ') and is_flag(s):
-                flags.append((s, _quoted(s)))
+                flags.append((s, _coefficient_anchors(s) or _quoted(s)))
     except Exception as e:
         section('paper checks', ['could not run (%s)' % str(e)[:100]])
     # -- lints (notes, but a cross-reference to a table or figure the manuscript does not have is a flag)

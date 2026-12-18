@@ -75,9 +75,7 @@ class _Base(unittest.TestCase):
                 continue
             finding = any(re.search(f, s) for f in FINDING_FORMS) and not PE.note_grade(s)
             if finding:
-                self.assertEqual(gui, 'calc', ln)
-                if not re.search(FINDING_FORMS[0], s):                                  # the bare coefficient line is the window's red line; the report's comment
-                    self.assertTrue(flag, ln)                                           # goes to the line that names the two sides (' vs ', 'disagree', 'does not')
+                self.assertEqual((gui, flag), ('calc', True), ln)                       # a finding in the window is a finding in the report
             else:
                 self.assertEqual((gui, flag), ('calcinfo', False), ln)
                 said = s == 'every coefficient of the published formula follows from the published wt%' or "the formula's coefficient is the slip" in s
