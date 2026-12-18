@@ -1,31 +1,59 @@
 """The unit suite.
 
-Nothing in it may reach THIS machine's RRUFF store, or rruff.net. The store is a download of hundreds of megabytes that
-is fetched once and then left alone; the window's fetch route rebuilds it. The every-route test called that route with
-nothing redirected (from the day the route was added): each run of the suite started a rebuild of the machine's own
-store — and, on a machine without the kept zips, a download — that only the end of the run cut short.
+It runs on a reviewer's or a developer's own machine, and it must leave that machine alone:
 
-So, before any test module is imported: the store is a folder of this run's own, and the RRUFF downloader refuses every
-address that is not a file. A test that needs a store points PXRD_RRUFF_STORE at its own and serves it from file:// urls
-(tests.test_rruff). tests.test_gui_routes holds both to it.
+  state      the tool's state folder (the Mindat key and caches, the launcher's memory of folders, the RRUFF store,
+             the window's caches) is a folder of this run's own. A checkout keeps its state at the repository root, so
+             every test — and every tool a test starts — shared it with the real work done from that checkout.
+  network    nothing leaves the machine: a connection to anything but this machine itself is refused. The tool's
+             network calls (Mindat, GitHub, rruff.net) are answered by the tests' own stand-ins.
+
+Both are set here, before any test module (or the package) is imported; tests.test_gui_routes holds the suite to them.
+What brought it about: the every-route test called the RRUFF fetch route with nothing redirected, and each run of the
+suite began a rebuild of the machine's own store — and, without the kept zips, a download from rruff.net.
 """
-import atexit, os, shutil, tempfile
+import atexit, os, shutil, socket, tempfile
 
-RRUFF_STORE = tempfile.mkdtemp(prefix='pxrd_tests_rruff_store_')
+HOME = tempfile.mkdtemp(prefix='pxrd_tests_home_')
+RRUFF_STORE = os.path.join(HOME, 'rruff_store')
+os.environ['PXRD_REVIEW_HOME'] = HOME
 os.environ['PXRD_RRUFF_STORE'] = RRUFF_STORE
-atexit.register(shutil.rmtree, RRUFF_STORE, True)
+os.environ['PXRD_NO_UPDATE_CHECK'] = '1'
+for _k in ('PXRD_RRUFF_DIR', 'PXRD_GUI_TOKEN', 'PXRD_GUI_PORT', 'PXRD_UPDATE_PRE', 'PXRD_GITHUB_TOKEN'):
+    os.environ.pop(_k, None)
+atexit.register(shutil.rmtree, HOME, True)
+
+REFUSED = []                                 # what was asked for and refused: (host, port)
 
 
-def _files_only():
-    from pxrd_review import rruff
-    real = rruff._urlopen
-
-    def urlopen(req, timeout=60):
-        url = getattr(req, 'full_url', None) or str(req)
-        if not url.lower().startswith('file:'):
-            raise OSError('the unit suite downloads nothing: %s' % url)
-        return real(req, timeout=timeout)
-    rruff._urlopen = urlopen
+def _local(host):
+    host = str(host or '').strip('[]').lower()
+    return host in ('localhost', '', '0.0.0.0', '::', '::1') or host.startswith('127.')
 
 
-_files_only()
+def _this_machine_only():
+    real_connect, real_connect_ex, real_getaddrinfo = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
+
+    def check(sock, address):
+        if sock.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple) and not _local(address[0]):
+            REFUSED.append((address[0], address[1]))
+            raise OSError('the unit suite reaches no other machine: %s:%s' % (address[0], address[1]))
+
+    def connect(self, address):
+        check(self, address)
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        check(self, address)
+        return real_connect_ex(self, address)
+
+    def getaddrinfo(host, *a, **k):
+        if host is not None and not _local(host):          # a name looked up is a name sent to a resolver
+            REFUSED.append((host, a[0] if a else None))
+            raise socket.gaierror('the unit suite reaches no other machine: %s' % host)
+        return real_getaddrinfo(host, *a, **k)
+
+    socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo = connect, connect_ex, getaddrinfo
+
+
+_this_machine_only()

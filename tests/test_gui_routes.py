@@ -49,18 +49,31 @@ class RouteGauntlet(unittest.TestCase):
         # of the machine's store) was not started: with nothing held, every run of the suite began one
         fetch.assert_called_once()
 
-    def test_the_suite_reaches_neither_this_machines_rruff_store_nor_rruff_net(self):
-        import tests
-        from pxrd_review import paths as P, rruff as R
-        self.assertEqual(os.path.realpath(os.environ.get('PXRD_RRUFF_STORE', '')), os.path.realpath(tests.RRUFF_STORE))
-        self.assertEqual(os.path.realpath(R.store_dir()), os.path.realpath(tests.RRUFF_STORE))
-        self.assertNotEqual(os.path.realpath(R.store_dir()), os.path.realpath(os.path.join(P.cache_dir(), 'rruff')))      # where the machine keeps its own
-        self.assertTrue(R.SOURCE.startswith('https://'))                               # the real address is in place here …
-        with self.assertRaisesRegex(OSError, 'downloads nothing'):                     # … and is not answered
-            R._urlopen(urllib.request.Request(R.url_of('excellent_unoriented')))
-        with self.assertRaisesRegex(ValueError, 'downloads nothing'):
-            R.fetch(sets=['excellent_unoriented'], log=None)                           # the whole fetch, with nothing redirected: refused,
-        self.assertFalse(any(n.endswith(('.f32', '.part', '.zip')) for _, _, names in os.walk(tests.RRUFF_STORE) for n in names))   # nothing built
+    def test_the_suite_leaves_this_machine_alone(self):
+        # tests/__init__.py: the tool's state is a folder of this run's own, and nothing leaves the machine
+        import socket, tests
+        from pxrd_review import cli, paths as P, rruff as R
+        home = os.path.realpath(tests.HOME)
+        inside = lambda p: (os.path.realpath(p) + os.sep).startswith(home + os.sep)
+        self.assertEqual(os.path.realpath(P.data_home()), home)
+        self.assertNotEqual(home, os.path.realpath(P.repo_root()))                     # a checkout keeps its state at its root: not here
+        for where in (P.cache_dir(), P.keyfile(), cli.MEM, R.store_dir()):
+            self.assertTrue(inside(where), where)                                      # the caches, the Mindat key, the launcher's memory, the RRUFF store
+        self.assertFalse(os.path.exists(P.keyfile()))                                  # no key of the machine's is in reach
+        # a connection to another machine, and a name looked up, are refused — and this machine still answers
+        for refused in (lambda: socket.create_connection(('192.0.2.1', 9), timeout=2), lambda: socket.getaddrinfo('rruff.net', 443),
+                        lambda: urllib.request.urlopen('https://api.github.com/', timeout=2)):
+            with self.assertRaisesRegex(OSError, 'reaches no other machine'):
+                refused()
+        srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1)
+        try:
+            socket.create_connection(srv.getsockname(), timeout=5).close()
+        finally:
+            srv.close()
+        self.assertTrue(R.SOURCE.startswith('https://'))                               # the real RRUFF address is in place here …
+        with self.assertRaisesRegex(ValueError, 'could not be downloaded'):
+            R.fetch(sets=['excellent_unoriented'], log=None)                           # … and the whole fetch, with nothing redirected, gets nowhere
+        self.assertFalse(any(n.endswith(('.f32', '.zip')) for _, _, names in os.walk(R.store_dir()) for n in names))   # nothing was built
 
     def test_a_foreign_host_gets_403_from_every_route(self):
         G = self.G; G._ALLOWED_HOSTS = {'127.0.0.1:8000'}; wrong = []
