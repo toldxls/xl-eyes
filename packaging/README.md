@@ -23,7 +23,8 @@ A packaged build is the SAME code frozen, never a second edition. What keeps the
   file's SHA-256, the libraries. `smoke.py` requires a build's manifest to equal its source's.
 - **The same checks on both.** `smoke.py --installed "$(which pxrd)"` runs the feature checks on a pip install; the
   workflow's `command-line` job does it on Linux, Windows and macOS — on the oldest supported Python, the one the
-  builds freeze and the newest — with the libraries pip resolves that day, and again every Monday.
+  builds freeze and the newest — with the libraries pip resolves that day, and again every Monday (Linux and
+  Windows then; the Mac leg is the `command-line-mac` job).
 - **The same line of PyMuPDF.** `pyproject.toml` holds pip below 2 and `pin.py` pins the newest 1.x for the builds
   (`pin.py --check` holds the two in step; the reasons, and where the versions still differ — Python 3.9, an old
   macOS, a copy installed earlier — are in `pin.py`).
@@ -60,7 +61,7 @@ Between the two, the gate (`packaged-builds.yml`) runs on the tag. Nothing in it
 | `hold` | the release IS a pre-release, whatever it was published as (one published without the flag is offered to every tool at once) |
 | `unit` | the Linux unit suite on three Pythons (`ci.yml`), with the XML / zip / worker invariants |
 | `wheel` | the wheel BUILT here from the tag with the pinned setuptools: one, named for the version, exactly the modules git tracks, installed clean and put through the smoke test; and that the updater would find its hash |
-| `command-line` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python |
+| `command-line`, `command-line-mac` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python (the Mac leg is a job of its own: the Monday run leaves it out) |
 | `upgrade` | an old release installed, used, upgraded: state kept, the new code in place, the copies written anew |
 | `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, tested again as packed, and made to replace ITSELF from its own download |
 | `pinned-unit` | the unit suite on exactly the libraries a build freezes, on the three systems |
@@ -81,16 +82,18 @@ own (`self-update.yml`): a `packaging/…` branch rehearses it against the newes
 test, that release's files), and it can be run by hand for any release once the file is on `main`. A job GitHub never
 gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times short) is no verdict:
 `rerun-unstarted.yml` runs exactly those jobs again (one request for all of them; not when a job ran and failed),
-five times at most: the first time at once, then after a wait of 20 minutes, then of half an hour each time — a
-shortage that outlasts two tries has outlasted three in a row, so the later ones give it time (some three hours in
-all). A run that somebody started again during a wait is left to them. By hand: `gh run rerun <id> --failed`.
+once, at once. Two tries are enough for a push: a run that finds no machine twice is left as it is, and the next
+change is checked anyway. Only a RELEASE is waited for, because it stays a pre-release until every job has run:
+five reruns at most, the later ones after a wait (20 minutes, then half an hour each time, some three hours in
+all); a run that somebody started again during a wait is left to them. By hand: `gh run rerun <id> --failed`.
 
-The Monday run asks only what a week can change: the installs that take the libraries pip resolves that day
-(`command-line`, `upgrade`, `unit`, the wheel) and, in the wheel's job, the pins against PyPI (`pin.py --verify`,
-`--outdated`). The three builds and the unit suite on the pinned libraries sit it out — the same commit and the same
-wheels by hash answered when the commit was pushed, and they are two of the three jobs that need an Apple-silicon
-machine. What that gives up: a change in GitHub's build machines (a new macOS image, a new Windows image) is met
-by the next push or the next release's gate, not on the Monday before.
+The Monday run asks only what a week can change, and asks for no Mac: the installs on Linux and Windows that take
+the libraries pip resolves that day (`command-line`, `upgrade`, `unit`, the wheel) and, in the wheel's job, the pins
+against PyPI (`pin.py --verify`, `--outdated`). The three builds and the unit suite on the pinned libraries sit it
+out — the same commit and the same wheels by hash answered when the commit was pushed — and so does the install on
+a Mac (`command-line-mac`: the `command-line` job's steps on an Apple-silicon machine, a job of its own for this).
+What that gives up: a change in GitHub's build machines (a new macOS or Windows image), or a library whose Mac
+wheel alone is bad, is met by the next push or the next release's gate, not on the Monday before.
 
 Checked on every build, as built: `selftest` (13), the manifest against the source and the pins (modules, code
 digest, routes, data bytes, library versions), what is packed and the licences in it, the refusals, a planted

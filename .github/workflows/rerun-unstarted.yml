@@ -2,15 +2,15 @@ name: Rerun a job GitHub never started
 
 # GitHub's hosted macOS (Apple-silicon) machines are at times short: a job waits in the queue and is then cancelled
 # without having run a step — "The job was not acquired by Runner of type hosted even after multiple attempts". That
-# says nothing about the code, and a release must not stay a pre-release for it: when a run of the packaged builds
-# ends with such a job, its unfinished jobs are run again — five times at most. A run that was cancelled by hand, or
-# superseded by a newer push, carries no such message and is left alone.
+# says nothing about the code: when a run of the packaged builds ends with such a job, its unfinished jobs are run
+# again, once, at once — most shortages are over within the quarter of an hour GitHub has already spent looking.
+# A run that was cancelled by hand, or superseded by a newer push, carries no such message and is left alone.
 #
-# The first rerun is asked for at once: most shortages are over within the quarter of an hour GitHub has already
-# spent looking. One that outlasts two tries is not a blip (a Monday run once met three in a row, 45 minutes), so
-# the later reruns WAIT first — 20 minutes, then half an hour each time, some three hours in all — and look again
-# when the wait is over: a run that somebody started again in the meantime, or that a newer push replaced, is left
-# to them.
+# Two tries are enough for a push: if the second finds no machine either, the run stays as it is, and the next
+# change is checked anyway. A RELEASE is the one run that cannot be let go — it stays a pre-release until every job
+# has run — so only a release is waited for: five reruns at most, the later ones after a wait (20 minutes, then
+# half an hour each time, some three hours in all). After a wait the run is looked at again: one that somebody
+# started again in the meantime is left to them.
 #
 # `workflow_run` is answered only from the default branch: this file does nothing until it is on main.
 
@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   rerun:
-    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 6
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 6     # six tries for a release, two for anything else: the step says which
     runs-on: ubuntu-latest
     timeout-minutes: 40           # the longest wait is half an hour
     env:
@@ -38,6 +38,10 @@ jobs:
       - name: A job that was never given a machine?
         run: |
           set -euo pipefail
+          # a release is tried six times in all, anything else twice
+          event=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -r .event)
+          if [ "$event" = "release" ]; then tries=6; else tries=2; fi
+          if [ "$ATTEMPT" -ge "$tries" ]; then echo "run $RUN ($event) ended $ENDED on try $ATTEMPT of $tries: it is not run again"; exit 0; fi
           # minutes to wait before asking again, by the attempt that has just ended
           case "$ATTEMPT" in 1) wait=0 ;; 2) wait=20 ;; *) wait=30 ;; esac
           look() {
@@ -82,5 +86,5 @@ jobs:
           # "the failed jobs" of the run are exactly the cancelled ones.
           if [ "$again" = yes ]; then
             gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
-            echo "run $RUN: the jobs GitHub never started are run again (attempt $ATTEMPT of 6 was short of a machine)"
+            echo "run $RUN: the jobs GitHub never started are run again (try $ATTEMPT of $tries was short of a machine)"
           fi

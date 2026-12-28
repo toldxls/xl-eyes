@@ -68,25 +68,38 @@ class Parsed(unittest.TestCase):
                     self.assertIn(need, flow['jobs'], '%s: %s needs %s' % (n, jid, need))
 
     def test_the_files_are_attached_only_after_every_check_and_cleared_only_after_the_update_was_tried(self):
-        self.assertEqual(set(self.gate['attach']['needs']), {'hold', 'build', 'pinned-unit', 'command-line', 'upgrade', 'unit', 'wheel'})
+        self.assertEqual(set(self.gate['attach']['needs']), {'hold', 'build', 'pinned-unit', 'command-line', 'command-line-mac', 'upgrade', 'unit', 'wheel'})
+        self.assertEqual(set(self.gate['rehearse']['needs']), set(self.gate['attach']['needs']) - {'hold'})
         self.assertEqual(set(self.gate['ready']['needs']), {'attach', 'self-update'})
         self.assertEqual(self.gate['self-update']['needs'], 'attach')
         for jid in ('hold', 'attach', 'self-update', 'ready'):
             self.assertEqual(self.gate[jid].get('if'), "github.event_name == 'release'", jid)
         for jid in ('command-line', 'upgrade', 'wheel'):
             self.assertIsNone(self.gate[jid].get('if'), '%s must run for every event: attach waits for it' % jid)
-        # the two that install by hash sit out the Monday run and nothing else: attach still waits for them on a release
-        for jid in ('build', 'pinned-unit'):
+        # the two that install by hash, and the install on a Mac, sit out the Monday run and nothing else: attach still
+        # waits for them on a release
+        for jid in ('build', 'pinned-unit', 'command-line-mac'):
             self.assertEqual(self.gate[jid].get('if'), "github.event_name != 'schedule'", jid)
+        # the Mac install is the `command-line` job on another machine: the same steps, line for line
+        mac, cl = self.gate['command-line-mac'], self.gate['command-line']
+        self.assertEqual(mac['steps'], cl['steps'])
+        self.assertEqual((mac['name'], mac['runs-on'], mac['env']), (cl['name'], cl['runs-on'], cl['env']))
 
     def test_the_monday_run_asks_only_what_a_week_can_change(self):
-        # a job that installs by hash from the same commit cannot answer differently a week later, and each one that
-        # needs an Apple-silicon machine is one more chance of never being given it: ONE such job is left on a Monday
+        # a job that installs by hash from the same commit cannot answer differently a week later, and a job that needs
+        # a Mac is a chance of never being given one (GitHub's Apple-silicon machines are at times short): a Monday
+        # run asks for no Mac at all
         monday = [(jid, job) for jid, job in self.gate.items() if 'schedule' not in (job.get('if') or '') and "== 'release'" not in (job.get('if') or '')
                   and "== 'push'" not in (job.get('if') or '') and 'newest-release' not in str(job.get('needs') or '')]
         self.assertEqual(sorted(jid for jid, _ in monday), ['command-line', 'unit', 'upgrade', 'wheel'])
-        arm = [c for jid, job in monday for c in ((job.get('strategy') or {}).get('matrix') or {}).get('include', []) if c.get('os') == 'macos-latest']
-        self.assertEqual(len(arm), 1, arm)
+        def machines(flow_jobs):
+            for job in flow_jobs:
+                if 'uses' in job:
+                    yield from machines(self.flows[os.path.basename(job['uses'])]['jobs'].values()); continue
+                matrix = (job.get('strategy') or {}).get('matrix') or {}
+                yield from [str(c.get('os')) for c in matrix.get('include', [])] + [str(o) for o in matrix.get('os', [])] + [str(job.get('runs-on'))]
+        on = sorted(set(machines(job for _, job in monday)) - {'${{ matrix.os }}'})
+        self.assertTrue(on and not [m for m in on if 'mac' in m], on)
         for jid, job in monday:
             if 'steps' in job:
                 self.assertNotIn('-r packaging/requirements-build.txt', ' '.join(st.get('run', '') for st in job['steps']), jid)     # the pinned set: installed by a build only
@@ -241,14 +254,23 @@ else:
         self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)                    # a release's gate is of its tag, never superseded
 
     @unittest.skipUnless(yaml and os.name == 'posix' and shutil.which('bash') and shutil.which('jq'), 'needs PyYAML, bash and jq')
-    def test_a_shortage_that_outlasts_two_tries_is_waited_out(self):
-        # three tries back to back once all fell inside one shortage (45 minutes, a Monday run): the first rerun is
-        # asked for at once, the later ones after a wait — and what was true before the wait is asked again after it
+    def test_only_a_release_is_waited_for(self):
+        # a release stays a pre-release until every job has run, so a shortage is waited out for it: the first rerun
+        # at once, the later ones after a wait — and what was true before the wait is asked again after it.
+        # Anything else gets one more try and is then left as it is: the next change is checked anyway.
         go, NEVER, ok = self.go_rerun, self.NEVER, ('build', 'success', '')
         short = [ok, ('command line (macos-latest, 3.12)', 'cancelled', NEVER)]
+        for event in ('push', 'schedule', 'workflow_dispatch'):
+            code, asked, said = go(short, event=event, attempt=1)
+            self.assertEqual((code, asked, self.slept), (0, 'run rerun 77 --repo o/r --failed', []), said)
+            for attempt in (2, 3, 5):
+                code, asked, said = go(short, event=event, attempt=attempt)
+                self.assertEqual((code, asked, self.slept), (0, None, []), said); self.assertIn('not run again', said)
+        code, asked, said = go(short, event='release', attempt=6)
+        self.assertEqual((code, asked, self.slept), (0, None, []), said)
         waits = {}
         for attempt in (1, 2, 3, 4, 5):
-            code, asked, said = go(short, attempt=attempt)
+            code, asked, said = go(short, event='release', attempt=attempt)
             self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)
             waits[attempt] = self.slept
         self.assertEqual(waits[1], [], 'the first rerun is asked for at once')
@@ -259,13 +281,12 @@ else:
         self.assertGreater(job['timeout-minutes'] * 60, secs[-1], 'the job outlives its longest wait')
         self.assertIn('run_attempt < 6', job['if'])                  # five reruns: the attempts the loop above walked
         # nothing is waited for when there is nothing to run again
-        code, asked, said = go([ok, ('macos-x86_64', 'failure', '')], attempt=3)
+        code, asked, said = go([ok, ('macos-x86_64', 'failure', '')], event='release', attempt=3)
         self.assertEqual((code, asked, self.slept), (0, None, []), said)
         # started again by hand during the wait: the next attempt is theirs
-        for meanwhile, why in (({'run': {'run_attempt': 4, 'status': 'queued'}}, 'left alone'), ({'run': {'run_attempt': 4}}, 'left alone'),
-                               ({'branch_head': 'b' * 40}, 'no longer its branch')):
-            code, asked, said = go(short, attempt=3, meanwhile=meanwhile)
-            self.assertEqual((code, asked, len(self.slept)), (0, None, 1), said); self.assertIn(why, said)
+        for meanwhile in ({'run': {'run_attempt': 4, 'status': 'queued'}}, {'run': {'run_attempt': 4}}):
+            code, asked, said = go(short, event='release', attempt=3, meanwhile=meanwhile)
+            self.assertEqual((code, asked, len(self.slept)), (0, None, 1), said); self.assertIn('left alone', said)
 
     def test_what_finish_asks_of_a_run_is_what_this_workflow_runs(self):
         spec = importlib.util.spec_from_file_location('release_script_w', os.path.join(ROOT, 'packaging', 'release.py'))

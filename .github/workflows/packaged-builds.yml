@@ -46,8 +46,9 @@ on:
   # not by a reviewer's fresh install. Only what CAN differ from one week to the next is run then: the installs
   # that take the libraries pip resolves that day (`command-line`, `upgrade`, `unit`, the wheel), and the pins asked
   # of PyPI again. The three builds and the unit suite on the pinned libraries are NOT: the same commit and the
-  # same wheels by hash gave their answer when the commit was pushed, and they are two of the three jobs that wait
-  # for one of GitHub's scarce Apple-silicon machines.
+  # same wheels by hash gave their answer when the commit was pushed. Nor is the install on a Mac: Linux and Windows
+  # meet nearly every broken library. So a Monday run asks for NO Mac — GitHub's Apple-silicon machines are at
+  # times short, and a run that goes red for want of one says nothing about the tool.
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:
@@ -364,6 +365,49 @@ jobs:
           - { os: windows-latest, python: '3.9'  }
           - { os: windows-latest, python: '3.12' }
           - { os: windows-latest, python: '3.15' }
+    env:
+      PXRD_NO_UPDATE_CHECK: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: pip install, as INSTALL.md says
+        shell: bash
+        run: |
+          set -e
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip list
+
+      - name: pxrd — the same checks as the packaged builds
+        shell: bash
+        run: |
+          pxrd --version
+          cd "$RUNNER_TEMP"                      # away from the checkout: the INSTALLED copy is the one under test
+          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
+
+  # The same install and the same checks on a Mac — a job of its own only so that the Monday run can leave it out:
+  # it waits for one of GitHub's scarce Apple-silicon machines, and Linux and Windows meet nearly every library
+  # that broke during the week (not one whose Mac wheel alone is bad: the next push meets that). Its steps are the
+  # `command-line` job's, line for line (tests.test_workflows).
+  command-line-mac:
+    name: command line (${{ matrix.os }}, ${{ matrix.python }})
+    if: github.event_name != 'schedule'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
           - { os: macos-latest,   python: '3.12' }
     env:
       PXRD_NO_UPDATE_CHECK: '1'
@@ -578,7 +622,7 @@ jobs:
   rehearse:
     name: the packaged files, as a set (a rehearsal)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/packaging/')
-    needs: [build, pinned-unit, command-line, upgrade, unit, wheel]
+    needs: [build, pinned-unit, command-line, command-line-mac, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -619,7 +663,7 @@ jobs:
   attach:
     name: attach
     if: github.event_name == 'release'
-    needs: [hold, build, pinned-unit, command-line, upgrade, unit, wheel]
+    needs: [hold, build, pinned-unit, command-line, command-line-mac, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
