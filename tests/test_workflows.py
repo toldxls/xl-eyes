@@ -73,8 +73,29 @@ class Parsed(unittest.TestCase):
         self.assertEqual(self.gate['self-update']['needs'], 'attach')
         for jid in ('hold', 'attach', 'self-update', 'ready'):
             self.assertEqual(self.gate[jid].get('if'), "github.event_name == 'release'", jid)
-        for jid in ('build', 'pinned-unit', 'command-line', 'upgrade', 'wheel'):
+        for jid in ('command-line', 'upgrade', 'wheel'):
             self.assertIsNone(self.gate[jid].get('if'), '%s must run for every event: attach waits for it' % jid)
+        # the two that install by hash sit out the Monday run and nothing else: attach still waits for them on a release
+        for jid in ('build', 'pinned-unit'):
+            self.assertEqual(self.gate[jid].get('if'), "github.event_name != 'schedule'", jid)
+
+    def test_the_monday_run_asks_only_what_a_week_can_change(self):
+        # a job that installs by hash from the same commit cannot answer differently a week later, and each one that
+        # needs an Apple-silicon machine is one more chance of never being given it: ONE such job is left on a Monday
+        monday = [(jid, job) for jid, job in self.gate.items() if 'schedule' not in (job.get('if') or '') and "== 'release'" not in (job.get('if') or '')
+                  and "== 'push'" not in (job.get('if') or '') and 'newest-release' not in str(job.get('needs') or '')]
+        self.assertEqual(sorted(jid for jid, _ in monday), ['command-line', 'unit', 'upgrade', 'wheel'])
+        arm = [c for jid, job in monday for c in ((job.get('strategy') or {}).get('matrix') or {}).get('include', []) if c.get('os') == 'macos-latest']
+        self.assertEqual(len(arm), 1, arm)
+        for jid, job in monday:
+            if 'steps' in job:
+                self.assertNotIn('-r packaging/requirements-build.txt', ' '.join(st.get('run', '') for st in job['steps']), jid)     # the pinned set: installed by a build only
+        # what a build asked of PyPI every time is still asked on a Monday: the pinned hashes, and which pins are behind
+        asked = [st for st in self.gate['wheel']['steps'] if 'pin.py --verify' in st.get('run', '')]
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0].get('if'), "github.event_name == 'schedule'")
+        for flag in ('--check', '--verify', '--outdated'):
+            self.assertIn('packaging/pin.py ' + flag, asked[0]['run'])
 
     def test_only_the_two_jobs_that_must_can_write(self):
         for n, flow in self.flows.items():
@@ -147,23 +168,34 @@ class Parsed(unittest.TestCase):
                 out.append(prefix + re.sub(r'\$\{\{\s*matrix\.([\w-]+)\s*\}\}', lambda m: str(combo.get(m.group(1), m.group(0))), label))
         return out
 
-    @unittest.skipUnless(yaml and os.name == 'posix' and shutil.which('bash') and shutil.which('jq'), 'needs PyYAML, bash and jq')
-    def test_jobs_never_given_a_machine_are_run_again_in_one_request(self):
-        # the step itself, with a stand-in for `gh` that answers as GitHub does — including its refusal of a second
-        # rerun request once the first has begun the next attempt (two unstarted jobs once left the second never run)
-        script = yaml.safe_load(text('rerun-unstarted.yml'))['jobs']['rerun']['steps'][0]['run']
-        script = script.replace('${{ github.event.workflow_run.run_attempt }}', '1').replace('${{ github.event.workflow_run.conclusion }}', 'cancelled')
+    NEVER = 'The job was not acquired by Runner of type hosted even after multiple attempts'
+
+    def go_rerun(self, jobs, event='push', head='a' * 40, branch_head='a' * 40, attempt=1, meanwhile=None):
+        # the rerun step itself, with stand-ins for `gh` (it answers as GitHub does) and `sleep` (it notes the wait)
+        job = yaml.safe_load(text('rerun-unstarted.yml'))['jobs']['rerun']
+        script = job['steps'][0]['run']
         self.assertNotIn('${{', script)
-        NEVER = 'The job was not acquired by Runner of type hosted even after multiple attempts'
-        def go(jobs, event='push', head='a' * 40, branch_head='a' * 40):
-            with tempfile.TemporaryDirectory() as d:
-                import json
-                with open(os.path.join(d, 'state.json'), 'w') as f:
-                    json.dump({'run': {'event': event, 'head_branch': 'main', 'head_sha': head}, 'branch_head': branch_head,
-                               'jobs': {'jobs': [{'id': i, 'name': n, 'conclusion': c} for i, (n, c, _) in enumerate(jobs, 1)]},
-                               'notes': {str(i): note for i, (_, _, note) in enumerate(jobs, 1)}}, f)
-                with open(os.path.join(d, 'gh'), 'w') as f:
-                    f.write('''#!%s
+        self.assertEqual(job['env']['ATTEMPT'], '${{ github.event.workflow_run.run_attempt }}')
+        # `meanwhile`: what changes on GitHub while the step waits — the stand-in `sleep` writes it into the state
+        with tempfile.TemporaryDirectory() as d:
+            import json
+            with open(os.path.join(d, 'sleep'), 'w') as f:
+                f.write('''#!%s
+import json, os, sys
+d = os.path.dirname(os.path.abspath(__file__))
+open(os.path.join(d, 'slept.txt'), 'a').write(sys.argv[1] + '\\n')
+p = os.path.join(d, 'state.json'); s = json.load(open(p))
+m = json.loads(%r)
+s['run'].update(m.get('run', {})); s['branch_head'] = m.get('branch_head', s['branch_head'])
+json.dump(s, open(p, 'w'))
+''' % (shutil.which('python3'), json.dumps(meanwhile or {})))
+            os.chmod(os.path.join(d, 'sleep'), 0o755)
+            with open(os.path.join(d, 'state.json'), 'w') as f:
+                json.dump({'run': {'event': event, 'head_branch': 'main', 'head_sha': head, 'run_attempt': attempt, 'status': 'completed'}, 'branch_head': branch_head,
+                           'jobs': {'jobs': [{'id': i, 'name': n, 'conclusion': c} for i, (n, c, _) in enumerate(jobs, 1)]},
+                           'notes': {str(i): note for i, (_, _, note) in enumerate(jobs, 1)}}, f)
+            with open(os.path.join(d, 'gh'), 'w') as f:
+                f.write('''#!%s
 import json, os, sys
 d = os.path.dirname(os.path.abspath(__file__)); a = sys.argv[1:]; s = json.load(open(os.path.join(d, 'state.json')))
 log = os.path.join(d, 'asked.txt')
@@ -180,11 +212,19 @@ elif a[:2] == ['run', 'rerun']:
 else:
     sys.exit('not expected: %%r' %% a)
 ''' % shutil.which('python3'))
-                os.chmod(os.path.join(d, 'gh'), 0o755)
-                p = subprocess.run(['bash', '-c', script], capture_output=True, text=True, cwd=d,
-                                   env=dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], GITHUB_REPOSITORY='o/r', RUN='77'))
-                asked = open(os.path.join(d, 'asked.txt')).read() if os.path.exists(os.path.join(d, 'asked.txt')) else None
-                return p.returncode, asked, p.stdout + p.stderr
+            os.chmod(os.path.join(d, 'gh'), 0o755)
+            p = subprocess.run(['bash', '-c', script], capture_output=True, text=True, cwd=d,
+                               env=dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], GITHUB_REPOSITORY='o/r', RUN='77',
+                                        ATTEMPT=str(attempt), ENDED='cancelled'))
+            asked = open(os.path.join(d, 'asked.txt')).read() if os.path.exists(os.path.join(d, 'asked.txt')) else None
+            self.slept = open(os.path.join(d, 'slept.txt')).read().split() if os.path.exists(os.path.join(d, 'slept.txt')) else []
+            return p.returncode, asked, p.stdout + p.stderr
+
+    @unittest.skipUnless(yaml and os.name == 'posix' and shutil.which('bash') and shutil.which('jq'), 'needs PyYAML, bash and jq')
+    def test_jobs_never_given_a_machine_are_run_again_in_one_request(self):
+        # the step itself, with a stand-in for `gh` that answers as GitHub does — including its refusal of a second
+        # rerun request once the first has begun the next attempt (two unstarted jobs once left the second never run)
+        go, NEVER = self.go_rerun, self.NEVER
         ok = ('build', 'success', '')
         code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER), ('unit (macos-arm64)', 'cancelled', NEVER)])
         self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)        # two of them: one request, and it is not refused
@@ -199,6 +239,33 @@ else:
         self.assertEqual((code, asked), (0, None), said); self.assertIn('no longer its branch', said)     # superseded: its rerun would cancel the newer run
         code, asked, said = go([ok, ('macos-arm64', 'cancelled', NEVER)], event='release', branch_head='b' * 40)
         self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)                    # a release's gate is of its tag, never superseded
+
+    @unittest.skipUnless(yaml and os.name == 'posix' and shutil.which('bash') and shutil.which('jq'), 'needs PyYAML, bash and jq')
+    def test_a_shortage_that_outlasts_two_tries_is_waited_out(self):
+        # three tries back to back once all fell inside one shortage (45 minutes, a Monday run): the first rerun is
+        # asked for at once, the later ones after a wait — and what was true before the wait is asked again after it
+        go, NEVER, ok = self.go_rerun, self.NEVER, ('build', 'success', '')
+        short = [ok, ('command line (macos-latest, 3.12)', 'cancelled', NEVER)]
+        waits = {}
+        for attempt in (1, 2, 3, 4, 5):
+            code, asked, said = go(short, attempt=attempt)
+            self.assertEqual((code, asked), (0, 'run rerun 77 --repo o/r --failed'), said)
+            waits[attempt] = self.slept
+        self.assertEqual(waits[1], [], 'the first rerun is asked for at once')
+        self.assertEqual([len(waits[a]) for a in (2, 3, 4, 5)], [1, 1, 1, 1])
+        secs = [int(waits[a][0]) for a in (2, 3, 4, 5)]
+        self.assertEqual(secs, sorted(secs)); self.assertGreaterEqual(secs[0], 15 * 60, 'no shorter than the quarter of an hour GitHub itself looks for')
+        job = yaml.safe_load(text('rerun-unstarted.yml'))['jobs']['rerun']
+        self.assertGreater(job['timeout-minutes'] * 60, secs[-1], 'the job outlives its longest wait')
+        self.assertIn('run_attempt < 6', job['if'])                  # five reruns: the attempts the loop above walked
+        # nothing is waited for when there is nothing to run again
+        code, asked, said = go([ok, ('macos-x86_64', 'failure', '')], attempt=3)
+        self.assertEqual((code, asked, self.slept), (0, None, []), said)
+        # started again by hand during the wait: the next attempt is theirs
+        for meanwhile, why in (({'run': {'run_attempt': 4, 'status': 'queued'}}, 'left alone'), ({'run': {'run_attempt': 4}}, 'left alone'),
+                               ({'branch_head': 'b' * 40}, 'no longer its branch')):
+            code, asked, said = go(short, attempt=3, meanwhile=meanwhile)
+            self.assertEqual((code, asked, len(self.slept)), (0, None, 1), said); self.assertIn(why, said)
 
     def test_what_finish_asks_of_a_run_is_what_this_workflow_runs(self):
         spec = importlib.util.spec_from_file_location('release_script_w', os.path.join(ROOT, 'packaging', 'release.py'))

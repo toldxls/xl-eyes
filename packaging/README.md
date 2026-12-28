@@ -81,8 +81,16 @@ own (`self-update.yml`): a `packaging/…` branch rehearses it against the newes
 test, that release's files), and it can be run by hand for any release once the file is on `main`. A job GitHub never
 gave a machine ("The job was not acquired by Runner …": its Apple-silicon machines are at times short) is no verdict:
 `rerun-unstarted.yml` runs exactly those jobs again (one request for all of them; not when a job ran and failed),
-twice at most (also once on `main`); by hand,
-`gh run rerun <id> --failed`.
+five times at most: the first time at once, then after a wait of 20 minutes, then of half an hour each time — a
+shortage that outlasts two tries has outlasted three in a row, so the later ones give it time (some three hours in
+all). A run that somebody started again during a wait is left to them. By hand: `gh run rerun <id> --failed`.
+
+The Monday run asks only what a week can change: the installs that take the libraries pip resolves that day
+(`command-line`, `upgrade`, `unit`, the wheel) and, in the wheel's job, the pins against PyPI (`pin.py --verify`,
+`--outdated`). The three builds and the unit suite on the pinned libraries sit it out — the same commit and the same
+wheels by hash answered when the commit was pushed, and they are two of the three jobs that need an Apple-silicon
+machine. What that gives up: a change in GitHub's build machines (a new macOS image, a new Windows image) is met
+by the next push or the next release's gate, not on the Monday before.
 
 Checked on every build, as built: `selftest` (13), the manifest against the source and the pins (modules, code
 digest, routes, data bytes, library versions), what is packed and the licences in it, the refusals, a planted

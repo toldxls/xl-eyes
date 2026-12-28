@@ -43,7 +43,11 @@ on:
   release:
     types: [published]
   # every Monday, with nothing changed here: a library released upstream during the week is met by this run,
-  # not by a reviewer's fresh install
+  # not by a reviewer's fresh install. Only what CAN differ from one week to the next is run then: the installs
+  # that take the libraries pip resolves that day (`command-line`, `upgrade`, `unit`, the wheel), and the pins asked
+  # of PyPI again. The three builds and the unit suite on the pinned libraries are NOT: the same commit and the
+  # same wheels by hash gave their answer when the commit was pushed, and they are two of the three jobs that wait
+  # for one of GitHub's scarce Apple-silicon machines.
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:
@@ -59,6 +63,7 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.name }}
+    if: github.event_name != 'schedule'          # pinned: nothing a Monday can change (see `on: schedule`)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -303,6 +308,7 @@ jobs:
   # waits for it — but nothing is attached to a release without it either.
   pinned-unit:
     name: unit suite, pinned libraries (${{ matrix.name }})
+    if: github.event_name != 'schedule'          # pinned: nothing a Monday can change (see `on: schedule`)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -483,6 +489,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
         with:
           python-version: '3.12'
+
+      # The Monday run makes no build, so what a build asks of PyPI each time is asked here instead: every pinned
+      # wheel is still there under the hash that is pinned, and a pin that has a newer release is said (a warning).
+      - name: The pins, against PyPI as it is today (the Monday run)
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          python packaging/pin.py --check
+          python packaging/pin.py --verify
+          python packaging/pin.py --outdated
 
       - name: Build it, with the pinned setuptools
         run: |
