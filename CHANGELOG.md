@@ -52,6 +52,85 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Added
+- **The line numbers of a review copy** (`pxrd lines <manuscript.pdf> ["words" …]`, `line_numbers.py`): a journal's review
+  .pdf numbers its lines in the margin — every line or every fifth, per page or running on — and a comment cites them. The
+  column is read page by page and a finding gains its place: every note of `pxrd lint` on such a file ends `[p. 6, line 142]`,
+  and the report of `pxrd proposal` on a .pdf lists where each flag stands. A word broken at a line's end, the spacing and
+  the kind of dash are not held against a match; a bare number is placed only where it stands once. On 571 published papers
+  the column was found on two, both uncorrected proofs that carry one.
+- **Language notes** in `pxrd lint` (and so in `pxrd proposal` and the Manuscript mode): a small word written twice, an
+  adverb before a noun (`reasonably well agreement`), `well distinct`, `polyhedrons`, `different than`, `comprised of`,
+  `relatively` before a comparative — one line a phrase with its count and places, the reference list left out. Notes, never
+  Word comments. Measured on 571 published papers before they were kept (each rule on 3 % of them or fewer, every match read
+  the form it names); `data is / was` and an unhyphenated `single crystal data` were tried and left out on that measurement.
+- **Two structure models side by side** (`pxrd compare <a.cif> <b.cif> [--tol Å] [--all]`, `compare.py`): one arrangement in
+  two settings? Every way of laying one cell's axes on the other's lattice is tried (another choice of axes, another
+  origin, a multiple cell, the inverse), and the report gives the setting, the origin, the atoms that superimpose with
+  their distances, places held by another element, and atoms only one model has. Two cells that are not one lattice but
+  share a mesh are compared as layers: the thickest slab of one that lies on the other, or the statement that there is none.
+  Information only. 212 corpus structures written on other axes were all found again but one whose own atom list
+  overlaps itself; none of 162 pairs of different structures was called one arrangement.
+- **The reflections a .cif carries** (`pxrd hkl <structure.cif> [--no-fcalc]`, `hkl_tests.py`): the intensities SHELXL
+  embeds, asked about the model's symmetry — Rint in the model's Laue group beside the stated value; every operation the
+  lattice allows (a near symmetry included) tested on the intensities, which names the unique axis and shows a symmetry the
+  model does not use; the reflection conditions set against what the space group requires; ⟨|E² − 1|⟩; and a twin test from
+  structure factors computed from the atoms — for each lattice operation that is not the model's, the fraction that fits
+  best and what it does to R1. Information only. On the 129 corpus structures that embed a usable list Rint agrees with the
+  stated value within 0.01 on 117 of 128, the 10 twins by a whole-number law with a second domain above 1 % are all found
+  with the published fraction, and one of 96 structures refined with no twin law is flagged (a list its model does not
+  reproduce). A twin by inversion and a reticular or non-merohedral twin are outside what it sees, and it says so.
+  `pxrd compare` adds each model's bond-valence fit, Rint and R1, and — when the two cells are one lattice — each model's
+  R1 on the other's reflections.
+- **Preferred orientation in a powder table** (`pxrd pxrdaudit`, and so `pxrd proposal`): the observed intensities are set
+  against the pattern computed from the .cif twice — as it is, and with the March–Dollase direction and r that fit best
+  among the low-index planes — and a note says so when the fit gains much: 45 % of the misfit over 15 lines or more on the
+  fit alone, or 25 % when the direction is one the text itself gives (its cleavage or flattening plane with r < 1, its
+  elongation with r > 1), which the note then quotes. A measurement the text describes as Gandolfi, Debye–Scherrer or
+  capillary is named in the note. Set on the 94 corpus papers that print observed and calculated lines beside a .cif: the
+  two that put their intensity differences down to preferred orientation are noted (one on the needle axis the paper
+  gives), two flat-plate patterns that do not mention it, and one of the randomised measurements (a pseudo-Gandolfi
+  pattern of a single grain).
+- **A plate or needle that absorbs strongly** (`pxrd cifaudit`): where the longest dimension is five times the shortest or
+  more, the two paths differ by a factor e in transmission or more, and the correction is not one computed from the
+  crystal's faces, a note gives the two transmissions, their ratio, the correction named and the largest difference peak
+  and hole. 8 of the 183 corpus .cif files that state a crystal size. (A test on the reflections themselves — does the
+  scale between observed and calculated intensity depend on direction? — was measured on 70 published refinements, showed
+  no relation to crystal shape and absorption, and was left out.)
+- **Spectroscopy**: one more information line — more ν1 uranyl bands stated than the structure has independent uranyl ions
+  (it was written for a single ion only).
+
+### Fixed
+- **`pxrd cifaudit` — a Flack parameter refined as an inversion twin is not "not modelled".** Refined as one (the .cif says
+  so, the .res has the bare TWIN or an improper law, the twin loop holds the inversion, or a BASF equals it), the parameter
+  is the fraction of the inverted component: silent, unless that component is the larger one — then the model is the minor
+  component's and the note says to invert it. A twin refined by another law is named as that.
+- **`pxrd cifaudit` — a twin loop's matrix is read in the space it was written for.** Some programs write it for the
+  axes, others for hkl; the cell decides which (only one of the matrix and its transpose is a point operation on hkl).
+  The axis of such a law had come out in the wrong space. Exact fifths are rational entries (a law of index 5).
+- **`pxrd cifaudit` — a TWIN with no BASF** is said: the components are held equal, not refined.
+- **`pxrd cifaudit` — electron-diffraction refinements**: F(000), μ and the transmission factors are X-ray quantities and
+  are no longer judged on one (the probe or radiation type says electron, or the wavelength is under 0.1 Å).
+- **`pxrd cifaudit` — Z and the goodness of fit are read only where they are this structure's.** 'Z = 26' of an element,
+  a group's or a related mineral's Z, 'Z = 1/3', and 'S = 0.85 wt%' or 'P:S = 0.55:0.45' had been compared with the .cif.
+  A Z counts beside a cell that is the .cif's, a bare S among the refinement's numbers.
+- **`pxrd checkcif` — every level-A and level-B alert is named** (up to four a code, the rest counted; alerts about an item
+  the .cif leaves out in one line). A tally of 'A=14' had stood beside '(no review-elevated alerts)'.
+- **`pxrd pxrdaudit` — two observed lines at one d, one with no intensity read,** no longer stop the powder section.
+- **`pxrd lint` — the valence and hydration notes read the mineral's own formulas** (what follows 'ideal / empirical /
+  simplified formula', and the ideal formula for water): a related mineral's water, an associated mineral's Mn3+ and a data
+  form's 'H2O: not analysed' are not this formula's.
+- **Paper checks — the formula**: coordination numerals before their site brackets ('VI(…)IV(…)') are not vanadium and
+  iodine, and a running head caught inside the formula is not a run of elements.
+- **Paper checks — the cell**: '.cif axes agree' was the reader's anchor and read as a verdict; it now says what it is
+  ('the same cell (axes within 3 %)'), and a powder cell's volume is printed against the .cif's when they differ beyond
+  rounding.
+- **Paper checks — bond valences from a .pdf**: a printed sum the cells as read do not give is judged before it is said.
+  Where a lost ×n mark explains it (the sum a whole multiple of what the cells add to, or most sums of that kind failing)
+  the table gets one doubt in place of a list of sums that 'do not add'; a .docx table, read exactly, is judged as before.
+- **Paper checks — wording**: the U6+ parameter choice is named only for a uranium mineral; a compatibility index formed
+  from a refractive index the paper itself calculated is said to be circular.
+
 ## [0.24.0] — 2026-12-18
 
 ### Added

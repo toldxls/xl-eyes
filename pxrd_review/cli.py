@@ -40,7 +40,18 @@ long module paths, or ports.
                                    and symmetry codes, .cif audit + checkCIF, powder table, composition and
                                    Gladstone–Dale, lints -> review_out/<stem>_proposal_report.txt and an
                                    annotated COPY <stem>_proposal.docx (flags as Word comments)
-    pxrd lint <manuscript.docx|.pdf> spectroscopy and notation lints (notes)
+    pxrd lint <manuscript.docx|.pdf> spectroscopy, notation and language lints (notes); on a review copy that
+                                   prints line numbers each one ends with its page and line
+    pxrd lines <manuscript.pdf> ["words" …]
+                                   the line numbers a review copy prints in its margin: are there any, and
+                                   on which page and line the given words stand
+    pxrd hkl <structure.cif> [--no-fcalc]
+                                   the reflections a .cif embeds, asked about the model's symmetry: Rint, each
+                                   operation the lattice allows tested on the intensities, the reflection
+                                   conditions, intensity statistics, and a twin test from the model
+    pxrd compare <a.cif> <b.cif> [--tol Å] [--all]
+                                   two structure models side by side: one arrangement in two settings? the
+                                   axes and origin that put one on the other, and how far each atom lies
     pxrd spectro <manuscript.docx|.pdf> [--cif X] [--bands]
                                    the stated Raman / infrared bands, and the distances credited to
                                    Bartlett & Cooney or Libowitzky recomputed and set beside the structure
@@ -107,6 +118,9 @@ MODULE = {
     'powder':     'pxrd_review.powder_calc',  # takes a .cif — not folder-resolved
     'pxrdaudit':  'pxrd_review.pxrd_audit',   # takes a manuscript + --cif — not folder-resolved
     'lint':       'pxrd_review.lints',        # takes a manuscript — not folder-resolved
+    'lines':      'pxrd_review.line_numbers', # takes a manuscript .pdf (+ words to find) — not folder-resolved
+    'compare':    'pxrd_review.compare',      # takes two .cif — not folder-resolved
+    'hkl':        'pxrd_review.hkl_tests',    # takes a .cif that embeds its reflections — not folder-resolved
     'spectro':    'pxrd_review.spectro',      # takes a manuscript or a paper (+ --cif) — not folder-resolved
     'spectrum':   'pxrd_review.spectrum',     # takes a Raman / infrared data file — not folder-resolved
     'bands':      'pxrd_review.bands',        # takes a formula or a mineral name — options only
