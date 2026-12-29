@@ -343,6 +343,192 @@ def cell_matches(fit, cand, decimals, system, fit_sig=None):
             ok = False
     return ok, worst
 
+# ----------------------------------------------------------------------------- preferred orientation
+#
+# Plates lying flat or needles lying along the holder strengthen the reflections of one direction and weaken those at
+# right angles to it. The March–Dollase function gives each reflection the factor (r² cos²α + sin²α / r)^(−3/2), α its
+# angle to the direction of preferred orientation, r = 1 for a random powder (r < 1: plates on that plane; r > 1:
+# needles along its normal). Here the observed intensities are set against the pattern computed from the .cif — once
+# as it is, once with the direction and r that fit best among the low-index plane normals — and what the fit gains is
+# reported. One free number and a choice among a dozen directions: a real effect shows as a large gain over many lines.
+PO_PLANES = [(0, 0, 1), (1, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1), (1, -1, 0), (1, 0, -1), (0, 1, -1), (1, 1, 1), (1, 1, -1), (1, -1, 1), (-1, 1, 1)]
+PO_MIN_LINES = 10          # observed lines with a computed intensity under them
+PO_NEAR = 0.006            # a computed line belongs to the observed line within this relative distance in d
+PO_R = (0.8, 1.25)         # an r inside this range is no preferred orientation worth the name
+PO_BEFORE = 0.20           # the misfit R = Σ|Iobs − k·Icalc| / Σ Iobs as computed must be at least this, and fall by at least …
+PO_ABS = 0.08
+PO_GAIN = 0.45             # … this share on the fit alone, over at least `PO_LINES_ALONE` lines, or by …
+PO_LINES_ALONE = 15
+PO_GAIN_WITH = 0.25        # … this share when the direction is one the text itself gives: the cleavage or flattening plane, the elongation
+PO_AXIS = 15.0             # degrees between a stated elongation [uvw] and the fitted plane's normal
+# Set on 94 corpus papers that print observed and calculated lines beside a .cif. A fit of one number over a dozen
+# directions gains something on any table (median 15 % on Gandolfi and capillary data, which have none), so the fit
+# alone must gain 45 %: that keeps the two papers that put their intensity differences down to preferred orientation and
+# two silent flat-plate patterns, and leaves one of 52 randomised measurements (a pseudo-Gandolfi pattern of one grain).
+# Below that the paper's own description decides — its cleavage, its plates, its needles.
+
+
+_IDX = r'[-−–¯]?\s?\d'
+_PLANE = re.compile(r'[{(]\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*[})]')
+_AXIS = re.compile(r'\[\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*\]')
+_PLANE_WORD = re.compile(r'cleavage|tabular|platy|plates?\b|flattened|lamell|micaceous|flakes?\b|foliat', re.I)
+_AXIS_WORD = re.compile(r'elongat|acicular|needles?\b|fibr|prismatic|laths?\b|bladed', re.I)
+_RANDOM = re.compile(r'Gandolfi|Debye[-–— ]Scherrer|capillar|randomi[sz]', re.I)
+
+
+def _int3(m):
+    return tuple(int(re.sub(r'[−–¯]', '-', g).replace(' ', '')) for g in m.groups())
+
+
+def stated_habit(text):
+    """[('plane' | 'axis', (h, k, l), the words)] — the cleavage, flattening and elongation the text gives with indices:
+    a plane named in a sentence about cleavage, plates or tablets; a direction in one about elongation, needles or laths."""
+    out = []
+    for sent in re.split(r'(?<=[.;])\s+', text or ''):
+        if len(sent) > 400:
+            continue
+        for word, rx, kind in ((_PLANE_WORD, _PLANE, 'plane'), (_AXIS_WORD, _AXIS, 'axis')):
+            w = word.search(sent)
+            if not w:
+                continue
+            for m in rx.finditer(sent):
+                if abs(m.start() - w.start()) <= 90:
+                    idx = _int3(m)
+                    if any(idx) and (kind, idx) not in [(k_, i_) for k_, i_, _q in out]:
+                        a_ = min(w.start(), m.start()); a_ = sent.rfind(' ', 0, max(0, a_ - 12)) + 1     # from a word's start
+                        out.append((kind, idx, re.sub(r'\s+', ' ', sent[a_:max(w.end(), m.end())]).strip()))
+    return out
+
+
+def powder_randomised(text):
+    """The words of a sentence about the powder data that name a measurement free of preferred orientation by design
+    (Gandolfi, Debye–Scherrer, a capillary), or None."""
+    for sent in re.split(r'(?<=[.;])\s+', text or ''):
+        if re.search(r'powder|PXRD|XRPD', sent, re.I):
+            m = _RANDOM.search(sent)
+            if m:
+                return m.group(0)
+    return None
+
+
+def _march(r, cos2):
+    return (r * r * cos2 + (1.0 - cos2) / r) ** -1.5
+
+
+def preferred_orientation(st, pat, observed):
+    """The March–Dollase fit of the observed intensities to the computed pattern -> {'n', 'r0' (the misfit as computed),
+    'plane', 'r', 'r1' (the misfit with it), 'second' (the next best plane's misfit)} or None with too few lines.
+    `observed`: [(d, I)]; `pat`: powder_calc.pattern's lines."""
+    from pxrd_review import powder_calc as PC
+    Gs = PC._inv3(st.G)
+    dot = lambda u, v: sum(u[i] * Gs[i][j] * v[j] for i in range(3) for j in range(3))
+    rots = []
+    for rot, _tr in st.ops:
+        rr = tuple(tuple(int(round(rot[i][j])) for j in range(3)) for i in range(3))
+        if rr not in rots:
+            rots.append(rr)
+    planes = []; seen = set()
+    for H in PO_PLANES:
+        key = PC._canon(rots, H)
+        if key not in seen:
+            seen.add(key); planes.append(H)
+    eq = {}
+    def cos2s(x, H, nH):
+        """cos² of the angle between the plane normal H and each reflection equivalent to the line x."""
+        k = (x['hkl'], H)
+        if k not in eq:
+            out = []
+            for e in PC.equivalents(st, x['hkl']):
+                ne = dot(e, e)
+                out.append(min(1.0, dot(H, e) ** 2 / (nH * ne)) if ne > 0 else 0.0)
+            eq[k] = out
+        return eq[k]
+    groups = []
+    for d, iobs in observed:
+        if not d or iobs is None or iobs <= 0:
+            continue
+        under = [x for x in pat if abs(x['d'] - d) <= PO_NEAR * d and x['I'] > 0]
+        if under:
+            groups.append((float(iobs), under))
+    if len(groups) < PO_MIN_LINES:
+        return None
+    obs = [g[0] for g in groups]; tot = sum(obs)
+    def misfit(model):
+        den = sum(m * m for m in model)
+        if den <= 0:
+            return 9.9
+        k = sum(o * m for o, m in zip(obs, model)) / den
+        return sum(abs(o - k * m) for o, m in zip(obs, model)) / tot
+    r0 = misfit([sum(x['I'] for x in under) for _i, under in groups])
+    best = []
+    for H in planes:
+        nH = dot(H, H)
+        cs = [[(x['I'], cos2s(x, H, nH)) for x in under] for _i, under in groups]
+        def at(r):
+            return misfit([sum(I * sum(_march(r, c) for c in c2) / len(c2) for I, c2 in g) for g in cs])
+        grid = [0.35 * (3.0 / 0.35) ** (i / 40.0) for i in range(41)]
+        vals = [at(r) for r in grid]
+        j = min(range(len(grid)), key=lambda q: vals[q])
+        lo, hi = grid[max(0, j - 1)], grid[min(len(grid) - 1, j + 1)]
+        for _ in range(18):                                       # a golden-section finish between the neighbours of the best grid point
+            a_ = lo + 0.382 * (hi - lo); b_ = lo + 0.618 * (hi - lo)
+            if at(a_) < at(b_):
+                hi = b_
+            else:
+                lo = a_
+        r = 0.5 * (lo + hi)
+        best.append((at(r), r, H))
+    best.sort()
+    return {'n': len(groups), 'r0': r0, 'r1': best[0][0], 'r': best[0][1], 'plane': best[0][2], 'second': best[1][0] if len(best) > 1 else None,
+            'all': [(H, r, m) for m, r, H in best]}
+
+
+def po_agrees(st, po, habit):
+    """The stated plane or direction the fitted preferred orientation is, as words, or None. A plane (cleavage,
+    flattening) agrees with r < 1 on a plane of its form; an elongation agrees with r > 1 on a plane whose normal lies
+    within `PO_AXIS` degrees of it."""
+    from pxrd_review import powder_calc as PC
+    H = tuple(po['plane'])
+    forms = PC.equivalents(st, H)
+    for kind, idx, words in habit:
+        if kind == 'plane' and po['r'] < 1 and tuple(idx) in forms:
+            return 'the plane the text gives (‘%s’)' % words
+        if kind == 'axis' and po['r'] > 1:
+            Gs = PC._inv3(st.G)
+            for e in forms:
+                # the plane normal e* against the direct vector [uvw]: cos = (e · u) / (|e*| |u|)
+                num = sum(e[i] * idx[i] for i in range(3))
+                ne = math.sqrt(max(sum(e[i] * Gs[i][j] * e[j] for i in range(3) for j in range(3)), 1e-12))
+                nu = math.sqrt(max(sum(idx[i] * st.G[i][j] * idx[j] for i in range(3) for j in range(3)), 1e-12))
+                if abs(num) / (ne * nu) >= math.cos(math.radians(PO_AXIS)):
+                    return 'the elongation the text gives (‘%s’)' % words
+    return None
+
+
+def po_line(po, st=None, text=None):
+    """The note for a fit that says preferred orientation, or None. On the fit alone it takes a large gain over many
+    lines; a smaller one counts when the direction is the paper's own cleavage, flattening or elongation."""
+    if not po:
+        return None
+    gain = po['r0'] - po['r1']
+    if not (po['r0'] >= PO_BEFORE and gain >= PO_ABS and not (PO_R[0] < po['r'] < PO_R[1])):
+        return None
+    agrees = None
+    if st is not None and text:
+        try:
+            agrees = po_agrees(st, po, stated_habit(text))
+        except Exception:
+            agrees = None
+    alone = gain >= PO_GAIN * po['r0'] and po['n'] >= PO_LINES_ALONE
+    if not (alone or (agrees and gain >= PO_GAIN_WITH * po['r0'])):
+        return None
+    how = 'plates lying on that plane' if po['r'] < 1 else 'needles or laths lying along its normal'
+    rand = powder_randomised(text) if text else None
+    return ('preferred orientation: the observed intensities follow the pattern computed from the .cif much better with a preferred orientation on (%d %d %d) — '
+            'March–Dollase r = %.2f (%s)%s: the misfit Σ|Iobs − Icalc| / ΣIobs falls from %.2f to %.2f over %d observed lines%s'
+            % (po['plane'][0], po['plane'][1], po['plane'][2], po['r'], how, ', which is ' + agrees if agrees else '', po['r0'], po['r1'], po['n'],
+               '; the text names a %s measurement, which should be free of it — one grain not fully randomised gives the same picture' % rand if rand else ''))
+
 # ----------------------------------------------------------------------------- the audit
 
 def _fmt_cell(cell, system):
@@ -609,9 +795,22 @@ def audit(manuscript, cif, lam=None):
             recs.append({'kind': 'dobs', 'severity': 'note',
                          'text': 'dobs outside its group%s: %s' % (' (beyond the table\'s own offset)' if abs(med) > GROUP_TOL else '',
                                  '; '.join('%.3f vs %s (%+.2f %%)' % (dobs, ('%.3f–%.3f' % (lo, hi)) if hi != lo else '%.3f' % lo, 100 * o) for o, dobs, lo, hi in off[:10]))})
+    # -- preferred orientation: the observed intensities against the computed pattern, as it is and with the best direction
+    po = None
+    try:
+        seen_d = {}
+        for g, rs in groups.items():
+            if rs[0]['dobs'] and rs[0]['iobs'] is not None:
+                seen_d[rs[0]['dobs']] = rs[0]['iobs']
+        po = preferred_orientation(st, pat, sorted(seen_d.items(), reverse=True))
+        ln = po_line(po, st, text)
+        if ln:
+            recs.append({'kind': 'preferred orientation', 'severity': 'note', 'text': ln})
+    except Exception:
+        po = None
     for r in recs:
         L.append('  %s%s' % ('note: ' if r['severity'] == 'note' else '', r['text']))
-    return {'records': recs, 'lines': L, 'rows': rows, 'pattern': pat}
+    return {'records': recs, 'lines': L, 'rows': rows, 'pattern': pat, 'po': po}
 
 
 def main(argv=None):

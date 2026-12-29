@@ -285,6 +285,89 @@ class Indices(unittest.TestCase):
 
 
 
+class PreferredOrientation(unittest.TestCase):
+    """The March–Dollase fit of observed intensities to the computed pattern — an invented structure, intensities
+    computed from it and then given a preferred orientation here."""
+    @classmethod
+    def setUpClass(cls):
+        import os, tempfile
+        from pxrd_review import bv_check as B, powder_calc as PC
+        from tests.test_compare import TESTITE
+        cls.tmp = tempfile.mkdtemp(prefix='po_')
+        path = os.path.join(cls.tmp, 't.cif')
+        with open(path, 'w') as f:
+            f.write(TESTITE)
+        cls.st = B.Structure(path)
+        pat = sorted(PC.pattern(path, 1.5406, 1.1, structure=cls.st), key=lambda x: -x['d'])
+        cls.pat = pat
+        # observed lines: runs of computed lines 0.3 % wide at most, with 0.8 % of clear space either side
+        runs = [[pat[0]]]
+        for x in pat[1:]:
+            if abs(runs[-1][-1]['d'] - x['d']) <= 0.002 * x['d']:
+                runs[-1].append(x)
+            else:
+                runs.append([x])
+        cls.alone = []
+        for i, run in enumerate(runs):
+            hi, lo = run[0]['d'], run[-1]['d']
+            clear = (i == 0 or runs[i - 1][-1]['d'] - hi >= 0.008 * hi) and (i == len(runs) - 1 or lo - runs[i + 1][0]['d'] >= 0.008 * lo)
+            if clear and hi - lo <= 0.003 * hi and sum(x['I'] for x in run) > 0.1:
+                cls.alone.append(run)
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def observed(self, r, H):
+        from pxrd_review import powder_calc as PC, pxrd_audit as PA
+        Gs = PC._inv3(self.st.G)
+        dot = lambda u, v: sum(u[i] * Gs[i][j] * v[j] for i in range(3) for j in range(3))
+        out = []
+        for run in self.alone:
+            tot = 0.0
+            for x in run:
+                eq = PC.equivalents(self.st, x['hkl'])
+                tot += x['I'] * sum(PA._march(r, min(1.0, dot(H, e) ** 2 / (dot(H, H) * dot(e, e)))) for e in eq) / len(eq)
+            out.append((0.5 * (run[0]['d'] + run[-1]['d']), tot))
+        return out
+
+    def test_plates_on_a_plane_are_found_with_their_r(self):
+        from pxrd_review import pxrd_audit as PA
+        self.assertGreaterEqual(len(self.alone), 15)
+        po = PA.preferred_orientation(self.st, self.pat, self.observed(0.6, (0, 0, 1)))
+        self.assertEqual(tuple(po['plane']), (0, 0, 1)); self.assertAlmostEqual(po['r'], 0.6, delta=0.03)
+        self.assertGreater(po['r0'], 0.2); self.assertLess(po['r1'], 0.02)
+        ln = PA.po_line(po, self.st, 'The crystals are platy. Cleavage is perfect on {001}.')
+        self.assertIn('preferred orientation on (0 0 1)', ln); self.assertIn('plates lying on that plane', ln)
+        self.assertIn('which is the plane the text gives (‘Cleavage is perfect on {001}’)', ln)
+        self.assertNotIn('which is', PA.po_line(po, self.st, 'Cleavage is perfect on {010}.'))
+        self.assertIn('the text names a Gandolfi measurement', PA.po_line(po, self.st, 'Powder data were collected with a Gandolfi camera.'))
+
+    def test_a_random_powder_and_a_slight_one_say_nothing(self):
+        from pxrd_review import pxrd_audit as PA
+        po = PA.preferred_orientation(self.st, self.pat, self.observed(1.0, (0, 0, 1)))
+        self.assertLess(po['r0'], 0.01); self.assertIsNone(PA.po_line(po, self.st, 'Cleavage is perfect on {001}.'))
+        po = PA.preferred_orientation(self.st, self.pat, self.observed(0.9, (0, 0, 1)))
+        self.assertIsNone(PA.po_line(po, self.st, 'Cleavage is perfect on {001}.'))       # r inside 0.8–1.25
+        self.assertIsNone(PA.preferred_orientation(self.st, self.pat, self.observed(0.6, (0, 0, 1))[:6]))   # too few lines to fit
+
+    def test_needles_and_the_elongation_the_text_gives(self):
+        from pxrd_review import pxrd_audit as PA
+        po = PA.preferred_orientation(self.st, self.pat, self.observed(1.9, (1, 0, 0)))
+        self.assertEqual(tuple(po['plane']), (1, 0, 0)); self.assertAlmostEqual(po['r'], 1.9, delta=0.1)
+        ln = PA.po_line(po, self.st, 'It forms acicular crystals elongated along [100], up to 2 mm long.')
+        self.assertIn('needles or laths lying along its normal', ln); self.assertIn('which is the elongation the text gives', ln)
+
+    def test_the_habit_a_text_states(self):
+        from pxrd_review import pxrd_audit as PA
+        got = PA.stated_habit('Crystals are tabular on {100} and elongated along [0 0 1]. Perfect cleavage on (0–10). The space group is P21/c. '
+                              'Twinning on (101) was not seen.')
+        self.assertEqual([(k, i) for k, i, _w in got], [('plane', (1, 0, 0)), ('axis', (0, 0, 1)), ('plane', (0, -1, 0))])
+        self.assertEqual(PA.powder_randomised('Single-crystal data: a capillary. Powder data were recorded in Debye–Scherrer geometry.'), 'Debye–Scherrer')
+        self.assertIsNone(PA.powder_randomised('Powder data were collected on a flat plate. The Gandolfi camera was not used for the crystal.'))
+
+
 class PdfTableOrder(unittest.TestCase):
     def test_two_observed_lines_at_one_d_one_without_an_intensity(self):
         """The observed lines are sorted by d; two at the same d, one with no intensity read, compared None with a
