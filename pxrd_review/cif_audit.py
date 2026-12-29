@@ -224,7 +224,8 @@ def check_occupancies(st):
 
 _NO_TWIN = re.compile(r'no twinning|not twinned|twinning\s*:?\s*(?:was |is )?not (?:observed|detected|found|present)|twinning\s*:\s*none|absence of twinning|untwinned|no evidence (?:of|for) twinning', re.I)   # 'Twinning: not observed' in a data table too
 _TWIN_WORD = re.compile(r'\btwin', re.I)
-REFINE_RULES = {'R1_vs_Rint': 3.0, 'wR2_over_R1': 3.5, 'wght_a': 0.15, 'completeness': 0.95, 'observed_fraction': 0.5, 'data_per_parameter': 8.0, 'flack': (0.15, 0.85)}
+REFINE_RULES = {'R1_vs_Rint': 3.0, 'wR2_over_R1': 3.5, 'wght_a': 0.15, 'completeness': 0.95, 'observed_fraction': 0.5, 'data_per_parameter': 8.0, 'flack': (0.15, 0.85),
+                'shape_aspect': 5.0, 'shape_mu_path': 1.0}    # a plate or needle (longest : shortest) whose paths differ by a factor e in transmission
 
 
 def _twin_loop_laws(st):
@@ -306,6 +307,7 @@ def check_refinement(st, lines=None):
             other = bool((m or {}).get('twin')) or bool((m or {}).get('basf')) or bool(_twin_loop_laws(st))
             note('Flack parameter %s: an inversion twin not modelled, or the wrong absolute structure%s' % (raw, ' (the twin that is refined is by another law)' if other else ''))
     mu, dmax = (None, None) if electron_data(st) else (num('_exptl_absorpt_coefficient_mu'), num('_exptl_crystal_size_max'))   # no X-ray transmission to judge
+    flat_said = False
     tmin, tmax = num('_exptl_absorpt_correction_t_min'), num('_exptl_absorpt_correction_t_max')
     dmin = num('_exptl_crystal_size_min')
     if mu and dmax and tmin and tmax and tmax > 0:
@@ -314,6 +316,7 @@ def check_refinement(st, lines=None):
         if dmin and tmin / tmax > 0.95 and math.exp(-mu * (dmax - dmin)) < 0.85:
             note('Tmin/Tmax = %.3f for μ %.2f mm⁻¹ on a %.3f × %.3f mm crystal: the paths differ by exp(−μ·Δd) = %.2f, so a correction this flat does not follow the crystal\'s shape (%s)'
                  % (tmin / tmax, mu, dmax, dmin, math.exp(-mu * (dmax - dmin)), ctype or 'correction type unstated'))
+            flat_said = True
         if tmin / tmax < floor * 0.999:
             # a numerical / analytical correction's Tmin and Tmax are transmissions and must fit the crystal; a multi-scan
             # or empirical correction's carry scaling too (SADABS' are not transmissions) — information there
@@ -325,6 +328,21 @@ def check_refinement(st, lines=None):
             # twice the longest dimension, so Tmin cannot lie below exp(−2 μ dmax)
             note('Tmin = %.3f vs exp(−2 μ dmax) = %.3f for μ %.2f mm⁻¹ and a %.3f mm crystal (%s correction): the minimum transmission is below what the longest path through the crystal allows (path %.3f mm)'
                  % (tmin, floor, mu, dmax, ctype, -math.log(tmin) / mu), 'flag')
+    # a plate or a needle that absorbs strongly: the transmission differs many times over between a beam through its thin
+    # direction and one along its length. A correction computed from the crystal's faces handles that; one fitted to
+    # equivalents (multi-scan, empirical) or none at all is where residual density beside the heavy atoms comes from.
+    dmid = num('_exptl_crystal_size_mid')
+    if mu and dmax and dmin and dmin > 0 and not flat_said and dmax / dmin >= REFINE_RULES['shape_aspect'] and mu * (dmax - dmin) >= REFINE_RULES['shape_mu_path']:
+        ctype = (items.get('_exptl_absorpt_correction_type') or '').strip().strip("'\"").lower()
+        if not re.search(r'analyt|numer|integrat|gauss|face', ctype):
+            shape = ('a needle' if dmid and dmax >= 3 * dmid else 'a plate' if dmid and dmid >= 3 * dmin else 'a lath') if dmid else 'a plate or a needle'
+            t_short, t_long = math.exp(-mu * dmin), math.exp(-mu * dmax)
+            rmax, rmin = num('_refine_diff_density_max'), num('_refine_diff_density_min')
+            note('crystal %s mm (%s, %.0f : 1) with μ %.2f mm⁻¹: a beam through its shortest dimension is transmitted %.2f, one along its longest %s — %.0f times less; '
+                 'the correction is %s, not one computed from the crystal\'s faces%s'
+                 % (' × '.join('%g' % d for d in (dmax, dmid, dmin) if d), shape, dmax / dmin, mu, t_short, ('%.2f' % t_long) if t_long >= 0.005 else ('%.1e' % t_long), t_short / t_long,
+                    ctype if ctype and ctype not in ('?', '.') else 'not stated',
+                    ' (largest difference peak and hole %+.2f / %+.2f e Å⁻³)' % (rmax, rmin) if rmax is not None and rmin is not None else ''))
     basf = (m or {}).get('basf') or []
     twinned = bool(basf) or bool((m or {}).get('twin')) or items.get('_twin_individual_mass_fraction_refined') not in (None, '', '?')
     if (m or {}).get('twin') and not basf:
@@ -487,8 +505,8 @@ def check_mu(st):
     behind the program's μ is not what the sites hold, or μ was computed for another radiation (Mo Kα data only: the
     table is Mo Kα's)."""
     mu_cif = _cif_num(st, '_exptl_absorpt_coefficient_mu')[0]
-    if not mu_cif:
-        return []
+    if not mu_cif or electron_data(st):
+        return []                                                # an X-ray table of μ/ρ says nothing of an electron beam
     mu, missing = mu_from_sites(st)
     if mu is None:
         return []

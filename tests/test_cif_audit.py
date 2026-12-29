@@ -351,6 +351,34 @@ class Occupancies(unittest.TestCase):
         self.assertTrue(any('does not mention twinning' in r['text'] for r in recs))
 
 
+class CrystalShape(unittest.TestCase):
+    """A plate or needle that absorbs strongly, corrected by a fit to equivalents: the range of transmission is said."""
+    def notes(self, extra):
+        tmp = tempfile.mkdtemp(prefix='cifshape_')
+        try:
+            path = os.path.join(tmp, 's.cif')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(CIF.replace('_exptl_absorpt_coefficient_mu 1.234\n', extra))
+            return [r['text'] for r in CA.check_refinement(B.Structure(path)) if r['text'].startswith('crystal ')]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_a_thin_plate_under_a_multi_scan_correction(self):
+        size = '_exptl_crystal_size_max 0.20\n_exptl_crystal_size_mid 0.15\n_exptl_crystal_size_min 0.01\n'
+        t = self.notes('_exptl_absorpt_coefficient_mu 25.0\n_exptl_absorpt_correction_type multi-scan\n' + size)
+        self.assertEqual(len(t), 1, t)
+        self.assertIn('crystal 0.2 × 0.15 × 0.01 mm (a plate, 20 : 1) with μ 25.00 mm⁻¹', t[0])
+        self.assertIn('transmitted 0.78, one along its longest 0.01', t[0]); self.assertIn('the correction is multi-scan', t[0])
+        # the same crystal corrected from its faces, a weak absorber, an equant crystal: nothing to say
+        self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 25.0\n_exptl_absorpt_correction_type analytical\n' + size), [])
+        self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 1.5\n_exptl_absorpt_correction_type multi-scan\n' + size), [])
+        self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 25.0\n_exptl_absorpt_correction_type multi-scan\n' + size.replace('min 0.01', 'min 0.10')), [])
+        needle = self.notes('_exptl_absorpt_coefficient_mu 12.0\n' + size.replace('mid 0.15', 'mid 0.02'))
+        self.assertIn('(a needle, 20 : 1)', needle[0]); self.assertIn('the correction is not stated', needle[0])
+        # an electron-diffraction refinement has no X-ray transmission
+        self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 25.0\n_diffrn_radiation_probe electron\n' + size), [])
+
+
 class FlackNote(unittest.TestCase):
     """A Flack parameter between 0.15 and 0.85 is a doubt only when no inversion twin was refined: refined as one, it is
     the fraction of the inverted component."""
