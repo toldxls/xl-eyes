@@ -480,10 +480,19 @@ class PaperTableConventions(unittest.TestCase):
             self.assertFalse(any('but its row adds to' in x for x in text), text)
             self.assertTrue(any('printed sums do not follow from the cells as read' in x and x.endswith('[unverified]') for x in text), text)
             self.assertFalse(any(str(r.get('why') or '').startswith('ARITHMETIC') and r['status'] == 'differs' for r in rec), rec)
-            # a little short of the printed sum: still a possible lost mark — a doubt with its cause; over it: no lost mark, it stands
-            short = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (ca_ow + 0.20)], ['Σ', '%.2f' % ca_ow, '']]
-            got = B.check_bvs_table(st, result, cells, anion_sum, [short], 'test', text_layer=True)
-            self.assertTrue(any('but its row adds to' in x and x.endswith('did not reach the text [unverified]') for x in got), got)
+            # a gap that no lost mark gives (0.20 over a single cell of 0.31) is the paper's own arithmetic, and stands
+            plain = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (ca_ow + 0.20)], ['Σ', '%.2f' % ca_ow, '']]
+            got = B.check_bvs_table(st, result, cells, anion_sum, [plain], 'test', text_layer=True)
+            self.assertTrue(any('but its row adds to' in x and '[unverified]' not in x for x in got), got)
+            # a column printed above its two cells by exactly one of them: a ×2 on that cell may not have reached the text — a doubt, with its cause
+            ca_o1 = next(s for (an, cat), lst in cells.items() if an == 'O1' and cat == 'Ca1' for s, _, _ in lst)
+            lost = [['Atom', 'Ca1', 'Σ'], ['O1', '%.2f' % ca_o1, ''], ['OW1', '%.2f' % ca_ow, ''], ['Σ', '%.2f' % (ca_o1 + 2 * ca_ow), '']]
+            rec = []
+            got = B.check_bvs_table(st, result, cells, anion_sum, [lost], 'test', text_layer=True, record=rec)
+            self.assertTrue(any('but its column adds to' in x and x.endswith('did not reach the text [unverified]') for x in got), got)
+            self.assertTrue(any(r['kind'] == 'cation sum' and r['cation'] == 'Ca1' and r['status'] == 'not compared' for r in rec), rec)
+            exact = B.check_bvs_table(st, result, cells, anion_sum, [lost], 'test')
+            self.assertTrue(any('but its column adds to' in x and '[unverified]' not in x for x in exact), exact)
             over = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (ca_ow - 0.10)], ['Σ', '%.2f' % ca_ow, '']]      # the cell is right; the printed Σ is under it
             got = B.check_bvs_table(st, result, cells, anion_sum, [over], 'test', text_layer=True)
             self.assertTrue(any('but its row adds to' in x and '[unverified]' not in x for x in got), got)

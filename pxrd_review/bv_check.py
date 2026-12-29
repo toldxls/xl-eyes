@@ -2508,6 +2508,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
         ncell = nbad = 0
         arith_idx = {'row': [], 'column': []}; arith_hold = {'row': 0, 'column': 0}   # the L lines of sums the cells as read do not give (with the two numbers), and how many sums they do give
         col_tot = {ci: [0.0, 0.0, 0.0] for ci in col_cat}  # [per-bond reading, total reading, per-bond × the anion's occupancy]
+        col_cells = {}
         # A cell printed to two decimals and counted ×n carries n times its rounding: '0.42×6↓' for six bonds of 0.4158 adds to
         # 2.52 under a Σ of 2.49 formed from the unrounded valences. Each mark widens the 0.025 vu of the arithmetic by
         # 0.005 for every count past the first, in the reading that multiplies by it.
@@ -2533,6 +2534,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
             an = resolve_anion(lab)
             if an is not None:
                 row_pb = row_tot = row_alt = row_occ = 0.0; row_flagged = False; row_h = 0.0; slack_pb = slack_alt = 0.0; n_sums = 0
+                row_cells = []                                           # the row's own numbers: what a lost ×n mark could have multiplied
                 for ci, cat in col_cat.items():
                     if ci >= len(row):
                         continue
@@ -2571,6 +2573,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                         row_occ += sum(v * na for v, _, na in segs) * cat_occ.get(cat, 1.0)
                         slack_pb += 0.005 * sum(na - 1 for _, _, na in segs); col_slack[ci] += 0.005 * sum(nd - 1 for _, nd, _ in segs)
                     row_tot += sum(nums); col_tot[ci][1] += sum(nums)
+                    row_cells += list(nums); col_cells.setdefault(ci, []).extend(nums)
                     row_alt += sum(v * max(nd, na) for v, nd, na in segs)   # a '×3↓' some authors also count in the row
                     slack_alt += 0.005 * sum(max(nd, na) - 1 for _, nd, na in segs)
                     if cat in h_cols:
@@ -2708,7 +2711,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                                 L.append('table %d: Σ for %s is %.2f but its row adds to %.2f — a cell with a missing decimal point?' % (ti + 1, an, given, typed[0]))
                             else:
                                 L.append('table %d: Σ for %s is %.2f but its row adds to %.2f' % (ti + 1, an, given, typed[0]))
-                            arith_idx['row'].append((len(L) - 1, given, typed[0]))
+                            arith_idx['row'].append((len(L) - 1, given, typed[0], list(row_cells), an))
                             rec(ti, 'anion sum', an, None, row[sum_col], [given], 'differs', "ARITHMETIC: the paper's own row adds to %.2f" % typed[0])
                         elif n_sums > 1:
                             rec(ti, 'anion sum', an, None, row[sum_col], [given], 'not compared', "a second Σ of the row: its own arithmetic holds")   # the cation part is judged once, on the first
@@ -2741,7 +2744,7 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
                             arith_hold['column'] += 1 if col_adds else 0
                             if not col_adds:
                                 L.append('table %d: Σ for %s is %.2f but its column adds to %.2f' % (ti + 1, cat, given, col_tot[ci][0]))
-                                arith_idx['column'].append((len(L) - 1, given, col_tot[ci][0]))
+                                arith_idx['column'].append((len(L) - 1, given, col_tot[ci][0], list(col_cells.get(ci, ())), cat))
                                 rec(ti, 'cation sum', None, cat, row[ci], [given], 'differs', "ARITHMETIC: the paper's own column adds to %.2f" % col_tot[ci][0])
                             elif abs(mine - given) > 0.08 and cat_occ.get(cat, 1.0) >= 0.5:   # a site under half occupied: its sum is weighted as the paper chooses
                                 L.append('table %d: Σ for %s %.2f vs %.2f from the .cif (parameters: %s)' % (ti + 1, cat, given, mine, params_label))
@@ -2769,34 +2772,45 @@ def check_bvs_table(st, result, cells, anion_sum, tables, params_label='?', comp
             if adds_ <= 0 or given_ <= 0 or adds_ > 2.5 * given_ or adds_ < 0.4 * given_:
                 return True
             return any(abs(given_ / adds_ - k_) <= 0.04 * k_ for k_ in (2, 3, 4, 6))
+        def _lost_mark(given_, adds_, cells_):
+            """Could ONE lost ×n mark explain the gap? Only when the printed sum is above the cells by (n − 1) times a cell
+            the row or column holds: 0.41 printed over a single cell of 0.31 is no lost mark, whatever n."""
+            gap = given_ - adds_
+            return gap > 0 and any(abs(gap - (k_ - 1) * c_) <= 0.03 * (k_ - 1) for c_ in cells_ if c_ > 0.03 for k_ in (2, 3, 4, 6))
+        def _mark_records(entries, why_):
+            """The workbook's records of those sums: by the row or column they belong to, never by their value alone."""
+            for _i, given_, _a, _c, label_ in entries:
+                for d_ in (record or ()):
+                    if d_['table'] == ti + 1 and d_['kind'] in ('anion sum', 'cation sum') and d_['status'] == 'differs' \
+                            and str(d_.get('why') or '').startswith('ARITHMETIC') and label_ in (d_.get('anion'), d_.get('cation')) \
+                            and any(abs(x_ - given_) < 0.006 for x_ in (d_.get('nums') or ())):
+                        d_['status'] = 'not compared'; d_['why'] = why_
         doubted = []
         for kind_ in (('row', 'column') if text_layer else ()):          # a table typed in a .docx or a workbook is read exactly: its arithmetic is its own
             bad_ = arith_idx[kind_]
             if not bad_:
                 continue
             whole = len(bad_) >= 2 and len(bad_) >= arith_hold[kind_]
-            doubted += [t_ for t_ in bad_ if whole or _readers(t_[1], t_[2])]
+            # most sums of the kind failing is the reading's — for the sums the cells FALL SHORT of: a sum the cells exceed is
+            # no lost mark and no lost row, and stands as the paper's unless the number itself is none a paper prints
+            doubted += [t_ for t_ in bad_ if _readers(t_[1], t_[2]) or (whole and t_[2] < t_[1])]
         if text_layer:
-            # what is left and adds to LESS than the printed sum can still be one lost mark (a ×2 on one cell of five gives no
-            # whole ratio): a doubt, said with its cause. A sum the cells EXCEED is no lost mark, and stands.
-            short = [t_ for kind_ in ('row', 'column') for t_ in arith_idx[kind_] if t_ not in doubted and t_[2] < t_[1]]
-            for i_, _g, _a in short:
-                L[i_] += ' — or a ×n mark that did not reach the text [unverified]'
-            lost_short = {round(t_[1], 2) for t_ in short}
-            for d_ in (record or ()):
-                if d_['table'] == ti + 1 and d_['kind'] in ('anion sum', 'cation sum') and d_['status'] == 'differs' \
-                        and str(d_.get('why') or '').startswith('ARITHMETIC') and any(abs(x_ - y_) < 0.006 for x_ in (d_.get('nums') or ()) for y_ in lost_short):
-                    d_['status'] = 'not compared'; d_['why'] = 'the cells as read add to less than the printed sum: a ×n mark may not have reached the text'
+            # what is left and adds to LESS than the printed sum by (n − 1) times one of its own cells can still be one lost mark
+            # (a ×2 on one cell of five gives no whole ratio): a doubt, said with its cause. Any other gap stands.
+            short = [t_ for kind_ in ('row', 'column') for t_ in arith_idx[kind_] if t_ not in doubted and _lost_mark(t_[1], t_[2], t_[3])]
+            for t_ in short:
+                L[t_[0]] += ' — or a ×n mark that did not reach the text [unverified]'
+            _mark_records(short, 'the cells as read add to less than the printed sum by a whole multiple of one of them: a ×n mark may not have reached the text')
         if doubted:
             gone |= {t_[0] for t_ in doubted}
-            lost = {round(t_[1], 2) for t_ in doubted}
-            for d_ in (record or ()):
-                if d_['table'] == ti + 1 and d_['kind'] in ('anion sum', 'cation sum') and d_['status'] == 'differs' \
-                        and str(d_.get('why') or '').startswith('ARITHMETIC') and any(abs(x_ - y_) < 0.006 for x_ in (d_.get('nums') or ()) for y_ in lost):
-                    d_['status'] = 'not compared'; d_['why'] = "the sum does not follow from the cells as read, in a way that is the reading's (multiplicity marks lost), not the paper's"
+            _mark_records(doubted, "the sum does not follow from the cells as read, in a way that is the reading's (multiplicity marks lost), not the paper's")
             n_all = sum(len(v_) for v_ in arith_idx.values()) + sum(arith_hold.values())
+            # a column sum a third or more above its cells is what a table read SHORT of its rows looks like: counted here, since
+            # the lines that said so are replaced by this one and the caller's short-table test reads them
+            n_short = sum(1 for t_ in arith_idx['column'] if t_ in doubted and t_[2] > 0 and t_[1] > 1.3 * t_[2] + 0.1)
             L.append("table %d: %d of its %d printed sums do not follow from the cells as read, in the way a lost mark gives (a bond counted 2, 3, 4 or 6 times, "
-                     "a column read apart): the reading's doing, so that arithmetic is not judged [unverified]" % (ti + 1, len(doubted), n_all))
+                     "a column read apart)%s: the reading's doing, so that arithmetic is not judged [unverified]"
+                     % (ti + 1, len(doubted), n_all, '; %d column sums stand a third or more above their cells' % n_short if n_short else ''))
         for i in sorted(gone, reverse=True):
             del L[i]                                            # all at once, in reverse: deleting one column's lines would shift the next column's indices
         L.insert(0, 'bond-valence table %d: %d cells compared, %d disagree (computed with %s; H columns not compared)'
@@ -3130,7 +3144,7 @@ def write_word(st, result, anion_sum, cells, path, hbonds=()):
                     run.font.size = Pt(9)
     _save_docx(doc, path)
 
-def write_xlsx(st, params, result, anion_sum, cells, hbonds, path, tables=None, params_label='', scores=None, site_tables=None, source='', keep=None, anion_sums=True, head=''):
+def write_xlsx(st, params, result, anion_sum, cells, hbonds, path, tables=None, params_label='', scores=None, site_tables=None, source='', keep=None, anion_sums=True, head='', text_layer=False):
     """The bond-valence calculation as a workbook with live formulas, to check a paper's:
     bonds (cation, anion, R, R0, b, s = EXP((R0−R)/b), multiplicities, contributions), the
     cation and anion sums built from those cells, the hydrogen bonds (D···A, s = (d/2.17)^−8.2
@@ -3248,7 +3262,7 @@ def write_xlsx(st, params, result, anion_sum, cells, hbonds, path, tables=None, 
         for j, (site, *_r) in enumerate(result):
             where['cat_col'].setdefault(site.label, j)
         _write_bv_check(wb, st, result, anion_sum, cells, tables or [], site_tables or [], params_label, scores, where, source, compare_anions=(not hbonds) and anion_sums,
-                        keep=keep, anion_sums=anion_sums, head=head)
+                        keep=keep, anion_sums=anion_sums, head=head, text_layer=text_layer)
     wp = wb.create_sheet('parameters'); wp.append(['pair', 'R0', 'b', 'reference']); wp.cell(1, 1).font = Font(bold=True)
     for pair, r0, bb, ref in params.used_items():
         wp.append([pair, r0, bb, ref])
@@ -3266,7 +3280,7 @@ def paper_tables(path, st):
     tabs = PE._find_bv_tables(path, st) or []
     return [t['rows'] for t in tabs if t.get('kind') != 'sites'], [list(t['rows']) for t in tabs if t.get('kind') == 'sites']
 
-def _write_bv_check(wb, st, result, anion_sum, cells, tables, site_tables, params_label, scores, where, source='', compare_anions=True, keep=None, anion_sums=True, head=''):
+def _write_bv_check(wb, st, result, anion_sum, cells, tables, site_tables, params_label, scores, where, source='', compare_anions=True, keep=None, anion_sums=True, head='', text_layer=False):
     """The 'check' sheet of the bond-valence workbook: the paper's table cell by cell against the structure's. The VERDICT is
     check_bvs_table's — it allows for the conventions a formula cannot (a value per bond or the total over the ×n, an
     occupancy-weighted column, a contact under the cutoff) — and the NUMBERS beside it are live: the tool's valence per bond
@@ -3285,7 +3299,7 @@ def _write_bv_check(wb, st, result, anion_sum, cells, tables, site_tables, param
     clean = lambda t: (' ' + _cl(t)) if _cl(t).startswith('=') else _cl(t)   # the paper's text is text: a cell printed '=0.25' would be written as a formula (#NAME? in Excel)
     wc = wb.create_sheet('check', 1)
     record = []
-    lines = check_bvs_table(st, result, cells, anion_sum, tables, params_label or '?', record=record, compare_anion_sums=anion_sums) if tables else []
+    lines = check_bvs_table(st, result, cells, anion_sum, tables, params_label or '?', record=record, compare_anion_sums=anion_sums, text_layer=text_layer) if tables else []
     # a BVS column: the sums alone, with check_bvs_sites' verdicts — of the ONE candidate table that agrees best
     site_lines, site_rec = best_site_table(st, result, anion_sum, site_tables, params_label or '?', compare_anions)
     lines = list(lines) + site_lines

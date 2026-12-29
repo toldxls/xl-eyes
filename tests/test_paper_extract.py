@@ -295,11 +295,19 @@ class GladstoneDale(unittest.TestCase):
     def test_a_calculated_index_makes_the_compatibility_circular(self):
         """An index the paper calculated from the composition reproduces its own compatibility by construction: said
         beside the rating, so 'superior' is not read as evidence. A measured one: silent."""
-        ex = self.ex(); ex['optics'].update(n_calc=True, n_from='mean index as the paper computed it, 1.56')
+        ex = self.ex(); ex['optics'].update(n_calc=True, n_gd=True, n_from='n = 1.56')
         out = PE.gd_check(ex, {'wt': dict(self.ROWS)}, self.STATED)
         self.assertTrue(any('compatibility formed from it is circular (information)' in ln for ln in out['lines']), out['lines'])
         out = PE.gd_check(self.ex(), {'wt': dict(self.ROWS)}, self.STATED)
         self.assertFalse(any('circular' in ln for ln in out['lines']), out['lines'])
+        # a MEAN the paper worked out from measured indices is computed, not calculated from the composition: no such line
+        ex = self.ex(); ex['optics'].update(n_calc=True, n_from='mean index as the paper computed it, 1.56')
+        self.assertFalse(any('circular' in ln for ln in PE.gd_check(ex, {'wt': dict(self.ROWS)}, self.STATED)['lines']))
+        said = PE.optics('The refractive index n = 1.652, calculated using the Gladstone–Dale relationship. Density 2.91 g/cm3 (calc.).')
+        self.assertTrue(said.get('n_gd')); self.assertTrue(said['n_calc'])
+        for s_ in ('The mean refractive index measured in white light is 1.652. The calculated density is 2.91 g/cm3.',
+                   'The mineral is isotropic, n = 1.652(2). The calculated density is 2.91 g/cm3.'):
+            self.assertFalse(PE.optics(s_).get('n_gd'), s_)
 
     def test_the_analytical_table_stands_in_for_an_incomplete_reduction(self):
         # the composition check reduced on SiO2 alone; K_C from that is a fraction of the truth, and

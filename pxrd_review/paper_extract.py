@@ -271,7 +271,7 @@ def set_page_cache(path):
     this module inside it); an edited pdf or an upgraded PyMuPDF is simply read again."""
     global _page_cache_dir
     _page_cache_dir = os.path.abspath(path) if path else None
-    _page_texts_cached.cache_clear(); _pages_of_pdf.cache_clear(); _text_of.cache_clear()
+    _page_texts_cached.cache_clear(); _page_texts_clean.cache_clear(); _pages_of_pdf.cache_clear(); _text_of.cache_clear()
 
 def _page_cache_file(path):
     import pymupdf
@@ -311,14 +311,36 @@ def _page_texts_cached(path, _stamp):
                 pass
     return pts
 
-def _page_texts(path):
-    """[PageText] for every page of a pdf — from memory for the last few documents, from the page
-    cache when one is set, else from MuPDF (and into the cache)."""
+def _page_texts_raw(path):
+    """[PageText] for every page of a pdf as MuPDF gives it — from memory for the last few documents, from
+    the page cache when one is set, else from MuPDF (and into the cache)."""
     try:
         st = os.stat(path); stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
         stamp = None
     return _page_texts_cached(path, stamp)
+
+
+@functools.lru_cache(maxsize=3)
+def _page_texts_clean(path, _stamp):
+    pts = _page_texts_cached(path, _stamp)
+    try:
+        from pxrd_review import line_numbers as LN
+        return LN.strip(pts)
+    except Exception:                                                 # the readers never fail on what is only a convenience
+        return pts
+
+
+def _page_texts(path):
+    """[PageText] for every page of a pdf, as the readers take it: a journal's review copy numbers its lines down
+    the margin, and those numbers — woven into the text they break sentences, table rows and anchors — are left
+    out (`line_numbers.strip`). A document that prints none, which is every published paper, comes back as
+    `_page_texts_raw` gives it: the very same objects."""
+    try:
+        st = os.stat(path); stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    return _page_texts_clean(path, stamp)
 
 @functools.lru_cache(maxsize=3)
 def _pages_of_pdf(path, _stamp):
@@ -1805,6 +1827,20 @@ def optics(text, name=None):
         after = t[single.end(): single.end() + 120]
         if re.search(r'calculated|computed|predicted|Gladstone', after, re.I) and not re.search(r'measured', t[max(0, single.start() - 80): single.end() + 120], re.I):
             out['n_calc'] = True                                             # 'the refractive index n is 1.65, which is calculated by N = Kd + 1'
+    # 'n_calc' says the paper computed the number — which a MEAN of measured indices also is. 'n_gd' is narrower: the
+    # sentence itself says the index was calculated (Gladstone–Dale, 'n calc', 'index calculated from …'), and does not
+    # say it was measured. Only that makes a compatibility index formed from it circular.
+    span_ = (m.span() if (m and not (abg or we)) else calc.span() if (calc and not (abg or we or m or cluster)) else
+             single.span() if (single and not (abg or we or m or cluster or calc)) else None)
+    if out['n_calc'] and span_:
+        a_ = max(t.rfind('. ', 0, span_[0]), t.rfind('; ', 0, span_[0])) + 1
+        b_ = min(x for x in (t.find('. ', span_[1]), t.find('; ', span_[1]), len(t)) if x >= 0)
+        sent_ = t[a_:b_]
+        said = re.search(r'Gladstone|(?<![A-Za-z])n\s*\(?\s*calc|(?:calculated|predicted|estimated|derived)\s+(?:value\s+of\s+the\s+)?(?:mean\s+|average\s+)?(?:refractive\s+|refraction\s+)?ind(?:ex|ices)'
+                         r'|ind(?:ex|ices)(?:\s+of\s+refraction)?[^.;]{0,80}?(?:calculated|predicted|estimated|derived)\s+(?:from|using|by|with|according|via|on\s+the\s+basis)'
+                         r'|N\s*=\s*Kd\s*\+\s*1', sent_, re.I)
+        measured_ = re.search(r'(?<!not )(?<!not be )(?<!cannot be )(?<!n\'t be )\bmeasured\b', sent_, re.I)
+        out['n_gd'] = bool(said and not measured_)
     if out['n'] is None and unmeasured:
         out['n_unmeasured'] = t[max(0, unmeasured.start() - 20): unmeasured.end() + 40].strip()
     if out['n'] is None and not unmeasured:
@@ -4818,7 +4854,7 @@ def _gd_eval(ex, wt, stmt, k_override=None):
         return out
     head = 'Gladstone–Dale: n %.4f (%s), K_C %.4f from the wt%% table — 1 − K_P/K_C with %s' % (n, o.get('n_from') or 'n', KC, '; '.join(parts))
     lines = [head]
-    if o.get('n_calc') and not stmt.get('derived_n'):
+    if o.get('n_gd') and not stmt.get('derived_n'):
         # a rating formed from an index that was itself calculated from the composition says nothing about the mineral
         # ('superior' beside 'optics not measured'). Said, so the rating is not read as evidence.
         lines.append('the index is one the paper calculated (Gladstone–Dale or the like), not a measured one: a compatibility formed from it is circular (information)')
@@ -4974,10 +5010,14 @@ def cell_consistency(text, counts=None, cif=None, D_calc=None, verified_formula=
                 # 'the same cell' is the reader's anchor (axes within 3 %: not misread, not another phase's) — never a verdict that
                 # the powder cell and the single-crystal one agree. That difference is printed when it is beyond rounding:
                 # ('.cif axes agree' had stood beside two volumes 3.6 % apart)
-                detail.append('.cif: the same cell (axes within 3 %)' if cif_ok else '.cif axes differ')
                 Vc_ = _volume(cif_cell)
-                if cif_ok and cc.context == 'powder' and Vc_ and abs(V - Vc_) / Vc_ >= 0.002:
-                    detail.append('the powder cell\'s V %.1f against the .cif\'s %.1f (%+.2f %%)' % (V, Vc_, 100.0 * (V - Vc_) / Vc_))
+                dv_ = abs(V - Vc_) / Vc_ if (Vc_ and V) else None
+                # axes within 3 % and volumes 4 % or more apart: the angles are not the .cif's (β 100° against 110°) — the axes
+                # anchor the reading still, but 'the same cell' would be untrue
+                same_ = cif_ok and (dv_ is None or dv_ < 0.04)
+                detail.append('.cif: the same cell (axes within 3 %)' if same_ else '.cif: axes within 3 % of the .cif\'s, the angles not' if cif_ok else '.cif axes differ')
+                if cif_ok and dv_ is not None and dv_ >= 0.002 and (cc.context == 'powder' or not same_):
+                    detail.append('%s V %.1f against the .cif\'s %.1f (%+.2f %%)' % ('the powder cell\'s' if cc.context == 'powder' else 'this cell\'s', V, Vc_, 100.0 * (V - Vc_) / Vc_))
             v_ok = next((c[1] for c in checks if c[0] == 'V'), None)
             anchored = bool(v_ok) or bool(cif_ok)                          # the cell as read reproduces its printed volume, or the .cif's axes: the axes are not misread
             if not checks:
@@ -7771,6 +7811,9 @@ def bv_check_paper(path, cif, ex, text=None, structure=None, inferred=None, anio
                 m_ = re.search(r'Σ for \S+ is ([\d.]+) but its column adds to ([\d.]+)', x)
                 if m_ and float(m_.group(2)) > 0 and float(m_.group(1)) > 1.3 * float(m_.group(2)) + 0.1:
                     n_ += 1
+                m_ = re.search(r'(\d+) column sums stand a third or more above their cells', x)     # … or the one doubt line that took those lines' place (bv_check, a table read from a pdf)
+                if m_:
+                    n_ += int(m_.group(1))
             return n_ >= 2
         def strong_missing(tl):
             """A cell of 0.5 vu or more for a bond the .cif does not have is a LABEL mismatch (a paper
@@ -7797,10 +7840,10 @@ def bv_check_paper(path, cif, ex, text=None, structure=None, inferred=None, anio
         # what a workbook needs to show THIS verdict and no other (bv_check.write_xlsx): the structure with the paper's valences
         # and site names, the set that won, the group of tables judged, and the finding lines that survived the excuses above
         wbk = {'st': st, 'P': P, 'label': B.PARAM_NAMES[key], 'rows': [t['rows'] for t in groups[gi]], 'sites': sites, 'kept': list(kept), 'doubted': list(doubted),
-               'anion_sums': bool(structure is None and anion_sums), 'from_cif': structure is None,
+               'anion_sums': bool(structure is None and anion_sums), 'from_cif': structure is None, 'text_layer': not path.lower().endswith('.docx'),
                # the disagreements the check HOLDS (a doubted table's are in `bad` but not findings): what the sheet's red cells must equal
                'held': sum(1 for ln in kept if re.match(r'table \d+: (\S+–\S+ .* vs [\d.]+ computed|\S+–\S+ "[^"]*" — a missing decimal|\S+–\S+ [\d.()×x→↓, ]+ in the table but the|Σ for \S+(: the cation part| is [\d.]+ but its| [\d.]+ vs)|BVS of \S+ [\d.]+ in the table vs)', ln)
-                           and 'not compared' not in ln and 'not a difference' not in ln)}
+                           and 'not compared' not in ln and 'not a difference' not in ln and not note_grade(ln))}
         if not kept:                                                   # a doubt for the reviewer, never a list of findings
             head = 'bond valence: %s vs the .cif — %d of %d cells differ under every parameter set; not compared cell by cell [unverified]' % (where, bad, n)
             return {'workbook': wbk, 'status': 'unmatched', 'head': head, 'lines': doubted + [ln for ln in st.notes if "from the paper's formula" in ln] + left_out, 'tables': len(tabs), 'params': key, 'u6': u6, 'cited': cited, 'compared': n, 'disagree': bad, 'cited_n': cited_n, 'cited_bad': cited_bad, 'sums': sites, 'table': tab_info}
@@ -8822,7 +8865,8 @@ def write_bv_xlsx(bv, path, source=''):
         return None                                                     # the structure the paper prints (coordinates): note-grade, no workbook
     st.notes[:] = notes
     B.write_xlsx(st, P, result, anion_sum, cells, hbonds, path, tables=None if w['sites'] else w['rows'], site_tables=[list(r) for r in w['rows']] if w['sites'] else None,
-                 params_label=w['label'], source=source, keep=w['kept'] + w['doubted'], anion_sums=w['anion_sums'] and w.get('from_cif', False), head=bv.get('head') or '')
+                 params_label=w['label'], source=source, keep=w['kept'] + w['doubted'], anion_sums=w['anion_sums'] and w.get('from_cif', False), head=bv.get('head') or '',
+                 text_layer=w.get('text_layer', False))
     return path
 
 def basis_string(b):
