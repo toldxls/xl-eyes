@@ -1,64 +1,98 @@
 """The reflections a .cif carries, asked about the model's symmetry (`pxrd hkl <structure.cif> [--no-fcalc]`).
 
-A SHELXL .cif embeds the intensities the structure was refined against (`_shelx_hkl_file`), usually unmerged.
-They can say what the coordinates cannot: whether the symmetry the model was refined in is the crystal's. Five
-tests, each from the data and the cell alone unless said otherwise:
+A SHELXL .cif embeds the intensities the structure was refined against (`_shelx_hkl_file`, HKLF 4), usually
+unmerged, and they can say what the coordinates cannot: whether the symmetry the model was refined in is the
+crystal's. Five tests, each from the data and the cell alone unless said otherwise:
 
   merging     Rint in the model's own Laue group, beside the value the .cif states;
   operations  every symmetry operation the LATTICE allows, exact or nearly so (a monoclinic cell with β near
               90° nearly allows the orthorhombic ones), tested on the intensities: R between each reflection and
               its image. An operation of the crystal gives an R like Rint; one that is not gives 0.5 or more. That
-              names the unique axis, and shows a higher symmetry the model does not use. For an operation the
+              names the unique axis, and shows a symmetry the model does not use. The lattice is searched on its
+              PRIMITIVE cell, so a centred cell's operations with halves in them are found. For an operation the
               model lacks, the model's own atoms are asked too: how many of them obey it.
   conditions  the classes of reflections a lattice centring, a glide plane or a screw axis would forbid — are
-              they absent? Set against what the model's space group requires: a required class that is observed
-              speaks against the group, an absent class it does not require speaks for more symmetry.
+              they absent? Set against what the model's space group requires (worked out from the group over the
+              range of indices measured, whether or not the list still holds them): a required class that is
+              observed speaks against the group, an absent class it does not require speaks for more symmetry.
+              The hhl classes of trigonal, tetragonal and cubic groups and the d-glides are not among those tested.
   statistics  ⟨|E² − 1|⟩ (0.968 centrosymmetric, 0.736 non-centrosymmetric; twinning by merohedry lowers it).
   the model   structure factors computed from the atoms (no anomalous scattering, no extinction: on published
               structures this R1 is typically 1.4 times the refinement's), beside the .cif's own R1; and for each
-              lattice operation that is not the model's, the twin fraction that fits best and what it does to R1.
+              lattice operation that is not the model's — both senses of a three-, four- or six-fold — the twin
+              fraction that fits best and what it does to R1.
+
+The list is taken as the refinement took it: a matrix on the .res's HKLF line re-indexes it first.
 
 Information, every line: a reviewer weighs it. Nothing is refined here, and a twin fraction fitted on fixed atoms
 is a sign to follow up, not a result. What the twin test cannot see: a twin by inversion (Friedel mates are joined
-here; the Flack parameter is its measure), and a twin whose law is not a whole-number operation of the lattice
-(reticular and non-merohedral twins). HKLF 5 data (overlapping twin domains listed by batch) are described and
-not tested.
-
-Measured on the 129 corpus structures that embed a usable list: Rint agrees with the stated value within 0.01
-on 117 of 128; of the 12 refined as twins by a whole-number law, the 10 with a second domain above 1 % are all
-found, with the published fraction; of 96 refined without a twin law, one is flagged — a list its own model does
-not reproduce.
+here; the Flack parameter is its measure), and a twin whose law is not an operation of the lattice (reticular and
+non-merohedral twins). HKLF 5 data (overlapping twin domains listed by batch) are described and not tested.
 """
 import re, sys, math, argparse, os
+from fractions import Fraction
 
 ABSENT_SIGMA = 2.0       # a class is absent when its mean I/σ is at most this …
 ABSENT_SHARE = 0.10      # … and at most this share of it stands above 3σ
 PRESENT_SIGMA = 5.0      # a class is present when its mean I/σ is at least this, or …
 PRESENT_SHARE = 0.30     # … this share of it stands above 3σ (a class of `SHARE_MIN` reflections or more: in a handful, two say nothing)
 SHARE_MIN = 20
-NOT_REPRODUCED = 3.0     # the model's R1 this many times the .cif's (and above 0.20) with no twin law explaining it: the list is not this model's
 MIN_CLASS = 5            # reflections a class needs before anything is said of it
 OP_LEN = 0.03            # a lattice operation: lengths kept within this (relative) …
-OP_ANG = 8.0             # … and angles within this many degrees (an obliquity of 4°) — loose on purpose, to catch a near symmetry
+OP_ANG = 8.0             # … and angles within this many degrees (the cell 4° from obeying it) — loose on purpose, to catch a near symmetry
 EQUIVALENT = 0.15        # R between a reflection and its image at or under this: the operation is the crystal's
+BROKEN = 2.5             # an operation of the model whose R is this many times Rint (and over 2 × EQUIVALENT) is not obeyed
 MAX_FCALC = 6000         # reflections the structure factors are computed for (the lowest angles first)
+TWIN_FRACTION = 0.05     # a second domain is said to fit from this fraction on, when R1 falls by …
+TWIN_GAIN = 0.01         # … at least this much and …
+TWIN_RATIO = 0.90        # … to at most this share of what it was
+NOT_REPRODUCED = 3.0     # the model's R1 this many times the .cif's (and above 0.20) with no twin law explaining it: the list is not this model's
 SHELLS = 20
+BOX = 6                  # indices to ±BOX when a class is worked out from the group
 
 
 # ----------------------------------------------------------------------------- reading
+def _hklf(st):
+    """(n, matrix or None) from the .res's HKLF line: 'HKLF 4 1 r11 … r33' re-indexes the list as it is read."""
+    res = st.block['items'].get('_shelx_res_file') or ''
+    m = re.search(r'^\s*HKLF\s+(-?\d+)([^\n]*)', res, re.M | re.I)
+    if not m:
+        return 4, None
+    nums = []
+    for tok in m.group(2).split():
+        try:
+            nums.append(float(tok))
+        except ValueError:
+            break
+    M = None
+    if len(nums) >= 10:
+        M = tuple(tuple(nums[1 + 3 * i + j] for j in range(3)) for i in range(3))
+        if all(abs(M[i][j] - (1 if i == j else 0)) < 1e-6 for i in range(3) for j in range(3)):
+            M = None
+    return int(m.group(1)), M
+
+
+def apply_op(M, hkl):
+    """h′ = M·h as whole numbers, or None when the image is no reflection (a matrix with halves on an index it does not fit)."""
+    v = [M[r][0] * hkl[0] + M[r][1] * hkl[1] + M[r][2] * hkl[2] for r in range(3)]
+    if any(abs(x - round(x)) > 1e-4 for x in v):
+        return None
+    return (int(round(v[0])), int(round(v[1])), int(round(v[2])))
+
+
 def read_reflections(st):
     """([(h, k, l, I, σ)], note) — the intensities a .cif embeds: SHELX's HKLF 4 list (`_shelx_hkl_file`; fixed
-    columns, read as such where numbers run together) or a `_refln_` loop of F² and its σ. ([], why) when there are none."""
+    columns, read as such where numbers run together), re-indexed by the matrix of the HKLF line when it has one, or
+    a `_refln_` loop of F² and its σ. ([], why) when there are none."""
     from pxrd_review import bv_check as B
     items = st.block['items']
-    res = items.get('_shelx_res_file') or ''
-    m = re.search(r'^\s*HKLF\s+(-?\d+)', res, re.M | re.I)
-    hklf = int(m.group(1)) if m else 4
+    hklf, matrix = _hklf(st)
     text = items.get('_shelx_hkl_file')
     rows = []
-    if text:
+    if text and text.strip() not in ('?', '.'):
         if abs(hklf) == 5:
             return [], 'the list is HKLF 5 (overlapping twin domains by batch number): its reflections are not single intensities'
+        unread = 0
         for ln in text.split('\n'):
             if not ln.strip():
                 continue
@@ -76,16 +110,26 @@ def read_reflections(st):
                 except ValueError:
                     got = None
             if got is None:
-                if rows:
-                    break                                         # what follows the list (a checksum line, another program's footer)
+                unread += 1                                       # counted and said: a line dropped in silence once hid everything after it
                 continue
             if got[0] == got[1] == got[2] == 0:
                 break                                             # the terminator: anything after it is not data
             rows.append(got)
-        note = 'HKLF 3: the list holds F, not F² — squared here' if abs(hklf) == 3 else ''
+        if not rows:
+            return [], 'the embedded list holds no reflection that could be read'
+        notes = []
         if abs(hklf) == 3:
             rows = [(h, k, l, f * f, 2 * abs(f) * s) for h, k, l, f, s in rows]
-        return rows, note
+            notes.append('HKLF 3: the list holds F, not F² — squared here')
+        if matrix:
+            moved = [(apply_op(matrix, (h, k, l)), i, s) for h, k, l, i, s in rows]
+            lost = sum(1 for q, _i, _s in moved if q is None)
+            rows = [(q[0], q[1], q[2], i, s) for q, i, s in moved if q is not None]
+            notes.append('re-indexed by the matrix of the HKLF line (%s)%s' % (' / '.join(' '.join('%g' % x for x in r) for r in matrix),
+                                                                               ', %d reflections with no whole indices after it left out' % lost if lost else ''))
+        if unread:
+            notes.append('%d line%s of the list could not be read' % (unread, '' if unread == 1 else 's'))
+        return rows, '; '.join(notes)
     tags, loop = B._loop(st.block, '_refln_index_h')
     if loop:
         col = lambda t: B._col(tags, loop, t, '')
@@ -97,7 +141,8 @@ def read_reflections(st):
                     rows.append((int(h), int(k), int(l), float(i.split('(')[0]), float(s.split('(')[0])))
                 except ValueError:
                     continue
-            return rows, 'a _refln loop of merged F² (one value a reflection: no Rint from it)'
+            if rows:
+                return rows, 'a _refln loop of merged F² (one value a reflection: no Rint from it)'
     return [], 'the .cif embeds no reflection list (_shelx_hkl_file)'
 
 
@@ -126,6 +171,16 @@ def _rots(st):
     return out
 
 
+def laue_merge(rows, rots):
+    """{class representative: (mean I, σ of the mean, measurements)} over the classes of the Laue group."""
+    from pxrd_review.powder_calc import _canon
+    acc = {}
+    for h, k, l, i, s in rows:
+        a = acc.setdefault(_canon(rots, (h, k, l)), [0.0, 0.0, 0])
+        a[0] += i; a[1] += s * s; a[2] += 1
+    return {key: (a[0] / a[2], math.sqrt(a[1]) / a[2], a[2]) for key, a in acc.items()}
+
+
 def rint(rows, rots):
     """(Rint, classes measured more than once, measurements in them) under a Laue group given by its rotations:
     Σ|I − ⟨I⟩| / Σ I over the classes of equivalents."""
@@ -147,6 +202,21 @@ def _matmul(A, Bm):
     return tuple(tuple(sum(A[i][k] * Bm[k][j] for k in range(3)) for j in range(3)) for i in range(3))
 
 
+def _tidy(M):
+    """Whole numbers as whole numbers, halves and thirds as themselves: the arithmetic through a centred cell's
+    primitive axes leaves 0.9999999 and 0.3333334."""
+    def one(x):
+        f = Fraction(x).limit_denominator(12)
+        if abs(float(f) - x) > 1e-5:
+            return x
+        return int(f) if f.denominator == 1 else float(f)
+    return tuple(tuple(one(x) for x in r) for r in M)
+
+
+def _same(A, Bm, tol=1e-6):
+    return all(abs(A[i][j] - Bm[i][j]) <= tol for i in range(3) for j in range(3))
+
+
 _I3 = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
 
 
@@ -156,7 +226,7 @@ def describe(M):
     from pxrd_review.compare import _det
     P = M if _det(M) > 0 else tuple(tuple(-x for x in r) for r in M)
     order = 1; Q = P
-    while Q != _I3 and order < 7:
+    while not _same(Q, _I3) and order < 7:
         Q = _matmul(Q, P); order += 1
     C = tuple(tuple(P[j][i] for j in range(3)) for i in range(3))     # how coordinates turn: the transpose
     axis = None
@@ -167,7 +237,8 @@ def describe(M):
                 for w in rng:
                     if (u, v, w) == (0, 0, 0) or max(abs(u), abs(v), abs(w)) != size:
                         continue
-                    if tuple(C[i][0] * u + C[i][1] * v + C[i][2] * w for i in range(3)) == (u, v, w):
+                    img = tuple(C[i][0] * u + C[i][1] * v + C[i][2] * w for i in range(3))
+                    if all(abs(img[i] - (u, v, w)[i]) < 1e-6 for i in range(3)):
                         cand = (u, v, w) if (u, v, w) > (-u, -v, -w) else (-u, -v, -w)
                         if axis is None or (sum(map(abs, cand)), [-x for x in cand]) < (sum(map(abs, axis)), [-x for x in axis]):
                             axis = cand
@@ -178,24 +249,31 @@ def describe(M):
 
 def lattice_operations(st):
     """[{'M', 'order', 'axis', 'own', 'dlen', 'dang'}] — the operations the lattice allows within `OP_LEN` / `OP_ANG`,
-    one for each axis and order, identity and inversion left out. 'own': it is an operation of the model's Laue group.
-    'dlen' / 'dang': how far the cell is from obeying it (relative length, degrees)."""
+    one for each axis and order, identity and inversion left out. Searched on the PRIMITIVE cell and carried back to
+    the conventional axes (a centred lattice's operations may have halves in them: M then acts on the indices the
+    centring allows). 'own': it is an operation of the model's Laue group. 'dlen' / 'dang': how far the cell is from
+    obeying it (relative length, degrees between the cell and its image — twice the departure of one angle)."""
     from pxrd_review import compare as C, lattice as LT
     cell = tuple(st.cell)
-    own = set()
+    P = C.primitive_basis(st)
+    Pinv = C._inverse(P)
+    prim = LT._cell_of(LT._transform(LT._metric(cell), P))
+    own = []
     for r in _rots(st):
         t = tuple(tuple(r[j][i] for j in range(3)) for i in range(3))
-        own.add(t); own.add(tuple(tuple(-x for x in row) for row in t))
+        own.append(t); own.append(tuple(tuple(-x for x in row) for row in t))
     out = {}
-    for _misfit, M in C.lattice_maps(cell, cell, 1, OP_LEN, OP_ANG):
+    for _misfit, Mp in C.lattice_maps(prim, prim, 1, OP_LEN, OP_ANG):
+        M = _tidy(_matmul(_matmul(Pinv, Mp), P))                  # conventional axes: P⁻¹ · M′ · P
         order, axis = describe(M)
         if order == 1 or axis is None or order > 6:
             continue
         new = LT._cell_of(LT._transform(LT._metric(cell), M))
         dlen = max(abs(new[i] - cell[i]) / cell[i] for i in range(3)); dang = max(abs(new[i] - cell[i]) for i in (3, 4, 5))
+        is_own = any(_same(M, o) for o in own)
         key = (order, axis)
-        if key not in out or (M in own and not out[key]['own']):
-            out[key] = {'M': M, 'order': order, 'axis': axis, 'own': M in own, 'dlen': dlen, 'dang': dang}
+        if key not in out or (is_own and not out[key]['own']):
+            out[key] = {'M': M, 'order': order, 'axis': axis, 'own': is_own, 'dlen': dlen, 'dang': dang}
     return sorted(out.values(), key=lambda o: (not o['own'], o['dang'] + 100 * o['dlen'], o['order'], o['axis']))
 
 
@@ -204,7 +282,10 @@ def op_agreement(merged, M):
     and is another reflection."""
     num = den = 0.0; n = 0
     for hkl, (i, _s, _n) in merged.items():
-        img = friedel(tuple(M[r][0] * hkl[0] + M[r][1] * hkl[1] + M[r][2] * hkl[2] for r in range(3)))
+        img = apply_op(M, hkl)
+        if img is None:
+            continue
+        img = friedel(img)
         if img <= hkl:                                            # itself, or the pair already counted from the other side
             continue
         other = merged.get(img)
@@ -258,27 +339,52 @@ CONDITIONS = [
 ]
 
 
-def conditions(merged, ops):
-    """[{'label', 'means', 'n', 'mean', 'strong', 'state', 'required'}] — each class a symmetry element would forbid,
-    with at least `MIN_CLASS` reflections measured: their mean I/σ, the share above 3σ, 'absent' / 'present' /
-    'weak', and whether the model's operators forbid the whole class."""
+def _class_indices(zone, cls, reach):
+    """The reflections of a class within ±reach on each index (Friedel mates once)."""
+    rng = range(-reach, reach + 1)
+    return [q for q in ((h, k, l) for h in rng for k in rng for l in rng) if q != (0, 0, 0) and q == friedel(q) and zone(*q) and cls(*q)]
+
+
+def conditions(merged, ops, twin_law=None):
+    """[{'label', 'means', 'n', 'mean', 'strong', 'state', 'required', 'implied', 'twin'}] — each class a symmetry
+    element would forbid. 'required': the model's operators forbid the whole class — worked out from the GROUP over
+    the indices to ±`BOX`, not from what the list still holds (absences are often removed at data reduction, and a
+    list without them proves nothing). 'state' is 'absent' / 'present' / 'weak' from the measured reflections, or
+    'not listed' when fewer than `MIN_CLASS` of the class were measured. 'implied': an absent class that only repeats
+    a centring the data show (0kl, k odd under a C-centred lattice is no glide of its own). 'twin': the refined twin
+    law puts allowed reflections on this class, so intensity there is the second domain's."""
     from pxrd_review import symops as SO
+    reach = max(2, min(BOX, max((max(abs(x) for x in q) for q in merged), default=BOX)))
     out = []
     for label, zone, cls, means in CONDITIONS:
-        got = [(hkl, i / s) for hkl, (i, s, _n) in merged.items() if s > 0 and zone(*hkl) and cls(*hkl)]
+        box = _class_indices(zone, cls, reach)
+        required = bool(box) and all(SO.absent(ops, q) for q in box)
+        got = [(q, i / s) for q, (i, s, _n) in merged.items() if s > 0 and zone(*q) and cls(*q)]
         if len(got) < MIN_CLASS:
+            if required:
+                out.append({'label': label, 'means': means, 'n': len(got), 'mean': None, 'strong': None, 'state': 'not listed', 'required': True, 'implied': False, 'twin': False, 'box': box})
             continue
         mean = sum(x for _h, x in got) / len(got)
         strong = sum(1 for _h, x in got if x > 3.0) / float(len(got))
         state = ('absent' if mean <= ABSENT_SIGMA and strong <= ABSENT_SHARE else
                  'present' if mean >= PRESENT_SIGMA or (len(got) >= SHARE_MIN and strong >= PRESENT_SHARE) else 'weak')
-        required = all(SO.absent(ops, hkl) for hkl, _x in got)
-        out.append({'label': label, 'means': means, 'n': len(got), 'mean': mean, 'strong': strong, 'state': state, 'required': required})
+        twin = False
+        if twin_law is not None and required and state != 'absent':
+            imgs = [apply_op(twin_law, q) for q, _x in got[:200]]
+            twin = any(q is not None and not SO.absent(ops, q) for q in imgs)
+        out.append({'label': label, 'means': means, 'n': len(got), 'mean': mean, 'strong': strong, 'state': state, 'required': required, 'implied': False, 'twin': twin, 'box': box})
+    # an absent class the group does not require may only repeat a centring the data show: every reflection of it is one
+    # the centring forbids. Only THAT part is no finding of its own — a glide beside the centring still is.
     lattice = [c for c in out if c['label'].startswith('hkl') and c['state'] == 'absent']
-    if lattice:                                                   # a centred lattice empties the zone classes it contains: those say nothing of their own
-        for c in out:
-            if not c['label'].startswith('hkl') and c['state'] == 'absent' and not c['required']:
-                c['under_lattice'] = True
+    for c in out:
+        if c['label'].startswith('hkl') or c['state'] != 'absent' or c['required']:
+            continue
+        for L in lattice:
+            cls_L = next(k for lab, _z, k, _m in CONDITIONS if lab == L['label'])
+            if c['box'] and all(cls_L(*q) for q in c['box']):
+                c['implied'] = True; break
+    for c in out:
+        c.pop('box', None)
     return out
 
 
@@ -287,12 +393,12 @@ def _inv_d2(Gs, hkl):
     return sum(hkl[i] * Gs[i][j] * hkl[j] for i in range(3) for j in range(3))
 
 
-def e_statistic(st, merged):
-    """⟨|E² − 1|⟩ over the reflections the model's group allows, E² = I / ⟨I⟩ of its resolution shell; None with
-    too few reflections."""
+def e_statistic(st, rows):
+    """⟨|E² − 1|⟩ over the reflections the model's group allows, one value a class of its Laue group (copies of one
+    reflection in a shell pull the statistic down), E² = I / ⟨I⟩ of its resolution shell; None with too few."""
     from pxrd_review import symops as SO, powder_calc as PC
     Gs = PC._inv3(st.G)
-    data = sorted((_inv_d2(Gs, hkl), i) for hkl, (i, _s, _n) in merged.items() if not SO.absent(st.ops, hkl))
+    data = sorted((_inv_d2(Gs, q), i) for q, (i, _s, _n) in laue_merge(rows, _rots(st)).items() if not SO.absent(st.ops, q))
     if len(data) < 200:
         return None
     size = max(10, len(data) // SHELLS); tot = 0.0; n = 0
@@ -335,58 +441,98 @@ def fcalc2(st, hkls):
     return out
 
 
+def _r1(io, so, calc):
+    num = dd = 0.0; n = 0
+    for o, s, c in zip(io, so, calc):
+        if o > 2.0 * s and o > 0:
+            num += abs(math.sqrt(o) - math.sqrt(max(c, 0.0))); dd += math.sqrt(o); n += 1
+    return (num / dd if dd > 0 else None), n
+
+
+def twin_laws(st, ops_found, probes):
+    """The twin laws to try: each lattice operation that is not the model's, and for a three-, four- or six-fold its
+    other sense too — one of every set that differ only by an operation of the model (they are one law)."""
+    from pxrd_review import powder_calc as PC
+    rots = _rots(st)
+    out = []; seen = set()
+    for o in ops_found:
+        if o['own']:
+            continue
+        variants = [(o['M'], '')]
+        if o['order'] > 2:
+            inv = o['M']
+            for _ in range(o['order'] - 2):
+                inv = _matmul(inv, o['M'])
+            variants.append((_tidy(inv), ', the other sense'))
+        for M, sense in variants:
+            imgs = [apply_op(M, q) for q in probes]
+            key = tuple(PC._canon(rots, q) if q is not None else None for q in imgs)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({'op': o, 'M': M, 'sense': sense})
+    return out
+
+
 def model_tests(st, rows, ops_found, limit=MAX_FCALC):
-    """Structure factors from the model against the data merged in the model's Laue group -> a dict: 'n', 'r1',
-    'n_r1', 'twins' [{op, fraction, r_before, r_after}] for the lattice operations that are not the model's, 'capped'.
-    (Tried and left out on measurement: how much stronger than calculated the reflections calculated weakest are
-    observed — on 129 published structures the ratio's median is 2 and its 90th percentile 20, twinned or not.)"""
+    """Structure factors from the model -> {'n', 'r1', 'n_r1' (on the data merged in the model's Laue group: what a
+    refinement's R1 is), 'capped', 'twins': [{'op', 'sense', 'fraction', 'r_before', 'r_after', 'fits'}]}. The twin
+    fits are made on the data with only Friedel mates joined: merged in the model's Laue group first, a law that does
+    not commute with that group has its two domains averaged together and its fraction comes out low."""
     from pxrd_review import powder_calc as PC, symops as SO
     rots = _rots(st); Gs = PC._inv3(st.G)
-    cls = {}
-    for h, k, l, i, s in rows:
-        key = PC._canon(rots, (h, k, l))
-        a = cls.setdefault(key, [0.0, 0.0, 0]); a[0] += i; a[1] += s * s; a[2] += 1
-    obs = {key: (a[0] / a[2], math.sqrt(a[1]) / a[2]) for key, a in cls.items() if not SO.absent(st.ops, key)}
-    keys = sorted(obs, key=lambda q: _inv_d2(Gs, q))
+    lm = {q: v for q, v in laue_merge(rows, rots).items() if not SO.absent(st.ops, q)}
+    keys = sorted(lm, key=lambda q: _inv_d2(Gs, q))
     capped = len(keys) > limit
     keys = keys[:limit]
-    twins = [o for o in ops_found if not o['own']]
-    need = set(keys)
-    image = {}
-    for o in twins:
-        M = o['M']
-        for q in keys:
-            img = PC._canon(rots, tuple(M[r][0] * q[0] + M[r][1] * q[1] + M[r][2] * q[2] for r in range(3)))
-            image[(id(o), q)] = img; need.add(img)
+    fm = {q: v for q, v in merge(rows).items() if not SO.absent(st.ops, q)}
+    fkeys = sorted(fm, key=lambda q: _inv_d2(Gs, q))[:limit]
+    laws = twin_laws(st, ops_found, [q for q in fkeys if sum(map(abs, q)) >= 3][:12])
+    need = set(keys); images = {}
+    for q in fkeys:
+        need.add(PC._canon(rots, q))
+    for li, law in enumerate(laws):
+        for q in fkeys:
+            img = apply_op(law['M'], q)
+            c = PC._canon(rots, img) if img is not None else None
+            images[(li, q)] = c
+            if c is not None:
+                need.add(c)
     fc = fcalc2(st, need)
-    io = [obs[q][0] for q in keys]; so = [obs[q][1] for q in keys]; ic = [fc[q] for q in keys]
+    io = [lm[q][0] for q in keys]; so = [lm[q][1] for q in keys]; ic = [fc[q] for q in keys]
     den = sum(c * c for c in ic)
     if den <= 0:
         return None
     scale = sum(o * c for o, c in zip(io, ic)) / den              # least squares on F²
-    def r1(calc):
-        num = dd = 0.0; n = 0
-        for o, s, c in zip(io, so, calc):
-            if o > 2.0 * s and o > 0:
-                num += abs(math.sqrt(o) - math.sqrt(max(c, 0.0))); dd += math.sqrt(o); n += 1
-        return (num / dd if dd > 0 else None), n
-    base, n_r1 = r1([scale * c for c in ic])
+    base, n_r1 = _r1(io, so, [scale * c for c in ic])
     res = {'n': len(keys), 'r1': base, 'n_r1': n_r1, 'capped': capped, 'twins': []}
-    for o in twins:
-        it = [fc[image[(id(o), q)]] for q in keys]
+    fo = [fm[q][0] for q in fkeys]; fs = [fm[q][1] for q in fkeys]; f1 = [fc[PC._canon(rots, q)] for q in fkeys]
+    a11 = sum(c * c for c in f1)
+    if a11 <= 0:
+        return res
+    s0 = sum(o * c for o, c in zip(fo, f1)) / a11
+    before, _n = _r1(fo, fs, [s0 * c for c in f1])
+    for li, law in enumerate(laws):
+        f2 = [fc[images[(li, q)]] if images[(li, q)] is not None else c for q, c in zip(fkeys, f1)]
         # I = p·Fc²(h) + q·Fc²(h′): two linear parameters; the twin fraction is q / (p + q)
-        a11 = den; a12 = sum(c * t for c, t in zip(ic, it)); a22 = sum(t * t for t in it)
-        b1 = sum(x * c for x, c in zip(io, ic)); b2 = sum(x * t for x, t in zip(io, it))
+        a12 = sum(c * t for c, t in zip(f1, f2)); a22 = sum(t * t for t in f2)
+        b1 = sum(x * c for x, c in zip(fo, f1)); b2 = sum(x * t for x, t in zip(fo, f2))
         det = a11 * a22 - a12 * a12
-        if det <= 1e-12 * a11 * a22:
+        if det <= 1e-9 * a11 * a22:
             continue                                              # the image has the model's own intensities: the operation is the model's in effect
-        p = (b1 * a22 - b2 * a12) / det; q = (a11 * b2 - a12 * b1) / det
-        frac = q / (p + q) if (p + q) > 0 else 0.0
+        p = (b1 * a22 - b2 * a12) / det; q_ = (a11 * b2 - a12 * b1) / det
+        frac = q_ / (p + q_) if (p + q_) > 0 else 0.0
         if not (0.0 < frac <= 0.5):
             frac = 0.0 if frac <= 0 else 0.5
-            p, q = (scale, 0.0) if frac == 0.0 else ((b1 + b2) / (a11 + 2 * a12 + a22),) * 2
-        after, _n = r1([p * c + q * t for c, t in zip(ic, it)])
-        res['twins'].append({'op': o, 'fraction': frac, 'r_before': base, 'r_after': after})
+            p, q_ = (s0, 0.0) if frac == 0.0 else ((b1 + b2) / (a11 + 2 * a12 + a22),) * 2
+        after, _n = _r1(fo, fs, [p * c + q_ * t for c, t in zip(f1, f2)])
+        res['twins'].append({'op': law['op'], 'sense': law['sense'], 'fraction': frac, 'r_before': before, 'r_after': after, 'fits': False})
+    good = [t for t in res['twins'] if t['r_after'] is not None and before is not None and t['fraction'] >= TWIN_FRACTION
+            and before - t['r_after'] >= TWIN_GAIN and t['r_after'] <= TWIN_RATIO * before]
+    if good:
+        best = min(t['r_after'] for t in good)
+        for t in good:
+            t['fits'] = 'best' if t['r_after'] <= best + 1e-9 else ('as well' if t['r_after'] <= best + 0.003 else False)
     return res
 
 
@@ -397,17 +543,16 @@ def model_r1(st, rows, limit=MAX_FCALC):
 
 
 def reindex(rows, M, inverse=False):
-    """The rows on other axes: h′ = M·h for new axes = M·old; `inverse` goes back, keeping only the reflections whose
-    indices on the old axes are whole numbers (all of them unless the new cell is a multiple one)."""
-    if not inverse:
-        return [(M[0][0] * h + M[0][1] * k + M[0][2] * l, M[1][0] * h + M[1][1] * k + M[1][2] * l, M[2][0] * h + M[2][1] * k + M[2][2] * l, i, s) for h, k, l, i, s in rows]
-    from pxrd_review.compare import _inverse_transpose
-    T = _inverse_transpose(M)                                     # (Mᵀ)⁻¹; the inverse of M is its transpose
+    """The rows on other axes: h′ = M·h for new axes = M·old; `inverse` goes back. Either way only the reflections
+    whose indices come out whole are kept (all of them unless one cell is a multiple, or a centred form, of the other)."""
+    if inverse:
+        from pxrd_review.compare import _inverse
+        M = _inverse(M)
     out = []
     for h, k, l, i, s in rows:
-        v = [T[0][c] * h + T[1][c] * k + T[2][c] * l for c in range(3)]
-        if all(abs(x - round(x)) < 1e-6 for x in v):
-            out.append((int(round(v[0])), int(round(v[1])), int(round(v[2])), i, s))
+        q = apply_op(M, (h, k, l))
+        if q is not None:
+            out.append((q[0], q[1], q[2], i, s))
     return out
 
 
@@ -417,9 +562,11 @@ def _op_name(o):
 
 
 def _cell_words(o):
+    """How far the cell is from obeying the operation: half the angle between the cell and its image (β = 91° is 1° from
+    the two-fold it nearly has, though its image has β = 89°)."""
     if o['dang'] < 0.05 and o['dlen'] < 0.0005:
         return 'the cell obeys it'
-    return 'the cell is %s off' % ' and '.join(x for x in (('%.2f°' % o['dang']) if o['dang'] >= 0.05 else '', ('%.1f %% in length' % (100 * o['dlen'])) if o['dlen'] >= 0.0005 else '') if x)
+    return 'the cell is %s from it' % ' and '.join(x for x in (('%.2f°' % (o['dang'] / 2.0)) if o['dang'] >= 0.05 else '', ('%.1f %% in length' % (100 * o['dlen'])) if o['dlen'] >= 0.0005 else '') if x)
 
 
 def _num(st, tag):
@@ -432,7 +579,7 @@ def analyse(st, fcalc=True):
     """Every test on one structure -> a dict (see `lines`), or {'why': …} when the .cif has no usable list."""
     rows, note = read_reflections(st)
     if not rows:
-        return {'why': note}
+        return {'why': note or 'the .cif embeds no reflection list that could be read'}
     merged = merge(rows)
     rots = _rots(st)
     r, n_cls, n_meas = rint(rows, rots)
@@ -444,17 +591,21 @@ def analyse(st, fcalc=True):
                 o['atoms'] = atoms_obey(st, o['M'])
             except Exception:
                 o['atoms'] = None
-    res = {'rows': len(rows), 'unique': len(merged), 'note': note, 'rint': r, 'classes': n_cls, 'in_classes': n_meas,
-           'rint_cif': _num(st, '_diffrn_reflns_av_r_equivalents'), 'ops': ops, 'conditions': conditions(merged, st.ops),
-           'e': e_statistic(st, merged), 'mean_isig': sum(i / s for i, s, _n in merged.values() if s > 0) / max(1, len(merged)),
-           'r1_cif': _num(st, '_refine_ls_r_factor_gt'), 'model': None, 'refined_twin': None}
+    refined = None
     try:
         from pxrd_review import cif_audit as CA
         rm = CA.res_model(st) or {}
         if rm.get('twin'):
-            res['refined_twin'] = (rm['twin'], [b for b in (rm.get('basf') or [])])
+            refined = (rm['twin'][0], [b for b in (rm.get('basf') or [])])
     except Exception:
         pass
+    law = None
+    if refined and not all(abs(refined[0][i][j] - (-1 if i == j else 0)) < 1e-6 for i in range(3) for j in range(3)):
+        law = refined[0]                                          # an inversion twin moves no reflection onto another class: only another law can
+    res = {'rows': len(rows), 'unique': len(merged), 'note': note, 'rint': r, 'classes': n_cls, 'in_classes': n_meas,
+           'rint_cif': _num(st, '_diffrn_reflns_av_r_equivalents'), 'ops': ops, 'conditions': conditions(merged, st.ops, law),
+           'e': e_statistic(st, rows), 'mean_isig': sum(i / s for i, s, _n in merged.values() if s > 0) / max(1, len(merged)),
+           'r1_cif': _num(st, '_refine_ls_r_factor_gt'), 'model': None, 'refined_twin': refined}
     if fcalc:
         try:
             res['model'] = model_tests(st, rows, ops)
@@ -482,30 +633,42 @@ def lines(st, res):
         out.append("    %-26s %-16s %-28s R %s%s" % (_op_name(o), "the model's" if o['own'] else "not the model's", _cell_words(o), r, atoms))
     if not res['ops']:
         out.append('    none but the identity')
+    noise = max(2 * EQUIVALENT, BROKEN * (res['rint'] or 0.0))     # a noisy data set is noisy for the model's own operations too
     extra = [o for o in res['ops'] if not o['own'] and o.get('r') is not None and o['pairs'] >= 50 and o['r'] <= EQUIVALENT]
-    broken = [o for o in res['ops'] if o['own'] and o.get('r') is not None and o['pairs'] >= 50 and o['r'] > 2 * EQUIVALENT]
+    broken = [o for o in res['ops'] if o['own'] and o.get('r') is not None and o['pairs'] >= 50 and o['r'] > noise]
     for o in extra:
         out.append("  the intensities obey the %s, which the model does not use: a higher symmetry, or twinning that mimics one" % _op_name(o))
     for o in broken:
-        out.append("  the intensities do not obey the model's own %s (R %.3f): the symmetry may be lower than the model's" % (_op_name(o), o['r']))
+        out.append("  the intensities do not obey the model's own %s (R %.3f against an Rint of %s): the symmetry may be lower than the model's" % (
+            _op_name(o), o['r'], '%.3f' % res['rint'] if res['rint'] is not None else 'none'))
     cond = res['conditions']
-    shown = [c for c in cond if c['required'] or (c['state'] == 'absent' and not c.get('under_lattice'))]
-    out.append('  reflection conditions (the class a symmetry element forbids — its reflections, mean I/σ, share above 3σ):')
-    for c in shown:
-        seen = ('observed — the .cif was refined as a twin, and a second domain\'s reflections can fall in this class' if res.get('refined_twin')
-                else 'OBSERVED — against the group')
-        verdict = ('required by %s and %s' % (st.sg, 'absent' if c['state'] == 'absent' else seen if c['state'] == 'present' else 'weak, not clearly absent') if c['required']
-                   else 'absent, and not required by %s: %s?' % (st.sg, c['means']))
-        out.append('    %-28s %5d   %5.1f   %3.0f %%   %s' % (c['label'], c['n'], c['mean'], 100 * c['strong'], verdict))
-    if not shown:
-        out.append('    none required by %s, and none found absent' % st.sg)
-    rest = len(cond) - len(shown)
+    out.append('  reflection conditions (the class a symmetry element forbids — its reflections in the list, mean I/σ, share above 3σ; hhl classes and d-glides are not among those tested):')
+    shown = 0
+    for c in cond:
+        if c['required']:
+            if c['state'] == 'not listed':
+                verdict = 'required by %s; %s in the list (absences are often removed when the data are reduced)' % (st.sg, 'none' if not c['n'] else 'only %d' % c['n'])
+                out.append('    %-28s %5s   %5s   %5s   %s' % (c['label'], c['n'] or '—', '—', '—', verdict)); shown += 1
+                continue
+            seen = ("observed — the refined twin law puts allowed reflections of the second domain on this class" if c['twin'] else 'OBSERVED — against the group')
+            verdict = 'required by %s and %s' % (st.sg, 'absent' if c['state'] == 'absent' else seen if c['state'] == 'present' else 'weak, not clearly absent')
+        elif c['state'] == 'absent' and not c['implied']:
+            verdict = 'absent, and not required by %s: %s?' % (st.sg, c['means'])
+        else:
+            continue
+        out.append('    %-28s %5d   %5.1f   %3.0f %%   %s' % (c['label'], c['n'], c['mean'], 100 * c['strong'], verdict)); shown += 1
+    if not any(c['required'] for c in cond):
+        out.append('    %s requires none of the classes tested' % st.sg)
+    rest = [c for c in cond if not c['required'] and c['state'] != 'absent']
+    implied = [c for c in cond if not c['required'] and c['state'] == 'absent' and c['implied']]
     if rest:
-        out.append('    %d other classes tested: observed, as %s allows' % (rest, st.sg))
+        out.append('    %d other classes tested: observed, as %s allows' % (len(rest), st.sg))
+    if implied:
+        out.append('    %d more are absent only as part of a centring the list shows (said above)' % len(implied))
     if res['e'] is not None:
         out.append('  intensity statistics: ⟨|E² − 1|⟩ %.3f (0.968 for a centrosymmetric structure, 0.736 for a non-centrosymmetric one; twinning by merohedry lowers it)' % res['e'])
     m = res.get('model')
-    if m:
+    if m and m.get('r1') is not None:
         tw = res.get('refined_twin')
         out.append('  structure factors from the model alone (no anomalous scattering, no extinction: typically 1.4 times a refinement\'s R1):')
         out.append('    R1 %.3f on %d reflections above 2σ%s%s%s' % (
@@ -513,19 +676,22 @@ def lines(st, res):
             ' — the .cif was refined as a twin%s, which the model alone leaves out' % (' (fraction %.2f)' % tw[1][0] if tw[1] else '') if tw else ''))
         best = None
         for t in m['twins']:
-            gain = t['r_before'] - t['r_after'] if t['r_after'] is not None else 0.0
-            worth = t['fraction'] >= 0.05 and gain >= 0.01
-            if worth and (best is None or t['r_after'] < best):
-                best = t['r_after']
-            out.append('    as a twin by the %s: fraction %.2f, R1 %.3f → %.3f%s' % (
-                _op_name(t['op']), t['fraction'], t['r_before'], t['r_after'] if t['r_after'] is not None else t['r_before'],
-                ' — a second domain fits%s' % ('' if tw else ': worth refining as a twin') if worth else ''))
-        if not m['twins']:
+            after = t['r_after'] if t['r_after'] is not None else t['r_before']
+            if t['fits'] and (best is None or after < best):
+                best = after
+            out.append('    as a twin by the %s%s: fraction %.2f, R1 %.3f → %.3f%s' % (
+                _op_name(t['op']), t['sense'], t['fraction'], t['r_before'], after,
+                (' — a second domain fits%s' % ('' if tw else ': worth refining as a twin')) if t['fits'] == 'best' else ' — fits as well' if t['fits'] == 'as well' else ''))
+        if m['twins']:
+            out.append('    (the twin fits use the list with Friedel mates joined only; their R1 before is on that list)')
+        else:
             out.append("    twin test: the lattice allows no operation outside the model's Laue group")
         stated = res['r1_cif']
         if stated and min(m['r1'], best if best is not None else m['r1']) > max(0.20, NOT_REPRODUCED * stated):
             out.append('    the model does not reproduce this list (R1 %.2f against %.3f stated) and no twin law tried explains it: the reflections may be indexed on other axes '
                        'than the model, or belong to another refinement — the tests above then say little' % (m['r1'], stated))
+    elif m:
+        out.append('  structure factors: no reflection of the list stands above 2σ — no R1 follows')
     elif res.get('model_error'):
         out.append('  structure factors: could not be computed (%s)' % res['model_error'])
     out.append('  information only: nothing is refined here')
@@ -540,7 +706,7 @@ def main(argv=None):
     from pxrd_review import bv_check as B
     try:
         st = B.Structure(a.cif)
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, ArithmeticError) as e:
         raise SystemExit('pxrd hkl: %s' % e)
     print('\n'.join(lines(st, analyse(st, fcalc=not a.no_fcalc))))
     return 0

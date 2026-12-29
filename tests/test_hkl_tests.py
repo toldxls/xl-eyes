@@ -87,15 +87,60 @@ class Reflections(unittest.TestCase):
         # a second domain by the two-fold along a, three parts in ten: found, with its fraction
         st = self.structure(with_list(ortho, computed_rows(st0, A_TWOFOLD, 0.30)), 'b.cif')
         res = H.analyse(st)
-        t = next(t for t in res['model']['twins'] if t['op']['axis'] == (1, 0, 0))
+        self.assertEqual(len(res['model']['twins']), 1)       # the two-folds along a and along c differ by the model's own two-fold: one law, tried once
+        t = res['model']['twins'][0]
         self.assertAlmostEqual(t['fraction'], 0.30, delta=0.02)
-        self.assertGreater(t['r_before'], 0.10); self.assertLess(t['r_after'], 0.01)
+        self.assertGreater(t['r_before'], 0.10); self.assertLess(t['r_after'], 0.01); self.assertEqual(t['fits'], 'best')
         self.assertIn('a second domain fits: worth refining as a twin', '\n'.join(H.lines(st, res)))
         # half and half: the intensities obey the operation the model lacks
         st = self.structure(with_list(ortho, computed_rows(st0, A_TWOFOLD, 0.50)), 'c.cif')
         res = H.analyse(st)
         self.assertLess(next(o for o in res['ops'] if o['axis'] == (1, 0, 0))['r'], 0.01)
         self.assertIn('which the model does not use', '\n'.join(H.lines(st, res)))
+
+    def test_the_matrix_on_the_hklf_line_reindexes_the_list(self):
+        st0 = self.structure(TESTITE)
+        rows = computed_rows(st0)
+        swapped = [(l, k, -h, i, s) for h, k, l, i, s in rows]                        # the list as collected, on other axes …
+        text = with_list(TESTITE, swapped).replace('HKLF 4', 'HKLF 4 1 0 0 -1 0 1 0 1 0 0')   # … and the matrix that takes it to the model's
+        st = self.structure(text, 'm.cif')
+        got, note = H.read_reflections(st)
+        self.assertEqual(sorted(q[:3] for q in got), sorted(q[:3] for q in rows)); self.assertIn('re-indexed by the matrix of the HKLF line', note)
+        res = H.analyse(st)
+        self.assertLess(res['model']['r1'], 0.01); self.assertNotIn('does not reproduce', '\n'.join(H.lines(st, res)))
+
+    def test_a_centred_lattice_and_both_senses_of_a_threefold(self):
+        # C-centred orthorhombic cell with b = a√3: the lattice is hexagonal, and its three-fold has halves on these axes
+        hexa = TESTITE.replace("'P 21/c'", "'C 1'").replace('_cell_length_b 9.312', '_cell_length_b 12.30447').replace('_cell_angle_beta 98.52', '_cell_angle_beta 90') \
+                      .replace("'x, y, z'\n'-x, y+1/2, -z+1/2'\n'-x, -y, -z'\n'x, -y+1/2, z+1/2'", "'x, y, z'\n'x+1/2, y+1/2, z'")
+        st0 = self.structure(hexa)
+        ops = H.lattice_operations(st0)
+        three = [o for o in ops if o['order'] == 3]
+        self.assertEqual(len(three), 1); self.assertEqual(three[0]['axis'], (0, 0, 1)); self.assertFalse(three[0]['own'])
+        self.assertTrue(any(abs(x - round(x)) > 0.1 for r in three[0]['M'] for x in r))          # halves: found only on the primitive cell
+        M = three[0]['M']; inv = H._tidy(H._matmul(M, M))
+        hk = [(h, k, l) for h in range(-4, 5) for k in range(-6, 7) for l in range(-5, 6) if (h + k) % 2 == 0 and (h, k, l) != (0, 0, 0)]
+        fc = H.fcalc2(st0, set(hk) | {H.apply_op(inv, q) for q in hk})
+        top = max(fc[q] for q in hk)
+        rows = [(q[0], q[1], q[2], 9000 * (0.7 * fc[q] + 0.3 * fc[H.apply_op(inv, q)]) / top, 0.5 + 90 * (0.7 * fc[q] + 0.3 * fc[H.apply_op(inv, q)]) / top) for q in hk]
+        st = self.structure(with_list(hexa, rows), 'h.cif')
+        res = H.analyse(st)
+        best = [t for t in res['model']['twins'] if t['fits'] == 'best']
+        self.assertEqual(len(best), 1); self.assertEqual(best[0]['op']['order'], 3)
+        self.assertAlmostEqual(best[0]['fraction'], 0.30, delta=0.02); self.assertLess(best[0]['r_after'], 0.01)
+
+    def test_conditions_from_the_group_not_from_what_the_list_holds(self):
+        st0 = self.structure(TESTITE)
+        from pxrd_review import symops as SO
+        kept = [r for r in computed_rows(st0, hmax=(4, 9, 6)) if not SO.absent(st0.ops, r[:3])]      # the absences taken out at data reduction
+        st = self.structure(with_list(TESTITE, kept), 'k.cif')
+        text = '\n'.join(H.lines(st, H.analyse(st)))
+        self.assertIn('required by P 21/c; none in the list', text); self.assertNotIn('requires none', text)
+        # an empty or unreadable list says so, and a list that names nothing above 2σ ends without an R1
+        empty = self.structure(TESTITE + '_shelx_hkl_file\n;\n   0   0   0    0.00    0.00\n;\n', 'e.cif')
+        self.assertIn('no reflection that could be read', '\n'.join(H.lines(empty, H.analyse(empty))))
+        weak = self.structure(with_list(TESTITE, [(h, k, l, 0.5, 1.0) for h, k, l, _i, _s in kept[:300]]), 'w.cif')
+        self.assertIn('information only', '\n'.join(H.lines(weak, H.analyse(weak))))
 
     def test_a_list_of_another_model(self):
         st0 = self.structure(TESTITE)
