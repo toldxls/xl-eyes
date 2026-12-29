@@ -1,3 +1,4 @@
+import unittest
 """Unit tests for the paper checks around the ideal formula, the charge balance, site dominance, the stated
 Gladstone–Dale index and the cell's own volume and density: the precision a value is printed to, the formulas
 that cannot be charged, and the readings that must not turn into a doubt about the paper.
@@ -263,6 +264,39 @@ class MindatCellBesideThePapers(unittest.TestCase):
     def test_a_species_mindat_does_not_hold(self):
         self.assertEqual(self._run(None)[1], [])
 
+
+
+class PowderCellAgainstTheCif(unittest.TestCase):
+    """'.cif axes agree' was the reader's anchor (within 3 %), and read as a verdict it stood beside powder and
+    single-crystal volumes several per cent apart. The anchor says what it
+    is, and a powder cell's volume is printed against the .cif's when they differ beyond rounding."""
+    CIF = ("data_t\n_cell_length_a %s\n_cell_length_b %s\n_cell_length_c 6.1040\n_cell_angle_alpha 90\n_cell_angle_beta 90\n"
+           "_cell_angle_gamma 90\n_cell_volume 319.16\n_cell_formula_units_Z 4\n_space_group_name_H-M_alt 'P 1'\nloop_\n"
+           "_space_group_symop_operation_xyz\n'x, y, z'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n"
+           "_atom_site_fract_y\n_atom_site_fract_z\nZn1 Zn 0 0 0\n")
+
+    def run_it(self, text, a='7.2310'):
+        import os, tempfile, shutil
+        from pxrd_review import paper_extract as PE
+        tmp = tempfile.mkdtemp(prefix='pcell_')
+        try:
+            path = os.path.join(tmp, 'c.cif')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(self.CIF % (a, a))
+            return PE.cell_consistency(text, cif=path)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_difference_is_printed(self):
+        r = self.run_it('Unit-cell parameters refined from the powder data are: a = 7.2215(8) Å, c = 6.1062(6) Å, V = 318.4(1) Å3, Z = 4. Tetragonal.')
+        self.assertEqual(r['cell_status'], 'agrees')
+        self.assertIn('.cif: the same cell (axes within 3 %)', r['detail'])
+        self.assertIn("the powder cell's V 318.4 against the .cif's 319.2 (-0.23 %)", r['detail'])
+        self.assertNotIn('axes agree', r['detail'])
+
+    def test_within_rounding_nothing_is_added(self):
+        r = self.run_it('Unit-cell parameters refined from the powder data are: a = 7.2308(8) Å, c = 6.1043(6) Å, V = 319.2(1) Å3, Z = 4. Tetragonal.')
+        self.assertIn('.cif: the same cell', r['detail']); self.assertNotIn('against', r['detail'])
 
 if __name__ == '__main__':
     unittest.main()

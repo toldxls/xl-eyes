@@ -3222,6 +3222,8 @@ def counts_guess(norm):
 def _journal_to_icdd(f):
     """'(NH4)1.895Na0.065' -> '( N H4 )1.895 Na0.065'; 'Fe3+1.52' -> 'Fe1.52 +3'; 'Σ2.000' kept; '·8H2O' -> '!8 H2 O'."""
     f = f.replace('{', '(').replace('}', ')')                                            # '{[(NH4)2.13K0.87]Σ3.00(H2O)}{…}': braces are brackets
+    f = re.sub(r'\s*\b20\d{2}-\d{3}[a-c]?\s+[A-ZÀ-Þ][A-ZÀ-Þ-]{4,}(?:-\([A-Za-z0-9+]+\))?\s+\d{1,3}\b', ' ', f)   # a running head caught inside the formula — a document number, a name in capitals, a page ('… O6 2031-007 TESTITE 3'): its capitals read as elements
+    f = re.sub(r'(?<![A-Za-z])(?:VIII|VII|VI|IV|IX|XII|XI|III|II)\s*(?=[\(\[])', ' ', f)   # a coordination numeral before its site bracket, 'VI(Ti…)IV(Al…)': not vanadium and iodine
     f = re.sub(r'(?<![A-Za-z])(S|Se|Te|Fe|Mn|Cu|Ti|V|Cr|As|Sb|U|Ce|Eu|Co|Ni|Sn|Pb|Tl|Bi|Nb|W|Mo)([1-6])\s*[−–—‒-]?\s+(\d+\.\d+)(?![\d.])', r'\1 \3', f)   # 'S2 2.60' / 'S2– 1.02': an ANION charge, whose sign the text layer either lost or left as a dash — not a subscript. Without the dash branch 'S6+ 1.02S2– 1.02' summed to S3.02 instead of S2.04 (northstarite), and the surplus read as a real disagreement.
     f = re.split(r'\s*\(?\bZ\s*=', f)[0]                                               # '(Z = 2)' and what follows
     f = re.sub(r'^\(\s*[A-Za-z\-+, ]+\)\s*', '', f)                                      # '(SREF) Cu2Fe0.84…', '(O + F) (Na2.74…': a tag or the basis, not a group
@@ -4816,6 +4818,10 @@ def _gd_eval(ex, wt, stmt, k_override=None):
         return out
     head = 'Gladstone–Dale: n %.4f (%s), K_C %.4f from the wt%% table — 1 − K_P/K_C with %s' % (n, o.get('n_from') or 'n', KC, '; '.join(parts))
     lines = [head]
+    if o.get('n_calc') and not stmt.get('derived_n'):
+        # a rating formed from an index that was itself calculated from the composition says nothing about the mineral
+        # ('superior' beside 'optics not measured'). Said, so the rating is not read as evidence.
+        lines.append('the index is one the paper calculated (Gladstone–Dale or the like), not a measured one: a compatibility formed from it is circular (information)')
     def status_all(s, detail):
         st['optics.n'] = s
         for key in ('meas', 'calc'):
@@ -4964,7 +4970,14 @@ def cell_consistency(text, counts=None, cif=None, D_calc=None, verified_formula=
             cif_ok = None
             if cif_cell:
                 ax = sorted([cell['a'], cell['b'], cell['c']]); cx = sorted([cif_cell['a'], cif_cell['b'], cif_cell['c']])
-                cif_ok = all(abs(x - y) / y <= 0.03 for x, y in zip(ax, cx)); detail.append('.cif axes %s' % ('agree' if cif_ok else 'differ'))
+                cif_ok = all(abs(x - y) / y <= 0.03 for x, y in zip(ax, cx))
+                # 'the same cell' is the reader's anchor (axes within 3 %: not misread, not another phase's) — never a verdict that
+                # the powder cell and the single-crystal one agree. That difference is printed when it is beyond rounding:
+                # ('.cif axes agree' had stood beside two volumes 3.6 % apart)
+                detail.append('.cif: the same cell (axes within 3 %)' if cif_ok else '.cif axes differ')
+                Vc_ = _volume(cif_cell)
+                if cif_ok and cc.context == 'powder' and Vc_ and abs(V - Vc_) / Vc_ >= 0.002:
+                    detail.append('the powder cell\'s V %.1f against the .cif\'s %.1f (%+.2f %%)' % (V, Vc_, 100.0 * (V - Vc_) / Vc_))
             v_ok = next((c[1] for c in checks if c[0] == 'V'), None)
             anchored = bool(v_ok) or bool(cif_ok)                          # the cell as read reproduces its printed volume, or the .cif's axes: the axes are not misread
             if not checks:
@@ -7791,8 +7804,9 @@ def bv_check_paper(path, cif, ex, text=None, structure=None, inferred=None, anio
         if not kept:                                                   # a doubt for the reviewer, never a list of findings
             head = 'bond valence: %s vs the .cif — %d of %d cells differ under every parameter set; not compared cell by cell [unverified]' % (where, bad, n)
             return {'workbook': wbk, 'status': 'unmatched', 'head': head, 'lines': doubted + [ln for ln in st.notes if "from the paper's formula" in ln] + left_out, 'tables': len(tabs), 'params': key, 'u6': u6, 'cited': cited, 'compared': n, 'disagree': bad, 'cited_n': cited_n, 'cited_bad': cited_bad, 'sums': sites, 'table': tab_info}
+        has_u = any(getattr(c_, 'element', None) == 'U' for c_ in (getattr(st, 'cations', None) or ()))   # the U6+ choice is a difference only in a uranium mineral
         head = 'bond valence: %s vs the .cif — agrees best with %s%s' % (
-            where, P.note(), '' if (key, u6) == cited else ' (the paper cites %s%s)' % (B.PARAM_NAMES.get(cited[0], cited[0]), ', U6+ from Burns' if cited[1] == 'burns' else ''))
+            where, P.note(), '' if (key, u6) == cited or (key == cited[0] and not has_u) else ' (the paper cites %s%s)' % (B.PARAM_NAMES.get(cited[0], cited[0]), ', U6+ from Burns' if cited[1] == 'burns' and has_u else ''))
         # the set the table follows against the set the text cites: a finding when the cited set is clearly not the one the
         # numbers came from — the winner within the usual slips, the cited set off on half the cells or more
         if ex['bv'].get('params') and (key, u6) != cited and cited_n and cited_bad is not None and n \

@@ -254,6 +254,15 @@ class SingleOutlier(unittest.TestCase):
         self.assertAlmostEqual(counts['S'], 2.04, places=2)
         self.assertAlmostEqual(counts['Pb'], 5.80, places=2)
         self.assertEqual(PE._journal_to_icdd('Fe2O3'), 'Fe2 O3')                    # a real subscript survives
+        # coordination numerals before their site brackets are not vanadium and iodine; a running head caught inside the
+        # formula (a document number, a name in capitals, a page) is not a run of elements
+        from pxrd_review import epma as EP
+        c = EP.parse_icdd_formula(PE._journal_to_icdd('VIII(Ca0.650Na0.350)Σ1.000VII(Ti3+2.500Fe1.500)Σ4.000IV(Al0.700Si0.300)Σ1.000O16'))[0]
+        self.assertNotIn('V', c); self.assertNotIn('I', c); self.assertAlmostEqual(c['Ti'], 2.5); self.assertAlmostEqual(c['Si'], 0.3)
+        c = EP.parse_icdd_formula(PE._journal_to_icdd('(Sr0.95Ba0.05)Σ1.00(Ti0.96Fe0.05)Σ1.01Si1.01O5 2031-007 TESTITE 3'))[0]
+        self.assertEqual(sorted(c), ['Ba', 'Fe', 'O', 'Si', 'Sr', 'Ti']); self.assertAlmostEqual(c['Fe'], 0.05)
+        self.assertEqual(EP.parse_icdd_formula(PE._journal_to_icdd('Cd(VO3)2'))[0], {'Cd': 1.0, 'V': 2.0, 'O': 6.0})      # real vanadium
+        self.assertEqual(EP.parse_icdd_formula(PE._journal_to_icdd('CuI'))[0], {'Cu': 1.0, 'I': 1.0})                    # real iodine
 
 
 class GladstoneDale(unittest.TestCase):
@@ -282,6 +291,15 @@ class GladstoneDale(unittest.TestCase):
                          'total': round(sum(v for _c, v in rows), 2), 'header': 'Constituent wt%'}}
 
     STATED = {'ci': 0.0, 'category': None, 'sentence': ''}
+
+    def test_a_calculated_index_makes_the_compatibility_circular(self):
+        """An index the paper calculated from the composition reproduces its own compatibility by construction: said
+        beside the rating, so 'superior' is not read as evidence. A measured one: silent."""
+        ex = self.ex(); ex['optics'].update(n_calc=True, n_from='mean index as the paper computed it, 1.56')
+        out = PE.gd_check(ex, {'wt': dict(self.ROWS)}, self.STATED)
+        self.assertTrue(any('compatibility formed from it is circular (information)' in ln for ln in out['lines']), out['lines'])
+        out = PE.gd_check(self.ex(), {'wt': dict(self.ROWS)}, self.STATED)
+        self.assertFalse(any('circular' in ln for ln in out['lines']), out['lines'])
 
     def test_the_analytical_table_stands_in_for_an_incomplete_reduction(self):
         # the composition check reduced on SiO2 alone; K_C from that is a fraction of the truth, and
