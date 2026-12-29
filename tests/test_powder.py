@@ -284,6 +284,20 @@ class Indices(unittest.TestCase):
         self.assertLess(max(abs(x['I'] - y['I']) for x, y in zip(a, b)), 1.0)                   # one digit of rounding moves no line by a point
 
 
+
+class PdfTableOrder(unittest.TestCase):
+    def test_two_observed_lines_at_one_d_one_without_an_intensity(self):
+        """The observed lines are sorted by d; two at the same d, one with no intensity read, compared None with a
+        float and the whole powder section did not run."""
+        from unittest import mock
+        from pxrd_review import pxrd_audit as PA, paper_extract as PE
+        obs = [(3.25, 100.0), (2.10, None), (2.10, 40.0), (1.50, None)]
+        calc = [(3.25, 100.0, '1 1 0'), (2.10, 35.0, '2 0 0')]
+        with mock.patch.object(PE, 'pxrd_table', return_value=(obs, calc)):
+            rows, _dec = PA.read_pdf_powder('x.pdf')
+        self.assertEqual([r['dcalc'] for r in rows], [3.25, 2.10])
+        self.assertEqual(rows[1]['dobs'], 2.10)
+
 if __name__ == '__main__':
     unittest.main()
 

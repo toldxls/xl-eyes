@@ -137,7 +137,7 @@ def read_pdf_powder(path):
     from pxrd_review import paper_extract as PE
     obs, calc = PE.pxrd_table(path)
     out = []
-    obs = sorted(((d, I) for d, I in obs if d), reverse=True)
+    obs = sorted(((d, I) for d, I in obs if d), key=lambda r: (r[0], r[1] if r[1] is not None else -1.0), reverse=True)   # two lines at one d, one with no intensity read: None is not ordered
     for d, I, hkl in calc:
         h = _hkl(str(hkl)) if not isinstance(hkl, (tuple, list)) else tuple(hkl)
         if not d or h is None:
