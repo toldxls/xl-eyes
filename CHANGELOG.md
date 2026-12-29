@@ -52,6 +52,8 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [0.25.1] — 2026-12-29
+
 ### Fixed
 - **`pxrd compare` — the layer two stackings share was looked for on too few planes.** A mesh counted as shared only
   within 3° of angle, so a layer that is rectangular in one model and a few degrees sheared in the other was never tried,
