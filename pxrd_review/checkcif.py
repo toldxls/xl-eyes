@@ -56,6 +56,8 @@ ALERT_RE = re.compile(r'\b([A-Z][A-Z0-9]{2,7})_ALERT_(\d)_([ABCG])\b[ .]*(.*)')
 NUM_RE = re.compile(r'-?\d+\.\d+|\b\d{2,}\b')
 # 'Check Calcd Resid. Dens.  0.61Ang From Ow4     .       0.41 eA-3'
 RESID_RE = re.compile(r'Resid\.?\s*Dens\.?\s+(\d+\.\d+)\s*Ang\s+From\s+([A-Za-z]{1,3}\d{0,2}[A-Za-z]?)', re.I)
+BOOKKEEPING_RE = re.compile(r'\bMissing\b|\bNo [Dd]atum\b|Please Do\b|\bNot Given\b|No _\w+|is missing\b', re.I)   # an item left out of the .cif, not a doubt about the structure
+PER_CODE = 4               # alerts listed per code and level; the rest are counted
 H_NEAR = (0.6, 1.05)          # an O–H distance as X-ray difference maps place it
 
 
@@ -98,13 +100,23 @@ def audit(alerts):
             if m and H_NEAR[0] <= float(m.group(1)) <= H_NEAR[1] and m.group(2)[:1].upper() == 'O':
                 h_peaks.append((float(m.group(1)), m.group(2), a))
     elevated.sort(key=lambda e: RANK[e[0]])
-    return {'tally': tally, 'elevated': elevated, 'demoted': demoted, 'h_peaks': h_peaks}
+    # every level-A and level-B alert the tables above do not already show: a reviewer reads these first, and a tally of
+    # 'A=14' beside '(no review-elevated alerts)' named none of them. An alert about an item the .cif leaves out
+    # ('Missing …', 'No datum …', 'Please Do !') is bookkeeping and is counted, not listed.
+    shown = {id(e[1]) for e in elevated} | {id(a) for _d, _at, a in h_peaks}
+    serious, missing = [], []
+    for a in alerts:
+        if a['level'] not in ('A', 'B') or id(a) in shown or a['code'] in DEMOTE:
+            continue
+        (missing if BOOKKEEPING_RE.search(a['desc']) else serious).append(a)
+    return {'tally': tally, 'elevated': elevated, 'demoted': demoted, 'h_peaks': h_peaks, 'serious': serious, 'missing': missing}
 
 
 def lines(name, res):
     t = res['tally']
     L = ['%s   (checkCIF tally  A=%d B=%d C=%d G=%d)' % (name, t['A'], t['B'], t['C'], t['G'])]
-    if not res['elevated']:
+    serious, missing = res.get('serious') or [], res.get('missing') or []
+    if not res['elevated'] and not serious:
         L.append('  (no review-elevated alerts)')
     for sev, a, why, act in res['elevated']:
         v = (' = %s' % a['val']) if a['val'] else ''
@@ -114,6 +126,16 @@ def lines(name, res):
     for d, atom, a in res['h_peaks']:
         L.append('  H?       %-9s residual density %.2f Å from %s (%s e/Å³): an O–H distance — a possible unmodelled H, or a split water site'
                  % (a['code'], d, atom, a['val'] or '?'))
+    by_code = {}
+    for a in serious:
+        by_code.setdefault((a['level'], a['code']), []).append(a)
+    for (level, code), group in sorted(by_code.items()):
+        for a in group[:PER_CODE]:
+            L.append('  %s        %-9s %s' % (level, code, re.sub(r'\s{2,}', ' ', re.sub(r'\s*\.{2,}\s*|\s\.\s', ' ', a['desc'])).strip(' .')))
+        if len(group) > PER_CODE:
+            L.append('  %s        %-9s … and %d more of this alert' % (level, code, len(group) - PER_CODE))
+    if missing:
+        L.append('  [missing items] %d level-A/B alerts for items the .cif does not give: %s' % (len(missing), ', '.join(sorted({a['code'] for a in missing}))))
     if res['demoted']:
         L.append("  [demoted] %d PUBL* A-level publication-metadata alerts — ignorable for a proposal .cif" % res['demoted'])
     return L

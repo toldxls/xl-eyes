@@ -227,6 +227,42 @@ _TWIN_WORD = re.compile(r'\btwin', re.I)
 REFINE_RULES = {'R1_vs_Rint': 3.0, 'wR2_over_R1': 3.5, 'wght_a': 0.15, 'completeness': 0.95, 'observed_fraction': 0.5, 'data_per_parameter': 8.0, 'flack': (0.15, 0.85)}
 
 
+def _twin_loop_laws(st):
+    """The matrices of the .cif's twin loop (`_twin_individual_twin_matrix_ij`), the identity left out."""
+    out = []
+    for tags, rows in st.block.get('loops') or []:
+        tags = [t.lower() for t in tags]
+        if '_twin_individual_twin_matrix_11' in tags:
+            for row in rows:
+                try:
+                    Mx = [[float(row[tags.index('_twin_individual_twin_matrix_%d%d' % (i, j))]) for j in (1, 2, 3)] for i in (1, 2, 3)]
+                except Exception:
+                    continue
+                if not all(abs(Mx[i][j] - (1 if i == j else 0)) <= 0.01 for i in range(3) for j in range(3)):
+                    out.append(Mx)
+            break
+    return out
+
+
+def _inversion_twin_refined(st, m, flack):
+    """Was the structure refined as an inversion twin — so that its Flack parameter is the refined fraction of the inverted
+    component, not a sign of something unmodelled? Yes when the .cif says so (`_refine_ls_abs_structure_details`), when the
+    .res carries the bare TWIN (the inversion) or any improper law, when the .cif's twin loop holds the inversion, or when a
+    BASF beside a TWIN equals the Flack parameter."""
+    items = st.block['items']
+    det = items.get('_refine_ls_abs_structure_details') or ''
+    if re.search(r'inversion[- ]twin|racemic', det, re.I) and not re.search(r'\b(?:no|not)\b[^.]{0,20}(?:inversion[- ]twin|racemic)', det, re.I):
+        return True
+    tw = (m or {}).get('twin')
+    if tw:
+        M = tw[0]
+        if _det3(M) < 0 or tw[1] < 0:                           # an improper law, or TWIN … −n (the law and racemic twinning)
+            return True
+        if any(abs(b - flack) < 0.002 for b in (m.get('basf') or [])):
+            return True
+    return any(all(abs(Mx[i][j] - (-1 if i == j else 0)) <= 0.01 for i in range(3) for j in range(3)) for Mx in _twin_loop_laws(st))
+
+
 def check_refinement(st, lines=None):
     """Refinement-quality triage from the .cif and its .res, as notes with the numbers: R1 against Rint, wR2/R1, the
     weighting scheme's a term, the completeness, the fraction of observed reflections, data per parameter, a Flack
@@ -259,9 +295,17 @@ def check_refinement(st, lines=None):
     if tot and npar and tot / npar < REFINE_RULES['data_per_parameter']:
         note('%d reflections for %d parameters: %.1f data per parameter' % (tot, npar, tot / npar))
     fl, fl_esd = _cif_num(st, '_refine_ls_abs_structure_flack')
-    if fl is not None and REFINE_RULES['flack'][0] <= fl <= REFINE_RULES['flack'][1] and (fl_esd is None or fl_esd < 0.15):
-        note('Flack parameter %s: an inversion twin not modelled, or the wrong absolute structure' % items.get('_refine_ls_abs_structure_flack'))
-    mu, dmax = num('_exptl_absorpt_coefficient_mu'), num('_exptl_crystal_size_max')
+    if fl is not None and (fl_esd is None or fl_esd < 0.15):
+        raw = items.get('_refine_ls_abs_structure_flack')
+        if _inversion_twin_refined(st, m, fl):
+            # the parameter IS the refined fraction of the inverted component: nothing is left unmodelled. Above one half
+            # the coordinates are those of the smaller component
+            if fl > 0.5 + max(3.0 * (fl_esd or 0.0), 0.02):
+                note('Flack parameter %s: refined as an inversion twin, and the inverted component is the larger one — the coordinates describe the minor component; invert the model' % raw)
+        elif REFINE_RULES['flack'][0] <= fl <= REFINE_RULES['flack'][1]:
+            other = bool((m or {}).get('twin')) or bool((m or {}).get('basf')) or bool(_twin_loop_laws(st))
+            note('Flack parameter %s: an inversion twin not modelled, or the wrong absolute structure%s' % (raw, ' (the twin that is refined is by another law)' if other else ''))
+    mu, dmax = (None, None) if electron_data(st) else (num('_exptl_absorpt_coefficient_mu'), num('_exptl_crystal_size_max'))   # no X-ray transmission to judge
     tmin, tmax = num('_exptl_absorpt_correction_t_min'), num('_exptl_absorpt_correction_t_max')
     dmin = num('_exptl_crystal_size_min')
     if mu and dmax and tmin and tmax and tmax > 0:
@@ -283,6 +327,10 @@ def check_refinement(st, lines=None):
                  % (tmin, floor, mu, dmax, ctype, -math.log(tmin) / mu), 'flag')
     basf = (m or {}).get('basf') or []
     twinned = bool(basf) or bool((m or {}).get('twin')) or items.get('_twin_individual_mass_fraction_refined') not in (None, '', '?')
+    if (m or {}).get('twin') and not basf:
+        # SHELXL holds the components equal when a TWIN has no BASF: a fraction of 1/n is an assumption, not a result
+        n_comp = abs(m['twin'][1]) or 2
+        note('the .res has a TWIN and no BASF: the %d components are held equal (%.2f each), not refined' % (n_comp, 1.0 / n_comp))
     if _inversion_only(m):
         twinned = False                                          # a bare TWIN (−1 0 0 / 0 −1 0 / 0 0 −1) is the absolute-structure test, not twinning: 'Twinning: not observed' says nothing against it
     if twinned and lines:
@@ -379,14 +427,25 @@ def check_site_formula(st, lines=None):
     return recs
 
 
+def electron_data(st):
+    """True for an electron-diffraction refinement (3DED / MicroED): the probe or radiation type says 'electron', or the
+    wavelength is that of a TEM (under 0.1 Å). The X-ray quantities — F(000) as a count of electrons, μ, transmission
+    factors — do not apply to it."""
+    items = st.block['items']
+    if any('electron' in str(items.get(tag) or '').lower() for tag in ('_diffrn_radiation_probe', '_diffrn_radiation_type')):
+        return True
+    lam = _cif_num(st, '_diffrn_radiation_wavelength')[0]
+    return lam is not None and 0 < lam < 0.1
+
+
 def check_f000(st):
     """F(000) recomputed from the sites (Σ multiplicity × occupancy × atomic number over the cell) against the .cif's
     own: a difference beyond 2 % means the formula sum the program used is not what the sites hold (a note — the
     manuscript's printed F(000) is compared with the .cif's by check_numbers)."""
     f_cif = _cif_num(st, '_exptl_crystal_f_000')[0]
     have = site_totals(st)
-    if not f_cif or not have:
-        return []
+    if not f_cif or not have or electron_data(st):
+        return []                                                # an electron-diffraction F(000) sums electron scattering amplitudes, not atomic numbers
     f_sites = sum(n * _ZNUM.get(el, 0) for el, n in have.items())
     if f_sites and abs(f_sites - f_cif) > 0.02 * f_cif:
         return [{'kind': 'F(000)', 'severity': 'note', 'text': 'F(000) %g in the .cif vs %.0f electrons from the sites (%+.1f %%): the formula sum the program used and the sites disagree%s'
@@ -550,8 +609,8 @@ def twin_law(st, M):
         row = []
         for x in r:
             f = None
-            for q in (1, 2, 3, 4, 6):
-                if abs(x * q - round(x * q)) <= 0.02 * q:
+            for q in (1, 2, 3, 4, 5, 6):                           # fifths (a reticular law of index 5) only when written exactly:
+                if abs(x * q - round(x * q)) <= (0.004 if q == 5 else 0.02) * q:   # at 0.02 a cell-derived entry snaps to k/5 one time in five
                     f = Fraction(int(round(x * q)), q); break
             if f is None:
                 rational = False; row.append(x)
@@ -612,6 +671,22 @@ def _inversion_only(m):
     tw = (m or {}).get('twin')
     return bool(tw) and all(abs(tw[0][i][j] - (-1 if i == j else 0)) < 1e-6 for i in range(3) for j in range(3))
 
+def _as_hkl_law(st, M):
+    """A twin matrix oriented to act on hkl: `M` itself when it is a point operation on hkl in this cell's metric, its
+    transpose when only that is (a matrix written for the direct axes). Neither exact — an approximate law — keeps
+    whichever is nearer; both exact, the matrix as written."""
+    Bd = B.cart_matrix(st); Bs = _transpose(_inv3(Bd)); Bsi = _inv3(Bs)
+    def misfit(A):
+        Mc = _mul(_mul(Bs, A), Bsi)
+        P = _mul(_transpose(Mc), Mc)
+        return max(abs(P[i][j] - (1.0 if i == j else 0.0)) for i in range(3) for j in range(3))
+    try:
+        Mt = _transpose(M)
+        return M if misfit(M) <= misfit(Mt) + 1e-6 else Mt
+    except Exception:
+        return M
+
+
 def check_twin(st, lines=None):
     """The twin law in the .res (TWIN + BASF) or the .cif's twin loop, judged in the cell's geometry and against the
     manuscript's words. Flags: a law that is the identity or a symmetry operation of the space group (no twin), a law
@@ -629,18 +704,14 @@ def check_twin(st, lines=None):
     if m and m['twin']:
         laws.append(('the .res TWIN', m['twin'][0]))
     items = st.block['items']
-    for tags, rows in st.block.get('loops') or []:
-        tags = [t.lower() for t in tags]
-        if '_twin_individual_twin_matrix_11' in tags:
-            for row in rows:
-                try:
-                    Mx = [[float(row[tags.index('_twin_individual_twin_matrix_%d%d' % (i, j))]) for j in (1, 2, 3)] for i in (1, 2, 3)]
-                except Exception:
-                    continue
-                same = lambda A, Bm: all(abs(A[i][j] - Bm[i][j]) <= 0.01 for i in range(3) for j in range(3))
-                if not same(Mx, [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) and not any(same(Mx, L) for _w, L in laws):
-                    laws.append(("the .cif's twin loop", Mx))
-            break
+    shown = {}                                                    # id(law) -> the matrix as the file prints it
+    for Mx in _twin_loop_laws(st):
+        same = lambda A, Bm: all(abs(A[i][j] - Bm[i][j]) <= 0.01 for i in range(3) for j in range(3))
+        # a twin loop's matrix is written for the axes by some programs (JANA) and for hkl by others: the cell decides —
+        # only one of the matrix and its transpose is a point operation on hkl unless both are (then they agree)
+        Mh = _as_hkl_law(st, Mx)
+        if not any(same(Mh, L) for _w, L in laws):
+            laws.append(("the .cif's twin loop", Mh)); shown[id(Mh)] = Mx
     if not laws:
         return recs
     text = ' '.join(t for _k, t in (lines or []))
@@ -651,7 +722,7 @@ def check_twin(st, lines=None):
             tl = twin_law(st, M)
         except Exception:
             continue
-        mtxt = '(' + '; '.join(' '.join(('%g' % x) for x in r) for r in M) + ')'
+        mtxt = '(' + '; '.join(' '.join(('%g' % x) for x in r) for r in shown.get(id(M), M)) + ')'
         axis_txt = ''
         if tl.get('axis_direct') or tl.get('axis_recip'):
             d = _fmt_dir(tl['axis_direct'], '[]'); r = _fmt_dir(tl['axis_recip'], '()')
@@ -775,7 +846,7 @@ STATEMENTS = [
     ('β', re.compile(r'(?:β|beta)\s*=\s*' + _NUM + r'\s*°'), '_cell_angle_beta', 'cell'),
     ('γ', re.compile(r'(?:γ|gamma)\s*=\s*' + _NUM + r'\s*°'), '_cell_angle_gamma', 'cell'),
     ('V', re.compile(r'\bV\s*=\s*' + _NUM + r'\s*Å'), '_cell_volume', 'cell'),
-    ('Z', re.compile(r'\bZ\s*=\s*(\d{1,3})\b'), '_cell_formula_units_z', 'int'),
+    ('Z', re.compile(r'\bZ\s*=\s*(\d{1,3})\b(?!\s*/)'), '_cell_formula_units_z', 'int'),                 # not 'Z = 1/3'
 ]
 _FINAL = re.compile(r'\bfinal\b|Crystal structure\s*:', re.I)
 _HEADED = re.compile(r'Crystal structure\s*:', re.I)      # a data form's item: it states the structure as it stands — unless the paragraph gives the quantity twice
@@ -797,6 +868,37 @@ _REFL_ANCHOR = re.compile(r'for\s+(\d{3,6})\s+(?:unique|independent|observed)?\s
 def _cif_num(st, tag):
     v = st.block['items'].get(tag)
     return (B._num(v), B._esd(v)) if v not in (None, '', '?', '.') else (None, None)
+
+
+def _own_cell_before(st, ctx):
+    """Is the cell statement nearest the end of `ctx` this structure's? True when its a / b / c / V is within 2 % of the
+    .cif's, False when it is another cell's, None when `ctx` states no cell."""
+    last = None
+    for name, rx, tag, how in STATEMENTS:
+        if how != 'cell' or name not in ('a', 'b', 'c', 'V'):
+            continue
+        cif = _cif_num(st, tag)[0]
+        if not cif:
+            continue
+        for m in rx.finditer(ctx):
+            try:
+                ok = abs(float(m.group(1)) - cif) <= 0.02 * cif
+            except (TypeError, ValueError):
+                continue
+            if last is None or m.start() > last[0]:
+                last = (m.start(), ok)
+    return last[1] if last else None
+
+
+_REFINE_WORDS = re.compile(r'\bR\s*1?\s*[=\[(]|\bwR|refine|reflections|goodness|\bGoF\b', re.I)
+
+
+def _is_gof(text, m):
+    """A bare 'S = 1.05' is the goodness of fit only among the refinement's numbers, and never when it is a ratio's
+    second term or carries a unit of composition."""
+    if text[max(0, m.start() - 1):m.start()] == ':' or re.match(r'\s*(?:wt|%|apfu|at\.|a\.p\.f\.u)', text[m.end():m.end() + 10], re.I):
+        return False
+    return bool(_REFINE_WORDS.search(text[max(0, m.start() - 150):m.end() + 80]))
 
 
 def check_numbers(st, lines):
@@ -829,6 +931,10 @@ def check_numbers(st, lines):
                     continue                                    # 'R indices (all data) R1 = …': the all-data row, matched by its own statement
                 if how == 'r' and name.startswith('wR2 (I') and re.search(r'\ball(?: data)?\b', text[max(0, m.start() - 60):m.start()], re.I):
                     continue
+                if name == 'Z' and kind != 'table' and _own_cell_before(st, (before + ' ' + text[:m.start()])[-400:]) is not True:
+                    continue                                    # a Z with no cell of this structure before it: an atomic number, a group's, a related mineral's, a comparison row
+                if name == 'GoF' and m.group(0)[:1] == 'S' and not _is_gof(text, m):
+                    continue                                    # 'S = 0.97 wt%', 'P:S = 0.42:0.41': sulfur, not the goodness of fit
                 key = (name, val)
                 if key in seen:
                     continue
@@ -855,6 +961,8 @@ def check_numbers(st, lines):
                     continue
                 if kind == 'table':
                     sev, why = 'flag', 'the table'
+                elif name == 'Z':
+                    sev, why = 'note', 'the cell statement'       # beside axes that are the .cif's: the formula unit the .cif counts is not the manuscript's
                 elif how == 'cell':
                     sev, why = 'note', 'the text (another determination?)'
                 else:

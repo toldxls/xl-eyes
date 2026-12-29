@@ -237,6 +237,24 @@ class Audit(unittest.TestCase):
             recs = dens(f, 'Dcalc = 4.100 g/cm3.')
             self.assertEqual([r['severity'] for r in recs], ['note'], recs)
 
+    def test_z_and_gof_only_of_this_structure(self):
+        """Z was read from any 'Z = n' — an atomic number, a group's formula unit, a comparison row — and a bare 'S = 0.85'
+        from a sulfur content. A Z counts beside a cell that is the .cif's;
+        a bare S among the refinement's numbers."""
+        st = B.Structure(self.cif)                                             # a = b = c = 8 Å, V = 512, Z = 1, GoF 1.130
+        def z(*paras):
+            return [r['text'] for r in CA.check_numbers(st, [('p', p) for p in paras]) if r['text'].startswith(('Z:', 'GoF:'))]
+        own = z('a = 8.000(1) Å, b = 8.000(1) Å, c = 8.000(1) Å, V = 512.0(1) Å3, Z = 2')
+        self.assertEqual(len(own), 1, own); self.assertIn('Z: the cell statement gives 2, the .cif 1 (_cell_formula_units_z)', own[0])
+        self.assertEqual(z('V = 512.0(1) Å3', 'Z = 2')[0][:40], own[0][:40])    # the header's own line, the cell in the line before
+        self.assertEqual(z('Iron (Z = 26), cobalt (Z = 27) and nickel (Z = 28) were looked for and not found.'), [])
+        self.assertEqual(z('Otherite is monoclinic, a = 11.204(3), b = 5.117(3), c = 9.330(2) Å, V = 526.1 Å3 (Z = 4).'), [])
+        self.assertEqual(z('The general formula of the group is AB2T3O10 (Z = 4).'), [])
+        self.assertEqual(z('a = 8.000(1) Å, V = 512.0(1) Å3, Z = 1/3'), [])
+        self.assertEqual(z('SO3 = 12.10 wt% and S = 0.85 wt% were allotted to the two sites.', 'A second grain with P:S = 0.55:0.45 is the same.'), [])
+        g = z('The refinement converged to R1 = 0.0312 for 512 reflections, wR2 = 0.0701 and S = 1.37.')
+        self.assertEqual(len(g), 1, g); self.assertIn('gives 1.37, the .cif 1.13', g[0])
+
     def test_audit_lines_and_checkcif(self):
         rep = os.path.join(self.tmp, 'r.txt')
         with open(rep, 'w', encoding='utf-8') as f:
@@ -253,6 +271,29 @@ class Audit(unittest.TestCase):
         out = CA.audit(self.cif, None, rep)
         self.assertTrue(any('H1 rides on O1' in ln for ln in out['lines']))
         self.assertTrue(any(ln.startswith('  CRITICAL PLAT965') for ln in out['lines']), out['lines'])
+
+    def test_level_a_and_b_alerts_are_named(self):
+        """A tally of 'A=14' beside '(no review-elevated alerts)' named none of them: each A and B alert is listed with its own words, up to four per code; the ones about an item the .cif leaves
+        out are counted in one line."""
+        text = ('PLAT971_ALERT_2_A Check Calcd Resid. Dens.  0.41Ang From Pb1     .       3.87 eA-3\n'
+                'PLAT972_ALERT_2_A Check Calcd Resid. Dens.  0.36Ang From Pb1     .      -3.95 eA-3\n'
+                + ''.join('PLAT971_ALERT_2_B Check Calcd Resid. Dens.  0.7%dAng From Te      .       2.1%d eA-3\n' % (k, k) for k in range(6)) +
+                'PLAT183_ALERT_1_A Missing _cell_measurement_reflns_used Value ....     Please Do !\n'
+                'PLAT881_ALERT_1_A No Datum for _diffrn_reflns_av_R_equivalents ...     Please Do !\n'
+                'PLAT029_ALERT_3_A _diffrn_measured_fraction_theta_full value Low .      0.712 Why?\n'
+                'PUBL005_ALERT_1_A _publ_section_abstract missing\n'
+                'PLAT313_ALERT_2_C Oxygen with Three Covalent Bonds (rare) ........         O4 Check\n')
+        res = CC.audit(CC.parse(text))
+        self.assertEqual((len(res['serious']), len(res['missing']), res['demoted']), (9, 2, 1))
+        L = CC.lines('r.pdf', res)
+        self.assertFalse(any('no review-elevated alerts' in ln for ln in L), L)
+        self.assertTrue(any(ln.startswith('  A        PLAT971   Check Calcd Resid. Dens. 0.41Ang From Pb1') and '3.87 eA-3' in ln for ln in L), L)
+        self.assertTrue(any(ln.startswith('  A        PLAT029') and '0.712' in ln for ln in L), L)
+        self.assertEqual(sum(1 for ln in L if ln.startswith('  B        PLAT971   Check')), 4, L)
+        self.assertTrue(any('PLAT971   … and 2 more of this alert' in ln for ln in L), L)
+        self.assertTrue(any(ln.startswith('  [missing items] 2 level-A/B alerts') and 'PLAT183, PLAT881' in ln for ln in L), L)
+        self.assertFalse(any('PLAT313' in ln for ln in L), L)                       # level C stays in the tally
+        self.assertIn('  (no review-elevated alerts)', CC.lines('r.pdf', CC.audit(CC.parse('PLAT313_ALERT_2_C Oxygen with Three Covalent Bonds\n'))))
 
 
 # a P-1 cell (two operators): a shared Fe/Mg site fixed by hand at 0.31 + 0.225 (partial, not over-occupied), a split O5A/O5B pair
@@ -308,6 +349,66 @@ class Occupancies(unittest.TestCase):
         self.assertFalse(any('BASF' in r['text'] for r in recs if r['severity'] == 'flag'))
         recs = CA.check_refinement(self.st, [('p', 'Nothing about it.')])
         self.assertTrue(any('does not mention twinning' in r['text'] for r in recs))
+
+
+class FlackNote(unittest.TestCase):
+    """A Flack parameter between 0.15 and 0.85 is a doubt only when no inversion twin was refined: refined as one, it is
+    the fraction of the inverted component."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cifflack_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def notes(self, items='', res='', loop=''):
+        cif = CIF.replace("_exptl_crystal_density_diffrn 1.9", "_exptl_crystal_density_diffrn 1.9\n" + items) \
+                 .replace('HKLF 4', res + '\nHKLF 4').replace('_shelx_res_file', loop + '_shelx_res_file')
+        path = os.path.join(self.tmp, 'f.cif')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(cif)
+        return [r['text'] for r in CA.check_refinement(B.Structure(path)) if 'Flack' in r['text']]
+
+    def test_no_twin_refined(self):
+        t = self.notes("_refine_ls_abs_structure_Flack 0.27(6)")
+        self.assertEqual(len(t), 1, t); self.assertIn('an inversion twin not modelled', t[0]); self.assertNotIn('another law', t[0])
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.03(4)"), [])
+
+    def test_refined_as_an_inversion_twin_is_silent_below_one_half(self):
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.38(5)", "TWIN\nBASF 0.38112"), [])
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.47(4)", "TWIN -1 0 0 0 -1 0 0 0 -1\nBASF 0.47231"), [])
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.5", "TWIN -1 0 0 0 -1 0 0 0 -1 2"), [])       # a perfect inversion twin, no BASF
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.33(5)\n_refine_ls_abs_structure_details 'Refined as an inversion twin.'"), [])
+
+    def test_the_inverted_component_the_larger_one(self):
+        t = self.notes("_refine_ls_abs_structure_Flack 0.71(2)", "TWIN\nBASF 0.70963")
+        self.assertEqual(len(t), 1, t); self.assertTrue(t[0].startswith('Flack parameter 0.71(2): refined as an inversion twin'), t)
+        self.assertIn('invert the model', t[0])
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.53(6)", "TWIN\nBASF 0.53"), [])               # within 3 s.u. of one half
+
+    def test_an_improper_law_whose_basf_is_the_flack_parameter(self):
+        t = self.notes("_refine_ls_abs_structure_Flack 0.81(1)", "TWIN 1 0 0 0 1 0 0 0 -1\nBASF 0.80914")
+        self.assertEqual(len(t), 1, t); self.assertIn('refined as an inversion twin', t[0])
+
+    def test_a_twin_with_no_basf_is_held_equal(self):
+        cif = CIF.replace('HKLF 4', 'TWIN -1 0 0 0 -1 0 0 0 -1 2\nHKLF 4')
+        path = os.path.join(self.tmp, 'nb.cif')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(cif)
+        t = [r['text'] for r in CA.check_refinement(B.Structure(path))]
+        self.assertTrue(any(x.startswith('the .res has a TWIN and no BASF: the 2 components are held equal (0.50 each)') for x in t), t)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(cif.replace('HKLF 4', 'BASF 0.28\nHKLF 4'))
+        self.assertFalse(any('no BASF' in r['text'] for r in CA.check_refinement(B.Structure(path))))
+
+    def test_the_twin_loop_holds_the_inversion(self):
+        loop = ("loop_\n_twin_individual_id\n_twin_individual_mass_fraction_refined\n" +
+                "".join("_twin_individual_twin_matrix_%d%d\n" % (i, j) for i in (1, 2, 3) for j in (1, 2, 3)) +
+                "1 0.61(2) 1 0 0 0 1 0 0 0 1\n2 0.39(2) -1 0 0 0 -1 0 0 0 -1\n")
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.39(2)", loop=loop), [])
+
+    def test_a_twin_by_another_law_does_not_settle_it(self):
+        t = self.notes("_refine_ls_abs_structure_Flack 0.26(8)", "TWIN 1 0 0 0 -1 0 0 0 -1\nBASF 0.58310")
+        self.assertEqual(len(t), 1, t); self.assertIn('an inversion twin not modelled', t[0]); self.assertIn('by another law', t[0])
 
 
 # a monoclinic P 1 21/c 1 cell (β = 100°) with a TWIN law in the .res, swapped per test
@@ -439,6 +540,22 @@ class TwinLaw(unittest.TestCase):
         # a reticular law: h -> -h, k -> -k, l -> h/2 + l maps half the lattice points onto lattice points
         self.assertEqual(CA.twin_law(st, [[-1, 0, 0], [0, -1, 0], [0.5, 0, 1]])['index'], 2)
 
+    def test_a_twin_loop_written_for_the_axes(self):
+        """A .cif twin loop (JANA) gives the matrix for the direct axes: read as acting on hkl it is no point operation, and
+        its axis came out in the wrong space — (201)* for a twofold about [201]."""
+        st = self._st('')
+        Mh = self._twofold_about(st, [2, 0, 1], direct=True)               # acts on hkl
+        Mt = CA._transpose(Mh)                                             # the same law written for the axes
+        self.assertEqual(CA._as_hkl_law(st, Mh), Mh)
+        got = CA._as_hkl_law(st, Mt)
+        self.assertTrue(all(abs(got[i][j] - Mh[i][j]) < 1e-9 for i in range(3) for j in range(3)))
+        tl = CA.twin_law(st, got)
+        self.assertEqual((tl['kind'], tl['axis_direct'], tl['exact']), ('twofold', [2, 0, 1], 'direct'))
+        # fifths are a twin index of 5 only when written exactly
+        tl = CA.twin_law(st, [[0.6, 0, 0.8], [0, -1, 0], [0.8, 0, -0.6]])
+        self.assertTrue(tl['rational']); self.assertEqual(tl['index'], 5)
+        self.assertFalse(CA.twin_law(st, [[0.6, 0, 0.7832], [0, -1, 0], [0.8, 0, -0.6]])['rational'])
+
     def test_findings(self):
         # the inversion in a centrosymmetric structure: not a twin law at all
         recs = CA.check_twin(self._st('TWIN -1 0 0 0 -1 0 0 0 -1 2'), [('p', 'The structure was refined as an inversion twin.')])
@@ -499,6 +616,14 @@ class SiteFormula(unittest.TestCase):
             self.assertTrue(any("manuscript's structural formula" in t and 'Mg 1.00 from the sites vs 2 in the formula' in t for t in texts), texts)
             f = CA.check_f000(st)
             self.assertEqual(len(f), 1); self.assertIn('F(000) 40 in the .cif vs 29 electrons from the sites', f[0]['text'])
+            # an electron-diffraction refinement: its F(000) is no count of electrons, and it has no X-ray transmission
+            for tag in ("_diffrn_radiation_probe electron", "_diffrn_radiation_type electron", "_diffrn_radiation_wavelength 0.0251"):
+                p2 = os.path.join(tmp, 'e.cif')
+                with open(p2, 'w', encoding='utf-8') as fh:
+                    fh.write(CIF.replace('_exptl_crystal_F_000 40', '_exptl_crystal_F_000 12.3\n' + tag))
+                se = B.Structure(p2)
+                self.assertTrue(CA.electron_data(se), tag); self.assertEqual(CA.check_f000(se), [], tag)
+            self.assertFalse(CA.electron_data(st))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
