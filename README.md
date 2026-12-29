@@ -793,40 +793,55 @@ comment to the editor cites them. `pxrd lines manuscript.pdf` says whether the f
 `pxrd lines manuscript.pdf "words to find"` gives the page and line the words stand on. The same is done for
 you elsewhere: on a numbered .pdf every note of `pxrd lint` ends with its place (`[p. 6, line 142]`), and the
 report of `pxrd proposal` gains a section listing where each flag stands. Spacing, a word broken at a line's
-end and the kind of dash are not held against a match; a bare number is placed only where it stands once (a
-band's position is also a year in the reference list). A published paper prints no line numbers, and for it a
-place is a page. The column is recognised by where it stands and how it counts — whole numbers clear of the
-text, sharing an edge, rising by one step — on at least two pages and four in ten of the pages of text, so a
-table whose first column counts 1, 2, 3 … is not mistaken for it (571 published papers: the two it found
-numbered are uncorrected proofs that are).
+end, the kind of dash and accents are not held against a match; a bare number is found as a whole number
+(`2.356` is not in `12.3567`) and placed only where it stands once (a band's position is also a year in the
+reference list). A published paper prints no line numbers, and for it a place is a page.
+
+The column is recognised by where it stands and how it counts — whole numbers clear of the text, sharing an
+edge, rising by one step, beside about as many lines of text as there are numbers — on three pages, or on two
+and four in ten of the pages of text. A two-column proof numbered in both margins keeps both columns, and a word
+takes the one on its side of the page. A table whose first column counts 1, 2, 3 … and a reference list numbered
+down its edge are not mistaken for it (1141 published papers: the four it calls numbered are uncorrected proofs
+that are). Where only every fifth line is numbered, the lines between are counted on the page's own lines of
+text, so a wider gap before a heading costs nothing; a footnote under the last numbered line, a table row or a
+figure's lettering is said to be `near` the closest number. On a numbered copy the other readers — the paper
+checks, the captions, the citations — are given the text without the margin numbers, which otherwise break a
+sentence in two wherever a line ends.
 
 **Language notes** (`pxrd lint`, and the lints section of `pxrd proposal` and of the Manuscript mode). A short,
 curated list — no spelling checker and no grammar engine: a small word written twice (`the the`, `in in`), an
 adverb set before a noun (`reasonably well agreement`), `well distinct`, `polyhedrons` / `tetrahedrons` for
 polyhedra / tetrahedra, `different than`, `comprised of`, and `relatively` before a comparative. One line a
-phrase, with how often it stands and where; the reference list is left out. They are notes and never Word
-comments. Each rule was kept only after it was measured on 571 published papers: the ones kept stand on 3 %
-of them or fewer and every match read was the form the rule names. Two were tried and left out: `data is / was`
-(128 papers — the verb's subject is usually another noun, "the density calculated from the data is 1.93") and
-an unhyphenated `single crystal data` (46 papers — a house style). In a .docx any word written twice counts; in
-a .pdf, where a table's cells run together (`Monoclinic Monoclinic`), only the small words do.
+phrase, with how often it stands and where. The reference list is left out — from its heading to the next
+caption or heading, so the tables and captions a manuscript sets after it are read again. They are notes and
+never Word comments. Each rule was kept only after it was measured on published papers (1141 at the last count):
+the ones kept stand on 4 % of them or fewer and nearly every match read was the form the rule names — a word
+printed twice turns up in one published paper in twenty-five. Two were tried and left out: `data is / was`
+(the verb's subject is usually another noun, "the density calculated from the data is 1.93") and an unhyphenated
+`single crystal data` (a house style). In a .docx any word written twice counts, a table's row being read cell
+by cell; in a .pdf, where a table's cells run together (`Monoclinic Monoclinic`), only the small words do. Two
+element symbols (`As As`), a compound and its word (`X-ray ray`) and a word before its own hyphenated form
+(`by by-products`) are not repeats.
 
 **Two structure models** (`pxrd compare a.cif b.cif [--tol Å] [--all]`). Two refinements of one mineral rarely
-share a setting, and their coordinate lists then look unrelated. The tool finds every way the axes of one can be
-laid on the lattice of the other (whole-number sums of its axes with the other cell's lengths within 4 % and
-angles within 3°; a cell that is a whole multiple of the other counts; both hands are tried), sets the origin on
-an atom of the rarest element, refines it on every pair, and reports: B's axes written on A's, the origin, how
-many atoms land on an atom of the same element within 0.5 Å with the rms and the largest distance, places held
-by another element in the other model, atoms only one model has, and the distance site by site. When the two
+share a setting, and their coordinate lists then look unrelated. The tool reduces each model to its primitive cell
+(so a C-centred description and a primitive one of the same lattice are compared as what they are), finds every
+way the axes of one can be laid on the lattice of the other (whole-number sums of its axes with the other cell's
+lengths within 4 % and angles within 3°; a cell that is a whole multiple of the other counts, up to eight times;
+both hands are tried), sets the origin on atoms of the three rarest elements in turn, refines it on every pair,
+and reports: B's axes written on A's — on the cells as the files give them — the origin, how many atoms land on
+an atom of the same element within 0.5 Å with the rms and the largest distance, places held by another element
+in the other model, atoms only one model has, and the distance site by site. The answer does not depend on which
+file is named first. Two models with no element in common are told so. When the two
 cells are not one lattice but share a mesh — the case of polytypes and stacking variants — it looks for the
 layer instead, on every mesh the two cells share: the thickest slab of one model that lies on the other along
 that mesh, either way up, with its thickness, the axis the layers are stacked along and the two layer repeats. A
 shared mesh may differ by up to 8° in its angle (two stackings relax their layer: rectangular in one model, a few
 degrees sheared in the other); the slab is then compared in fractions of its own mesh and the shear is said. When
 no layer is found, that is said of the meshes tried and the tolerance — not of the structures.
-Hydrogen is left out. Information only: nothing here is a finding. Checked by writing 212 structures from
+Hydrogen is left out. Information only: nothing here is a finding. Checked by writing 200 structures from
 the corpus's .cif files on other axes with another origin (doubled cells among them) and asking for them back —
-all found but one file whose own atom list overlaps itself — and by pairing 162 different structures, none of
+all found but one file whose own atom list overlaps itself — and by pairing 152 different structures, none of
 which was called one arrangement.
 
 Below the atoms, `pxrd compare` sets the two models' own evidence side by side: how far the cation bond-valence
@@ -839,40 +854,49 @@ is said.
 structure was refined against, usually unmerged, and they can say what the coordinates cannot — whether the
 symmetry the model was refined in is the crystal's:
 
-- **Rint** in the model's own Laue group, beside the value the .cif states.
+- **Rint** in the model's own Laue group, beside the value the .cif states. The list is first put on the model's
+  axes when the refinement read it through a matrix (the HKLF line of the embedded instructions).
 - **Every operation the lattice allows**, exact or nearly so (within 3 % in length and 8° in angle: a monoclinic
   cell with β near 90° nearly allows the orthorhombic two-folds), tested on the intensities — R between each
-  reflection and its image. An operation of the crystal gives an R like Rint; one that is not gives 0.5 or more.
-  That names the unique axis, and shows a symmetry the model does not use. For an operation the model lacks, the
-  model's own atoms are asked too: how many of them obey it.
+  reflection and its image. The search is made on the primitive cell, so a centred lattice's own operations (the
+  three-fold of a rhombohedral cell on hexagonal axes) are found as well. An operation of the crystal gives an R
+  like Rint; one that is not gives 0.5 or more. That names the unique axis, and shows a symmetry the model does
+  not use. For an operation the model lacks, the model's own atoms are asked too: how many of them obey it.
 - **Reflection conditions**: the classes a centring, a glide plane or a screw axis would forbid — are they absent?
-  Set against what the model's space group requires: a required class that is observed speaks against the group,
-  an absent class it does not require speaks for more symmetry.
+  Set against what the model's space group requires, worked out from its operators: a required class that is
+  observed speaks against the group, an absent class it does not require speaks for more symmetry. A class the
+  list does not hold at all is said to be not listed, not absent; and where the refined twin law lays allowed
+  reflections on a forbidden class, the intensity seen there is the twin's and is not held against the group.
 - **⟨|E² − 1|⟩**, with the two values it takes for centrosymmetric and non-centrosymmetric structures.
 - **A twin test from the model**: structure factors computed from the atoms (no anomalous scattering and no
   extinction, so this R1 is typically 1.4 times the refinement's), and for each lattice operation that is not the
-  model's the twin fraction that fits best and what it does to R1.
+  model's — both senses of a three-, four- or six-fold — the twin fraction that fits best and what it does to R1.
+  A law is named only when its fraction is above 5 % and it lowers R1 by a tenth or more; two laws that fit alike
+  are both given.
 
 All of it is information, nothing is refined, and a fraction fitted on fixed atoms is a sign to follow up. The twin
 test cannot see a twin by inversion (Friedel mates are joined; the Flack parameter is its measure) or a twin whose
 law is not a whole-number operation of the lattice (reticular and non-merohedral twins); HKLF 5 lists are described
 and not tested. Measured on the 129 corpus structures that embed a usable list: Rint agrees with the stated value
 within 0.01 on 117 of 128; of the 12 refined as twins by a whole-number law, the 10 with a second domain above 1 %
-are all found, with the published fraction; of the 96 refined with no twin law one is flagged — a list its own
-model does not reproduce, which the report says in so many words.
+are all found, with the published fraction; of the 96 refined with no twin law none is flagged.
 
 **Preferred orientation** (in `pxrd pxrdaudit`, and so in `pxrd proposal`). Plates that lie flat and needles that
 lie along the holder strengthen the reflections of one direction. The audit fits the observed intensities to the
 pattern computed from the .cif with the March–Dollase function — one number r and a direction chosen among the
-low-index planes — and writes a note when that fit gains much over the pattern as computed: 45 % of the misfit over
-at least 15 observed lines, or 25 % when the direction is one the text itself gives (the cleavage or flattening
-plane, the elongation), which the note quotes. A fit of this kind gains a little on any table (a median 15 % on
-Gandolfi and capillary data, which have none), which is why the bar stands that high. A note, never a comment.
+low-index planes — and writes a note when that fit gains much over the pattern as computed: half of the misfit over
+at least 15 observed lines, or a quarter when the direction is one the text itself gives (the cleavage or
+flattening plane, the elongation), which the note quotes. Each computed line is set against the observed line it
+lies nearest. A fit of this kind gains something on any table — up to 45 % on Gandolfi and capillary data, which
+have no preferred orientation by design — which is why the bar stands that high; a sentence saying the powder was
+measured that way, and not one denying it, keeps the note away. The direction is the best of the planes tried,
+and the note says so. A note, never a comment.
 
 **A plate or needle that absorbs strongly** (in `pxrd cifaudit`). Where the crystal's longest dimension is five
 times its shortest or more, a beam along the one is transmitted e times less than through the other or worse, and
-the correction is multi-scan, empirical or absent, the note gives both transmissions and the largest difference
-peak and hole. A correction computed from the crystal's faces is taken as having dealt with it.
+the correction is multi-scan, empirical or absent, the note names the shape (plate, blade, lath or needle, from
+all three dimensions), gives both transmissions and the largest difference peak and hole. A correction computed
+from the crystal's faces is taken as having dealt with it.
 
 The stated-bands section of the paper checks gained one information line: more ν1 uranyl bands stated than
 the structure has independent uranyl ions (it was said for a single ion only).

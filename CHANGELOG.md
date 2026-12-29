@@ -58,6 +58,54 @@ package version in `pyproject.toml`.
   and the report said there was no layer in common. The search now takes every mesh within 8°, compares the slab in
   fractions of its own mesh, names the shear and the axis the layers are stacked along — and a miss is said of the meshes
   tried, not of the structures. None of 128 pairs of unrelated corpus structures is called a layer in common.
+- **A short bond-valence table was held against the paper.** A table the reader took only part of (fewer rows than the
+  structure has anions) had its column sums compared with the few cells read, and the difference written as a finding.
+  The sums are now doubted only where the cells fall short of them, the line says how many do, and a table read in part
+  is said to be read in part. A row or column sum that stands exactly one cell above its cells is named as a lost
+  multiplicity mark, by its row or column label. The workbook written beside the check says the same as the check.
+- **`pxrd cifaudit`** — a .cif with two twin laws stopped the audit with a traceback; an improper twin law was read as an
+  inversion twin whatever it was (a mirror twin in a non-centrosymmetric group is not one); a sentence denying twinning was
+  read as stating it; 'the larger one' of two domains was said with no esd to say it on; a ratio, a site content or
+  'on the basis of' beside the letter S was read as a goodness of fit, and a Z from another sentence as the cell's; a twin
+  operation whose trace is not a whole number was given a kind. The crystal-shape note names a blade and a lath as well as
+  a plate and a needle, and prints the long-path transmission to two figures. checkCIF bookkeeping alerts are told from
+  real ones by a narrower rule, and an alert name keeps its dots.
+- **`pxrd pxrdaudit`, preferred orientation** — each computed line is set against the observed line it lies nearest (two
+  observed lines close together had shared one); the scale is the ratio of the sums; r is kept to 0.2–5; the bar on the fit
+  alone is half of the misfit, above every gain a randomised measurement showed; the note says the direction is the best
+  of the planes tried; 'cleavage was not observed', a twin plane, a crystal form and a glass fibre are no stated habit, and
+  'not ground with …' is no randomised measurement.
+- **`pxrd hkl`** — a list read through an HKLF matrix is put on the model's axes first (it had been tested on the wrong
+  axes); the lattice's operations are looked for on the primitive cell (a rhombohedral cell on hexagonal axes had none of
+  its three-folds); the conditions a space group requires are worked out from its operators and not from its symbol; a
+  class the list does not hold is 'not listed', not 'absent'; intensity a refined twin law lays on a forbidden class is
+  the twin's; the headline R1 is on the Laue-merged list; both senses of a three-, four- and six-fold are tried as twin
+  laws and two laws that fit alike are both named; a list with nothing readable in it is said so. Of 96 corpus structures
+  refined with no twin law none is now flagged (one was).
+- **`pxrd compare`** — a centred cell beside a primitive one of the same lattice was called another lattice (both are
+  reduced to their primitive cells first); the answer depended on which file was named first; a cell five or more times
+  the other was missed; a second element was required to match where the models share only one; atoms could be paired
+  twice over and a better pairing left unfound; two models with no element in common got an empty report; a cell with a
+  zero axis stopped with a traceback. Translations are printed as fractions, and a slab is said to be 'mirrored in the
+  plane of the layer' where it is.
+- **Line numbers** — a two-column proof numbered in both margins kept one column and gave the other half of the page wrong
+  lines; where only every fifth line is numbered the lines between were measured, not counted, and a footnote was given
+  the next page's number; a table's row counter and a numbered reference list were taken for line numbers; a number was
+  found inside a longer one ('2.356' in '12.3567'); a letter stored with a combining accent was never found; an unreadable
+  .pdf gave a traceback. On a numbered copy the other readers now get the text without the margin numbers.
+- **Language notes** — the reference list was cut at the first line reading 'References' (a table's column head), and
+  the captions and tables after the list were never read; a .docx table row was read as one sentence, so the same word in
+  two cells counted as a repeat; 'is is' after a symbol or a figure number was passed over; two element symbols, a
+  compound and its word, and a word before its own hyphenated form were counted.
+- **Evidence notes** — a hydrous mineral lost its water note when its formula sentence ran on after an abbreviation, when
+  no formula was introduced as such, or when the hydroxyl was written '(OH,F)'; a related mineral's water still reached
+  the note through the ideal formula. A valence the text gives an element is now said of the text, not of a formula that
+  writes none, and is read only from a sentence about the formula or the charges and never from a sum of sites.
+- **Paper checks** — two cells were called 'the same cell' on their axes alone; the angles and the volume now have their
+  say. A refractive index the paper computed from the Gladstone–Dale relation is no longer checked against that relation
+  as though it had been measured.
+- The dev script that keeps private folder names out of a corpus run read its list with a byte-order mark and matched a
+  name anywhere in a path.
 
 ## [0.25.0] — 2026-12-29
 
