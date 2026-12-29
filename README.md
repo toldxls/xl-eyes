@@ -819,8 +819,11 @@ an atom of the rarest element, refines it on every pair, and reports: B's axes w
 many atoms land on an atom of the same element within 0.5 Å with the rms and the largest distance, places held
 by another element in the other model, atoms only one model has, and the distance site by site. When the two
 cells are not one lattice but share a mesh — the case of polytypes and stacking variants — it looks for the
-layer instead: the thickest slab of one model that lies on the other along that mesh, either way up, with its
-thickness and the two layer repeats, or the plain statement that there is no such layer at that tolerance.
+layer instead, on every mesh the two cells share: the thickest slab of one model that lies on the other along
+that mesh, either way up, with its thickness, the axis the layers are stacked along and the two layer repeats. A
+shared mesh may differ by up to 8° in its angle (two stackings relax their layer: rectangular in one model, a few
+degrees sheared in the other); the slab is then compared in fractions of its own mesh and the shear is said. When
+no layer is found, that is said of the meshes tried and the tolerance — not of the structures.
 Hydrogen is left out. Information only: nothing here is a finding. Checked by writing 212 structures from
 the corpus's .cif files on other axes with another origin (doubled cells among them) and asking for them back —
 all found but one file whose own atom list overlaps itself — and by pairing 162 different structures, none of

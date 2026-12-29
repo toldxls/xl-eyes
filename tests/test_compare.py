@@ -79,6 +79,31 @@ def restack(st, along_a, path):
         f.write(P1_HEAD % (*cell, '\n'.join(rows)))
 
 
+def restack_sheared(st, along_a, shear, path):
+    """As `restack`, with the layer's own mesh sheared: b′ = b + shear·a, every atom keeping its fractions of the mesh
+    and its height — one layer, relaxed, stacked another way."""
+    OA = C._ortho(st.cell)
+    a, b, c = ([OA[r][k] for r in range(3)] for k in range(3))
+    n, _ = C._unit(C._cross(a, b))
+    b2 = [b[i] + shear * a[i] for i in range(3)]
+    c2 = [c[i] + along_a * a[i] for i in range(3)]
+    dot = lambda u, v: sum(x * y for x, y in zip(u, v)); norm = lambda u: math.sqrt(dot(u, u))
+    ang = lambda u, v: math.degrees(math.acos(dot(u, v) / (norm(u) * norm(v))))
+    cell = (norm(a), norm(b2), norm(c2), ang(b2, c2), ang(a, c2), ang(a, b2))
+    to_mesh = C._inverse([[a[r], b[r], n[r]] for r in range(3)])                # Cartesian -> (fraction of a, fraction of b, height)
+    back = C._inverse(C._ortho(cell))
+    # B's own Cartesian frame has a along x and b′ in the xy plane, as A's has a and b: the plane and its normal are shared
+    rows = []; k = 0
+    for s in st.sites:
+        for p in s.positions:
+            f1, f2, h = C._mul(to_mesh, C._mul(OA, [v % 1.0 for v in p]))
+            r = [f1 * a[i] + f2 * b2[i] + h * n[i] for i in range(3)]
+            x = C._mul(back, r); k += 1
+            rows.append('%s%d %s %.5f %.5f %.5f 1' % (s.element, k, s.element, x[0] % 1.0, x[1] % 1.0, x[2] % 1.0))
+    with open(path, 'w') as f:
+        f.write(P1_HEAD % (*cell, '\n'.join(rows)))
+
+
 class Compare(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='cmp_')
@@ -154,6 +179,29 @@ class Compare(unittest.TestCase):
         self.assertEqual(lay['mesh'][:2], (0, 1))                                   # the a × b mesh is the one in common
         text = '\n'.join(C.lines(res))
         self.assertIn('a layer in common', text); self.assertIn('one layer, stacked two ways', text)
+
+    def test_a_layer_whose_mesh_is_sheared_in_the_other_model(self):
+        # two stackings of one layer relax it: the mesh a × b is rectangular here and 5° off in the other model
+        b = os.path.join(self.tmp, 'shear.cif'); restack_sheared(self.st, 0.37, 0.115, b)
+        other = B.Structure(b)
+        self.assertGreater(abs(other.cell[5] - 90.0), 4.0)                          # past the tolerance two cells of ONE lattice are held to
+        res = C.compare(self.a, b)
+        self.assertNotEqual(res['relation'], 'lattice')
+        lay = res['layer']
+        self.assertIsNotNone(lay); self.assertEqual(lay['mesh'][:2], (0, 1))
+        self.assertEqual((lay['per_cell'], lay['cell_b']), (24, 24)); self.assertLess(lay['rms'], 0.02)
+        text = '\n'.join(C.lines(res))
+        self.assertIn('a layer in common', text); self.assertIn('sheared by', text); self.assertIn("stacked along B's c", text)
+
+    def test_no_layer_is_said_of_the_meshes_tried(self):
+        b = os.path.join(self.tmp, 'otherite.cif')
+        with open(b, 'w') as f:
+            f.write(OTHER.replace('_cell_length_c 11.218', '_cell_length_c 13.9'))     # shares a × b, the atoms are others
+        res = C.compare(self.a, b)
+        text = '\n'.join(C.lines(res))
+        self.assertNotIn('a layer in common:', text)
+        self.assertNotIn('not one layer', text)                                     # a miss is the search's, never a statement about the structures
+        self.assertTrue('no slab of B was found' in text or 'is not ruled out' in text, text)
 
     def test_a_setting_and_a_vector_as_words(self):
         self.assertEqual(C._vector((1, 0, 1)), 'a + c'); self.assertEqual(C._vector((0, -2, 0)), '−2b'); self.assertEqual(C._vector((-1, 1, 0)), '−a + b')

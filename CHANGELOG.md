@@ -52,6 +52,13 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+### Fixed
+- **`pxrd compare` — the layer two stackings share was looked for on too few planes.** A mesh counted as shared only
+  within 3° of angle, so a layer that is rectangular in one model and a few degrees sheared in the other was never tried,
+  and the report said there was no layer in common. The search now takes every mesh within 8°, compares the slab in
+  fractions of its own mesh, names the shear and the axis the layers are stacked along — and a miss is said of the meshes
+  tried, not of the structures. None of 128 pairs of unrelated corpus structures is called a layer in common.
+
 ## [0.25.0] — 2026-12-29
 
 ### Added

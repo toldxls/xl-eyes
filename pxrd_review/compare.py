@@ -18,16 +18,22 @@ Hydrogen is left out: it is the least well placed atom of either model and often
 of it — nothing here is a finding, and 'not one arrangement' means only that no setting tried puts the atoms on
 each other.
 
-Where the two cells are NOT one lattice but share a mesh — two lattice vectors of A with the lengths and the angle of
-two of B's axes — the models may be two stackings of one layer (polytypes, a stacking variant). Then the layer is
-looked for: B is laid on A along the shared mesh, an atom of the rarest element on its like, either way up, and the
-thickest slab of B is found in which nine atoms in ten lie on an atom of A. Its thickness, the atoms in it and how
-far they lie from A's are given beside the two models' layer repeats.
+Where the two cells are NOT one lattice but share a mesh — two lattice vectors of A with the lengths of two of B's
+axes and nearly their angle (`MESH_ANG_TOL`: the layer of one stacking may be the other's a little sheared) — the
+models may be two stackings of one layer (polytypes, a stacking variant). Then the layer is looked for on EVERY such
+mesh, since which plane the layers lie in is not known beforehand and a slab cut the wrong way mixes the units of two
+real layers: B is laid on A along the mesh, an atom of the rarest element on its like, either way up, and the
+thickest slab of B is found in which nine atoms in ten lie on an atom of A. Its thickness, the atoms in it and how far
+they lie from A's are given beside the two models' layer repeats, and a mesh that differs between them is said to be
+sheared. When no layer is found, that is said of the meshes tried and of the tolerance, never of the two structures.
 """
 import os, sys, math, argparse
 
 LEN_TOL = 0.04          # relative: an axis of one cell against the matching lattice vector of the other
 ANG_TOL = 3.0           # degrees
+MESH_ANG_TOL = 8.0      # degrees: a mesh two cells share, for the layer search — two stackings of one layer relax it (a
+                        # rectangular mesh in one model, the same mesh sheared 5° in the other), and the layer is then
+                        # compared in fractions of its own mesh, which takes the shear out
 SITE_TOL = 0.5          # Å: two atoms within this are one place
 VOL_TOL = 0.08          # relative: the cells' volumes against a whole ratio
 MAX_MULTIPLE = 8        # the largest whole ratio of volumes looked at
@@ -388,7 +394,7 @@ def match(st_a, st_b, tol=SITE_TOL):
     maps = [] if (k < 1 or k > MAX_MULTIPLE or abs(ratio - k) > VOL_TOL * k) else lattice_maps(cell_a, cell_b, k)
     if not maps:
         res['relation'] = 'cells' if (1 <= k <= MAX_MULTIPLE and abs(ratio - k) <= VOL_TOL * k) else 'volumes'
-        res['mesh'] = shared_mesh(cell_a, cell_b)
+        res['mesh'] = shared_mesh(cell_a, cell_b, ang_tol=MESH_ANG_TOL)
         res['layer'] = common_layer(cell_a, cell_b, atoms_a, atoms_b, res['mesh'], tol) if res['mesh'] else None
         return res
     res['relation'] = 'lattice'; res['maps'] = len(maps)
@@ -407,7 +413,7 @@ def match(st_a, st_b, tol=SITE_TOL):
         if got['whole']:
             break                                                 # every atom on an atom: no better setting to look for
     if best is None or len(best['pairs']) < PART * max(len(best['moved']), len(atoms_b)):
-        res['mesh'] = shared_mesh(cell_a, cell_b)                 # one lattice within the tolerances, another arrangement: a layer stacked another way can be that too
+        res['mesh'] = shared_mesh(cell_a, cell_b, ang_tol=MESH_ANG_TOL)                 # one lattice within the tolerances, another arrangement: a layer stacked another way can be that too
         res['layer'] = common_layer(cell_a, cell_b, atoms_a, atoms_b, res['mesh'], tol) if res['mesh'] else None
     if best is None:
         res['pairs'] = []; res['subs'] = []; res['moved'] = [(el, p, o, lab) for el, p, o, lab in atoms_a for _t in range(k)]
@@ -445,29 +451,46 @@ def _labels(atoms, idx, most=10):
     return ', '.join(items[:most]) + (' … and %d more sites' % (len(items) - most) if len(items) > most else '')
 
 
+def _mesh_angle(cell, G, u, v):
+    """The angle between two lattice vectors given by their whole coefficients, in degrees, and their lengths."""
+    dot = lambda p, q: sum(p[i] * G[i][j] * q[j] for i in range(3) for j in range(3))
+    nu, nv = math.sqrt(dot(u, u)), math.sqrt(dot(v, v))
+    return math.degrees(math.acos(max(-1.0, min(1.0, dot(u, v) / (nu * nv))))), nu, nv
+
+
 def _layer_lines(res, only_a_layer=False):
     """The shared mesh and the slab found along it, as lines. `only_a_layer`: say nothing unless a layer is found."""
-    out = []; B = res['b']
-    lay = res.get('layer'); cb = B.cell
+    out = []; A, B = res['a'], res['b']
+    lay = res.get('layer'); cb = B.cell; GA = _metric(A.cell)
     def mesh_words(i, j, u, v):
-        return "B's %s × %s (%.3f × %.3f Å, %.1f°) is A's (%s) × (%s)" % ('abc'[i], 'abc'[j], cb[i], cb[j], {(0, 1): cb[5], (0, 2): cb[4], (1, 2): cb[3]}[(i, j)], _vector(u), _vector(v))
+        ang_b = {(0, 1): cb[5], (0, 2): cb[4], (1, 2): cb[3]}[(i, j)]
+        ang_a, la, lb_ = _mesh_angle(A.cell, GA, u, v)
+        words = "B's %s × %s (%.3f × %.3f Å, %.1f°) is A's (%s) × (%s) (%.3f × %.3f Å, %.1f°)" % ('abc'[i], 'abc'[j], cb[i], cb[j], ang_b, _vector(u), _vector(v), la, lb_, ang_a)
+        if abs(ang_a - ang_b) >= 1.0:
+            words += ' — sheared by %.1f° between the two: the layers are compared in fractions of their own mesh' % abs(ang_a - ang_b)
+        return words
+    tried = '; '.join("B's %s × %s" % ('abc'[i], 'abc'[j]) for i, j, _p in res.get('mesh') or [])
     if lay:
         found = '%d of its %d atoms within %.2f Å of an atom of A of the same element, rms %.3f Å, largest %.3f Å (%s on %s)' % (
             lay['n'], lay['in_slab'], res['tol'], lay['rms'], lay['max'], lay['worst'][0], lay['worst'][1])
         how = 'laid on that mesh%s' % (', turned over' if lay['up'] < 0 else '')
         if lay['per_cell'] >= LAYER_SHARE * lay['cell_b']:
+            normal = 'abc'[3 - lay['mesh'][0] - lay['mesh'][1]]
             out.append('  a mesh in common: ' + mesh_words(*lay['mesh']))
             out.append("  a layer in common: %s, a slab of B %.1f Å thick lies on A — %s; it holds %d of the %d atoms of B's cell" % (how, lay['thick'], found, lay['per_cell'], lay['cell_b']))
-            out.append('  the layers repeat every %.2f Å in A and %.2f Å in B along the normal to the mesh; %s' % (
-                lay['d_a'], lay['d_b'], 'the slab runs over the whole of the stretch looked at (one repeat either way)' if lay['thick'] >= 1.8 * lay['d_b'] else
+            out.append("  the layers are stacked along B's %s and repeat every %.2f Å in A and %.2f Å in B along the normal to the mesh; %s" % (
+                normal, lay['d_a'], lay['d_b'], 'the slab runs over the whole of the stretch looked at (one repeat either way)' if lay['thick'] >= 1.8 * lay['d_b'] else
                 'outside the slab the atoms of B meet none of A: one layer, stacked two ways'))
         elif not only_a_layer:
             out.append('  a mesh in common: ' + mesh_words(*lay['mesh']))
-            out.append("  no layer in common: %s, the thickest slab of B that lies on A is %.1f Å — %s; that is %d of the %d atoms of B's cell, against a layer repeat of %.2f Å. "
-                       'The two models are not one layer stacked two ways at this tolerance (--tol widens it)' % (how, lay['thick'], found, lay['per_cell'], lay['cell_b'], lay['d_b']))
+            out.append("  no layer in common was found: %s, the thickest slab of B that lies on A is %.1f Å — %s; that is %d of the %d atoms of B's cell, against a layer repeat of %.2f Å. "
+                       'That is the best of the meshes tried (%s) at this tolerance (--tol widens it): a layer on another plane, or one more distorted, is not ruled out'
+                       % (how, lay['thick'], found, lay['per_cell'], lay['cell_b'], lay['d_b'], tried))
     elif not only_a_layer:
         for i, j, pairs in res.get('mesh') or []:
             out.append('  a mesh in common: %s — no slab of B was found lying on A along it' % mesh_words(i, j, *pairs[0]))
+        if not res.get('mesh'):
+            out.append('  no mesh in common either: no two lattice vectors of A have the lengths (within %g %%) and nearly the angle (within %g°) of two of B\'s axes' % (LEN_TOL * 100, MESH_ANG_TOL))
     return out
 
 
