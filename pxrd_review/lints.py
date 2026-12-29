@@ -12,8 +12,12 @@ weigh — none is a verdict:
   crossrefs a table or figure the text cites that has no caption (the one lint that is a flag: the
             document's own captions are the oracle), and a caption the text never cites (a note);
   evidence  a valence the formula assigns with no valence-sensitive method named; H2O / OH in the
-            formula with no O–H band, thermal analysis or water determination named.
-Each finding carries the sentence it comes from and an anchor for a Word comment.
+            formula with no O–H band, thermal analysis or water determination named;
+  language  a short list of usage slips a copy editor would change (a repeated word, 'polyhedrons',
+            'comprised of', 'different than', an adverb set before a noun) — one line a phrase, with
+            how often it stands and where.
+Each finding carries the sentence it comes from and an anchor for a Word comment. For a .pdf that prints
+line numbers in its margin (a journal's review copy) each finding ends with its page and line.
 """
 import os, re, sys, argparse
 
@@ -307,6 +311,92 @@ def evidence(text):
         out.append(('evidence: the formula carries H2O or OH and the text names no O–H band, thermal analysis, water determination or difference calculation as its evidence', 'H2O'))
     return out
 
+# ----------------------------------------------------------------------------- language
+#
+# A short, curated list — no spelling checker, no grammar engine. Each rule is a form that is wrong or unidiomatic
+# wherever it stands, so it needs no sentence analysis and fires on nothing else; a rule that needed judgement to
+# apply is not here. (rule, pattern, what to say — {0} is the words matched, {1}… the pattern's groups.) Notes, all.
+_HEDRA = {'poly': 'polyhedra', 'tetra': 'tetrahedra', 'octa': 'octahedra', 'hexa': 'hexahedra', 'dodeca': 'dodecahedra', 'icosa': 'icosahedra'}
+LANGUAGE = [
+    ('adverb before a noun', re.compile(r'\b(?:reasonably|fairly|quite|relatively|very)\s+well\s+(correlation|agreement|consistency)\b', re.I),
+     "‘well’ is an adverb and stands before a noun here: ‘good {1}’"),
+    ('well distinct', re.compile(r'\bwell\s+distinct\b', re.I), "‘clearly distinct’, or ‘distinct’ alone, is the usual form"),
+    ('plural', re.compile(r'\b(poly|tetra|octa|hexa|dodeca|icosa)hedrons\b', re.I), None),          # the message names the plural
+    ('different than', re.compile(r'\bdifferent\s+than\b', re.I), "‘different from’ is the usual form"),
+    ('comprised of', re.compile(r'\bcompris(?:ed|es|e)\s+of\b', re.I), "‘comprise’ takes no ‘of’: ‘composed of’, or ‘comprises’"),
+    ('relatively + comparative', re.compile(r'\brelatively\s+(smaller|larger|higher|lower|greater|bigger|weaker|stronger|shorter|longer|broader|narrower)\b', re.I),
+     "‘relatively’ before a comparative says the comparison twice: the plain adjective, or ‘{1}’ alone"),
+]
+# Measured on 571 published papers before it was kept: the six rules above stand on 2 % of them or fewer and every match
+# read was the form it names. Two rules were tried and left out — 'data is / was' (128 papers: the verb's subject is
+# usually another noun, 'the density calculated from the data is 1.93') and an unhyphenated 'single crystal data' (46
+# papers: a house style, not a slip).
+#
+# A word written twice. In a .pdf's text a table's cells run together ('Monoclinic Monoclinic', 'Pfg Pfg'), so there only
+# the small words a sentence is built from count — they are what a hand doubles ('the the', 'of of') and no table repeats
+# them. In a .docx, read paragraph by paragraph and cell by cell, any word of three letters or more counts, in one case
+# ('Structure structure' is a heading run into its text); 'that that' and 'had had' are English.
+_SMALL = ('the|of|in|to|is|it|at|on|an|we|be|or|as|by|if|and|for|are|was|were|with|from|this|these|those|which|has|have|not|can|also|than|but|its|their|'
+          'been|into|both|each|such|may|our|there|then|when|where|while|between|within')
+_DOUBLED_SMALL = re.compile(r'\b(%s)\s+\1\b' % _SMALL)
+_DOUBLED_ANY = re.compile(r'\b([A-Za-z]{3,})\s+\1\b')
+_DOUBLED_OK = {'that', 'had'}
+
+
+def language_hits(text, cells=False):
+    """[(start, end, rule, message)] — every place a language rule matches in one text, in order. `cells`: the text is
+    a .pdf page's, where table cells run together — only a small word written twice counts as a repeated word."""
+    out = []
+    for rule, rx, msg in LANGUAGE:
+        for m in rx.finditer(text):
+            if rule == 'plural':
+                say = "the plural in crystallographic use is ‘%s’" % _HEDRA[m.group(1).lower()]
+            else:
+                say = msg.format(m.group(0), *[g.lower() if g else '' for g in m.groups()])
+            out.append((m.start(), m.end(), rule, say))
+    found = {m.span(): m for m in _DOUBLED_SMALL.finditer(text)}
+    if not cells:
+        found.update((m.span(), m) for m in _DOUBLED_ANY.finditer(text))
+    for (s, e), m in found.items():
+        if m.group(1).lower() in _DOUBLED_OK or m.group(1).isupper():
+            continue
+        w = re.escape(m.group(1))
+        if re.search(r'\d\W*\Z', text[max(0, s - 6):s]) or re.match(r'\s+%s\b' % w, text[e:]) or re.search(r'\b%s\s+\Z' % w, text[max(0, s - len(m.group(1)) - 4):s]):
+            continue                                              # 'to' between a table's numbers ('0.005 to to 0.014'), a word three times over: a table's column
+        out.append((s, e, 'repeated word', 'the word is written twice'))
+    return sorted(out)
+
+
+def language(units, cells=False):
+    """[(message, anchor)] — the language notes over `units` = [(text, where)]: `where(start)` gives the place of a
+    character of that text as words ('p. 6, line 142') or is None; `cells` as for `language_hits`. One line a phrase: the words as first written, what
+    is usual instead, how often they stand and (where the document has places) where."""
+    seen = {}
+    for text, where in units:
+        for s, e, rule, say in language_hits(text, cells):
+            words = re.sub(r'\s+', ' ', text[s:e])
+            hit = seen.setdefault((rule, words.lower()), {'words': words, 'say': say, 'n': 0, 'at': []})
+            hit['n'] += 1
+            if where:
+                at = where(s)
+                if at and at not in hit['at']:
+                    hit['at'].append(at)
+    out = []
+    for hit in seen.values():
+        at = hit['at']
+        tail = (' — ' + '; '.join(at[:4]) + ('; and %d more' % (len(at) - 4) if len(at) > 4 else '')) if at else ''
+        out.append(('language: ‘%s’ — %s%s%s' % (hit['words'], hit['say'], ' (%d times)' % hit['n'] if hit['n'] > 1 else '', tail), hit['words']))
+    return out
+
+
+def _pdf_places(path):
+    """The pages of a .pdf with their line numbers (`line_numbers.Lines`), or None when they cannot be read."""
+    try:
+        from pxrd_review import line_numbers as LN
+        return LN.Lines(path)
+    except Exception:
+        return None
+
 
 def lint(path):
     """The lint families over a .docx or .pdf: {'findings': [(message, anchor)], 'flags': [(message, anchor)], 'lines': [...]} —
@@ -326,7 +416,32 @@ def lint(path):
         text = PE.text_of(path)                               # one folded line: the band and laser sentences
         raw = C.pdf_text(path) or text                        # the page's lines kept: a caption starts one
         paras = re.split(r'\n\s*\n|\n(?=\s*(?:Table|Figure|Fig\.)\s*S?\d)', raw, flags=re.I); notes = None
-    found = [(m, a, 'note') for m, a in spectro(text) + notation(paras, notes) + evidence(text)] + crossrefs(paras, docx=path.lower().endswith('.docx'))
+    is_docx = path.lower().endswith('.docx')
+    L = None if is_docx else _pdf_places(path)
+    if is_docx:
+        units = [(p, None) for p in paras]
+        for i, p in enumerate(paras):                             # the reference list is its authors' and its journals' wording
+            if _REFS_HEAD.match(p):
+                units = units[:i]; break
+    elif L is not None:
+        from pxrd_review import line_numbers as LN
+        units = []
+        for pg in L.pages:
+            body = pg.text if pg.refs_at is None else pg.text[:pg.refs_at]
+            units.append((body, (lambda i, pg=pg: LN.place((pg.number,) + pg.line_at(i)))))
+            if pg.refs_at is not None:
+                break
+    else:
+        units = [(text, None)]
+    found = [(m, a, 'note') for m, a in spectro(text) + notation(paras, notes) + evidence(text)] + crossrefs(paras, docx=is_docx)
+    if L is not None and L.numbered:                              # a review copy: each finding gains the page and line of what it is about
+        from pxrd_review import line_numbers as LN
+        placed = []
+        for m, a, s in found:
+            at = LN.where(L, [a] if a else [])
+            placed.append((m + (' [%s]' % at if at else ''), a, s))
+        found = placed
+    found += [(m, a, 'note') for m, a in language(units, cells=not is_docx)]
     head = 'Lints — %s' % os.path.basename(path)
     return {'findings': [(m, a) for m, a, _s in found], 'flags': [(m, a) for m, a, s in found if s == 'flag'],
             'lines': [head] + (['  ' + ('' if s == 'flag' else 'note: ') + m for m, _a, s in found] or ['  nothing to report'])}

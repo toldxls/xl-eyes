@@ -7,7 +7,7 @@ annotated COPY of the manuscript (the source is never touched):
   .cif audit     cif_audit — riding H, the refinement numbers, the stated density, site labels; the checkCIF report;
   powder table   pxrd_audit — the cell behind dcalc, omitted lines, Icalc, dobs;
   composition    paper_extract.check_paper — the analysis against the formula, the ideal wt%, Gladstone–Dale, the cell;
-  lints          lints — spectroscopy and notation.
+  lints          lints — spectroscopy, notation and language.
 Flags are written into the copy as Word comments on the text they concern (a finding with no place in the
 text stays in the report); notes go to the report only. Outputs: review_out/<stem>_proposal_report.txt and
 review_out/<stem>_proposal.docx. The manuscript is read locally; nothing leaves the machine.
@@ -228,6 +228,18 @@ def review(target, cif=None, checkcif=None, out_dir=None, annotate_copy=True, qu
             flags.append((msg, [anchor] + _quoted(msg)))
     except Exception as e:
         section('lints', ['could not run (%s)' % str(e)[:100]])
+    # -- a review copy that prints line numbers: where each flag stands, to cite in a comment (a .pdf takes no Word comments)
+    if is_pdf and flags:
+        try:
+            from pxrd_review import line_numbers as LN
+            L = LN.Lines(docx)
+            if L.numbered:
+                where = []
+                for msg, anchors in flags:
+                    where.append('%s — %s' % (LN.where(L, anchors) or 'no place found', msg if len(msg) <= 150 else msg[:149] + '…'))
+                section("where the flags stand (the manuscript's own line numbers)", where)
+        except Exception as e:
+            section('line numbers', ['could not run (%s)' % str(e)[:100]])
     # -- the annotated copy first, so the report can say how many flags it holds
     n = 0; unplaced = []
     copy = os.path.join(out_dir, stem + '_proposal.docx')
