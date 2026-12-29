@@ -462,6 +462,34 @@ class PaperTableConventions(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_sums_of_a_table_read_from_a_pdf_text_layer(self):
+        """A printed sum the cells as read do not give is the reading's when a lost ×n mark explains it (the sum a whole
+        multiple of what the cells add to, or most sums of that kind failing). In a .docx or a workbook the table is read
+        exactly and its arithmetic stands, as before."""
+        tmp = tempfile.mkdtemp(prefix='bv_')
+        try:
+            cif = _write(tmp, 'hydrate.cif', HYDRATE_H)
+            st = B.Structure(cif); P = B.Params(prefer='bo')
+            result, anion_sum, cells, _ = B.compute(st, P)
+            ca_ow = next(s for (an, cat), lst in cells.items() if an == 'OW1' and cat == 'Ca1' for s, _, _ in lst)
+            tripled = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (6 * ca_ow)], ['Σ', '%.2f' % ca_ow, '']]   # 'Σ = 6 × the cell': a ×6 the text lost (×3 would pass as the hydroxyl's own H)
+            exact = B.check_bvs_table(st, result, cells, anion_sum, [tripled], 'test')
+            self.assertTrue(any('but its row adds to' in x and '[unverified]' not in x for x in exact), exact)
+            rec = []
+            text = B.check_bvs_table(st, result, cells, anion_sum, [tripled], 'test', text_layer=True, record=rec)
+            self.assertFalse(any('but its row adds to' in x for x in text), text)
+            self.assertTrue(any('printed sums do not follow from the cells as read' in x and x.endswith('[unverified]') for x in text), text)
+            self.assertFalse(any(str(r.get('why') or '').startswith('ARITHMETIC') and r['status'] == 'differs' for r in rec), rec)
+            # a little short of the printed sum: still a possible lost mark — a doubt with its cause; over it: no lost mark, it stands
+            short = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (ca_ow + 0.20)], ['Σ', '%.2f' % ca_ow, '']]
+            got = B.check_bvs_table(st, result, cells, anion_sum, [short], 'test', text_layer=True)
+            self.assertTrue(any('but its row adds to' in x and x.endswith('did not reach the text [unverified]') for x in got), got)
+            over = [['Atom', 'Ca1', 'Σ'], ['OW1', '%.2f' % ca_ow, '%.2f' % (ca_ow - 0.10)], ['Σ', '%.2f' % ca_ow, '']]      # the cell is right; the printed Σ is under it
+            got = B.check_bvs_table(st, result, cells, anion_sum, [over], 'test', text_layer=True)
+            self.assertTrue(any('but its row adds to' in x and '[unverified]' not in x for x in got), got)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_sum_may_include_the_hydroxyl_hydrogen(self):
         tmp = tempfile.mkdtemp(prefix='bv_')
         try:

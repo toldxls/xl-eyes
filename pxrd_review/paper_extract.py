@@ -7610,7 +7610,7 @@ def _swap_valence(lines, bad, st, cif, ex, text, P, grp, sites, B, key, inferred
                     if grp[0].get('kind') == 'sites':
                         ln2 = B.check_bvs_sites(st2, rk[0], rk[1], grp, B.PARAM_NAMES[key], compare_anions=False)
                     else:
-                        ln2 = B.check_bvs_table(st2, rk[0], rk[2], rk[1], [t['rows'] for t in grp], B.PARAM_NAMES[key], compare_anion_sums=False)
+                        ln2 = B.check_bvs_table(st2, rk[0], rk[2], rk[1], [t['rows'] for t in grp], B.PARAM_NAMES[key], compare_anion_sums=False, text_layer=True)
                 except Exception:
                     continue
                 still = [x for x in ln2 if _cell_devs(x) and _cell_devs(x)[1] == cat]
@@ -7720,7 +7720,7 @@ def bv_check_paper(path, cif, ex, text=None, structure=None, inferred=None, anio
                                                   compare_anions=not rk[3] and structure is None and anion_sums)
                     else:
                         lines = B.check_bvs_table(st, rk[0], rk[2], rk[1], [t['rows'] for t in grp], B.PARAM_NAMES[key],
-                                                  compare_anion_sums=structure is None and anion_sums)
+                                                  compare_anion_sums=structure is None and anion_sums, text_layer=not path.lower().endswith('.docx'))
                     all_lines[(key, u6, gi)] = lines
                     hits = [re.search(r'(\d+) cells compared, (\d+) disagree', ln) for ln in lines]
                     n = sum(int(m.group(1)) for m in hits if m); bad = sum(int(m.group(2)) for m in hits if m)
