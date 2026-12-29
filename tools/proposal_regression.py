@@ -1,10 +1,10 @@
 """Private regression of `pxrd proposal`: run it on the fixture folder $PXRD_PROPOSAL_FIXTURES and check the
-report against `proposal_expected.json` kept THERE (never in this repo — the fixtures are unpublished
-manuscripts). Two shapes:
+report against `proposal_expected.json` kept THERE (never in this repo — the fixtures are
+private). Two shapes:
   one case   {"manuscript": "x.docx", "cif": "x.cif", "checkcif": "x.pdf", "present": [...], "absent": [...], "comments_min": n}
   several    {"cases": [ {the same keys, plus "name"}, ... ]}   — one line of results per case
 Each "present" / "absent" entry is a plain substring of the report text. A .pdf manuscript gets a report and no copy.
-A second file, `memo_expected.json`, is read the same way when it exists (the folder's review memo as the answer key).
+A second file, `memo_expected.json`, is read the same way when it exists.
 
     PXRD_PROPOSAL_FIXTURES=/path/to/folder python3 tools/proposal_regression.py
 """

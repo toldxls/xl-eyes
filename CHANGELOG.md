@@ -18,7 +18,7 @@ package version in `pyproject.toml`.
 | [0.16.0](#0160--2026-10-09) | 9 Oct | Spectroscopy: `pxrd spectro` recomputes the distances a paper credits to Bartlett & Cooney or Libowitzky from its own bands and sets the formula beside them; `pxrd spectrum` and the GUI's spectrum window import, clean and fit a Raman / infrared spectrum — or trace one off a figure; `pxrd bands` is a band library: for a chemistry the bands expected of it, for a band what it is expected to be in that chemistry — its ranges measured on a RRUFF Raman library, and a RRUFF spectrum pulled up beside yours; an adversarial review's ten fixes; the window tidied |
 | [0.15.2](#0152--2026-09-30) | 30 Sep | GUI: the Mindat pane's lists are navigable — a species name opens its record, ‹ back returns to the list, a record's group name opens the group |
 | [0.15.1](#0151--2026-09-30) | 30 Sep | GUI: the Mindat & cross-source pane looks up any species or group from the local snapshot and filters species by element on a periodic table; formulas in the pane's group list no longer break mid-token |
-| [0.15.0](#0150--2026-09-30) | 30 Sep | The manuscript review reads a `.pdf` proposal whole (report only); a memo-driven regression; `pxrd paper --check` reads the analytical table's s.d. and count of analyses under their own headers, 2V in every place it is stated (against itself, the indices, and a comparison table's own column), the site-scattering table (the population's electrons vs the calculated column, refined vs calculated, the .cif's site vs the refined value) and the prose electron counts; `pxrd cifaudit` recomputes μ from the sites at Mo Kα; the under-bonded O, absolute Tmin, prism-as-plane, missing compatibility index and 'twinning not observed' rules |
+| [0.15.0](#0150--2026-09-30) | 30 Sep | The manuscript review reads a `.pdf` proposal whole (report only); a second private regression; `pxrd paper --check` reads the analytical table's s.d. and count of analyses under their own headers, 2V in every place it is stated (against itself, the indices, and a comparison table's own column), the site-scattering table (the population's electrons vs the calculated column, refined vs calculated, the .cif's site vs the refined value) and the prose electron counts; `pxrd cifaudit` recomputes μ from the sites at Mo Kα; the under-bonded O, absolute Tmin, prism-as-plane, missing compatibility index and 'twinning not observed' rules |
 | [0.14.0](#0140--2026-09-30) | 30 Sep | The rest of the manuscript review's list: `pxrd lint` cross-references (a cited table or figure with no caption) and evidence notes; `pxrd paper --check` charge balance of the empirical formula, the analytical table's own arithmetic (mean vs range, Samuelson's bound), dominance within the scatter site by site, the parameter set a table follows vs the one cited; `pxrd cifaudit` occupancies from the `.res`, a refinement triage, the twin law in the cell's geometry, the formula the sites give and F(000); `pxrd bv` oxygens whose sums disagree with their names; the Manuscript list sorts; a local review's four fixes |
 | [0.13.0](#0130--2026-09-30) | 30 Sep | The manuscript side: `pxrd bv --table` reads symmetry codes and hydrogen-bond tables against the .cif, `pxrd cifaudit` / `pxrd checkcif` audit the .cif against its manuscript and report, `pxrd powder` computes the pattern from the .cif and `pxrd pxrdaudit` sets the manuscript's table against it, the ideal formula's wt% and every stated compatibility index are checked, `pxrd lint` and `pxrd proposal` (one annotated copy from every check); the entry reflection-list checks flag only strong lines or a mistyped d, and an HKLEd-flagged multiple is not a dropped index; the first-shell cut in bond-valence sums |
 | [0.12.2](#0122--2026-09-23) | 23 Sep | `pxrd update` and the chip's Pull now no longer restart the tool when the pull changed nothing: HEAD is compared before and after, "already up to date" keeps the tool running |
@@ -1025,11 +1025,11 @@ wrap at chemistry, not mid-token.
   inside a subscript or superscript.
 
 ## [0.15.0] — 2026-09-30
-**The proposal review on a `.pdf`, and the readers a review memo asked for.** A proposal that comes as a .pdf gets the whole
-review as one report; a memo-driven private regression is the recall gate for the manuscript checks. New readers, each
+**The proposal review on a `.pdf`, and new readers for it.** A proposal that comes as a .pdf gets the whole
+review as one report; a second private-fixture regression is the recall gate for the manuscript checks. New readers, each
 gated on the corpus by hand: the analytical table's s.d. and count of analyses, 2V in every place a paper states it (and
 the column a comparison table gives it), the site-scattering table against its own arithmetic and the .cif, the prose
-electron counts, μ from the sites. Gates: 609 unit tests, the regression suite, both private manuscript regressions, and
+electron counts, μ from the sites. Gates: 609 unit tests, the regression suite, both private-fixture regressions, and
 whole-corpus A/Bs with no reader status changed.
 
 ### Added
@@ -1037,9 +1037,9 @@ whole-corpus A/Bs with no reader status changed.
   whole review — references, the bond-valence table against the .cif, the .cif audit (its numbers and density read
   from the text as prose, notes unless anchored), the powder table, the paper checks, the lints — as one report; no
   copy is annotated (a .pdf takes no Word comments) and the docx-only table checks (symmetry codes, site labels) are
-  left out. `tools/proposal_regression.py` runs several cases from one folder and reads a second answer key,
-  `memo_expected.json` — a folder's review memo as the oracle.
-- **From the memo regression**: an under-bonded plain O is reported as information even where the structure assigns no
+  left out. `tools/proposal_regression.py` runs several cases from one folder and reads a second expectations file,
+  `memo_expected.json`, when the folder has one.
+- **From that regression**: an under-bonded plain O is reported as information even where the structure assigns no
   hydrogen (`pxrd bv`); a Gaussian or analytical correction whose Tmin lies below exp(−2 μ dmax) — a path no crystal
   of that size has — is a flag, and one flatter than the crystal's shape allows a note (`pxrd cifaudit`); a prism or
   elongation direction written as a plane, '(100)', is a notation note; a paper with refractive indices and no
@@ -1095,7 +1095,7 @@ charge balance, the `.res` occupancies and a refinement-quality triage, the twin
 their names, the parameter set a table follows against the one it cites, the analytical table's own arithmetic,
 species-defining dominance within the scatter, the formula the sites give and F(000), evidence lints, and a sortable
 manuscript list in the GUI — then a local adversarial review of all of it (four defects fixed). Gates: 598 unit tests,
-the regression suite, the private manuscript regression and a corpus tally read by hand for every new red line.
+the regression suite, the private-fixture regression and a corpus tally read by hand for every new red line.
 
 ### Added
 - **`pxrd lint`: table and figure cross-references** (`lints.crossrefs`). A table or figure the text cites that has no
@@ -1199,7 +1199,7 @@ and hydrogen-bond tables, the .cif against its manuscript and its checkCIF repor
 the manuscript's table against it, the ideal formula's wt% and every stated compatibility index, spectroscopy and
 notation lints, and `pxrd proposal` to run them all into one annotated copy — plus a recalibration of the entry
 reflection-list checks (a weak line is a note; an HKLEd-flagged multiple is not a dropped index) and the first-shell
-cut in the bond-valence sums. Gates: the unit suite, the regression suite, the private manuscript regression and
+cut in the bond-valence sums. Gates: the unit suite, the regression suite, the private-fixture regression and
 corpus A/Bs for every rule (numbers in each entry below).
 
 ### Added

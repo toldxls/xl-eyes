@@ -39,8 +39,28 @@ import corpus_paper_extract as CPE
 MIN_PAPERS = 8                                       # a window with fewer papers behind it is not shipped
 MIN_PAPERS_TECH = 12                                 # … and one of a single technique needs more: at 8–10 papers the Raman or the
                                                      # infrared half of a bin was the noisier window, not the sharper one
-EXCLUDE = re.compile(r'CNMNC|proposal|review_out|pxrd-review'            # unpublished work, the tool's own output and its bundles …
-                     r'|(?:^|[\\/])M\d{4}(?!\d)[^\\/]*[\\/]', re.I)         # … and a folder named by a memo number alone ('M1234', 'M1234 notes')
+PRIVATE_NAMES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.private_names')
+
+
+def private_names():
+    """The names of the keeper's own folders of unpublished work, which no public file spells out: one a line in the
+    git-ignored `.private_names` beside the repository's other local settings, and any in $PXRD_PRIVATE_NAMES
+    (separated by commas). A path that carries one never feeds a shipped file."""
+    names = [n.strip() for n in (os.environ.get('PXRD_PRIVATE_NAMES') or '').split(',')]
+    try:
+        with open(PRIVATE_NAMES_FILE, encoding='utf-8') as f:
+            names += [ln.strip() for ln in f if not ln.lstrip().startswith('#')]
+    except OSError:
+        pass
+    return [n for n in dict.fromkeys(names) if n]
+
+
+def _exclude(names=()):
+    return re.compile('|'.join([re.escape(n) for n in names] + [r'proposal|review_out|pxrd-review'])     # unpublished work, the tool's own output and its bundles …
+                      + r'|(?:^|[\\/])M\d{4}(?!\d)[^\\/]*[\\/]', re.I)                                 # … and a folder named by a memo number alone ('M1234', 'M1234 notes')
+
+
+EXCLUDE = _exclude(private_names())
 WINDOW_MODES = {1, 2, 3, 4}                          # the numbered modes of a polyatomic group …
 WINDOW_EXTRA = {('OH', 'stretch'), ('H2O', 'bend'), ('H2O', 2)}          # … and the two water / hydroxyl bands every hydrated mineral has
 PCTS = (5, 25, 50, 75, 95)

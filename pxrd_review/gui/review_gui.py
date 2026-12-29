@@ -2343,7 +2343,7 @@ def api_tb_state():
     pdfs = [{'key': k, 'name': k, 'mtime': _mtime(v)} for k, v in sorted((MS.get('pdfs') or {}).items(), key=lambda kv: kv[0].lower())]
     pdfs += [{'key': k, 'name': os.path.basename(v), 'mtime': _mtime(v)} for k, v in sorted(MS['files'].items(), key=lambda kv: kv[0].lower())
              if v.lower().endswith('.docx')]                                              # a manuscript .docx is a paper too
-    subs = _tb_subfolders(MS['folder']) if MS['folder'] and not (cifs or data) else []   # a parent of proposal folders (memos only, say)
+    subs = _tb_subfolders(MS['folder']) if MS['folder'] and not (cifs or data) else []   # a parent folder with nothing but documents at its top
     return jsonify({'folder': MS['folder'], 'cifs': cifs, 'data': data, 'outputs': outputs, 'opts': MS['tb_opts'], 'pdfs': pdfs,
                     'subfolders': subs,
                     'journals': [{'key': k, 'name': v['name']} for k, v in TB.JOURNALS.items()], 'default_journal': TB.DEFAULT_JOURNAL})
@@ -2351,7 +2351,7 @@ def api_tb_state():
 _TB_FILE_EXT = ('.cif', '.pdf', '.docx') + _DATA_EXT
 
 def _tb_subfolders(folder, cap=200):
-    """A folder with no .cif or data file of its own (a parent of the proposal folders): its subfolders that hold files, one level down,
+    """A folder with no .cif or data file of its own (a parent of the folders that hold them): its subfolders that hold files, one level down,
     so the page can offer them — the lists are never recursive, and an empty sidebar told nothing of where the files were."""
     out = []
     try:

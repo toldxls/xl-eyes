@@ -137,12 +137,27 @@ class OutputFolder(unittest.TestCase):
 class WindowsFeed(Tmp):
     """What may feed the shipped band windows."""
     def test_a_named_form_of_unpublished_work_is_kept_out(self):
-        for p in ('/data/CNMNC/M1234/x.pdf', '/data/proposals 2031/x.pdf', '/data/M1234/x.pdf', '/data/M1234 notes/sub/x.pdf', '/data/m1234/x.pdf',
+        for p in ('/data/proposals 2031/x.pdf', '/data/M1234/x.pdf', '/data/M1234 notes/sub/x.pdf', '/data/m1234/x.pdf',
                   '/data/review_out/x.pdf', 'M1234/x.pdf'):
             ok, why = CS.feeds_windows(p)
             self.assertFalse(ok, p); self.assertIn('unpublished', why)
         for p in ('/data/Journal papers/x.pdf', '/data/Part 1/Files/M1234.pdf', '/data/MTG_2031/x.pdf', '/data/M12345/x.pdf'):
             self.assertEqual(CS.feeds_windows(p), (True, ''), p)                  # a FOLDER named by a four-digit memo number, nothing wider
+
+    def test_a_folder_the_keeper_names_privately_is_kept_out(self):
+        # the names of private folders are in no public file: they come from a git-ignored list or the environment
+        saved = CS.EXCLUDE
+        try:
+            CS.EXCLUDE = CS._exclude(['Committee Work'])
+            self.assertFalse(CS.feeds_windows('/data/committee work/2031/x.pdf')[0])
+            self.assertEqual(CS.feeds_windows('/data/Journal papers/x.pdf'), (True, ''))
+        finally:
+            CS.EXCLUDE = saved
+        os.environ['PXRD_PRIVATE_NAMES'] = 'Alpha, Beta Folder'
+        try:
+            self.assertTrue({'Alpha', 'Beta Folder'} <= set(CS.private_names()))
+        finally:
+            del os.environ['PXRD_PRIVATE_NAMES']
 
     def test_only_a_folder_named_as_published_feeds(self):
         pub = os.path.join(self.tmp, 'published'); other = os.path.join(self.tmp, 'new folder')

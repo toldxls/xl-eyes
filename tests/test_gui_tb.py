@@ -340,7 +340,7 @@ class DocxPaper(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_subfolders_offered(self):
-        # a parent of proposal folders (memos only, no .cif or data file): its subfolders that hold files are offered
+        # a parent folder (documents only at its top, no .cif or data file): its subfolders that hold files are offered
         self.assertEqual(json.loads(self.c.get('/api/tb/state').data)['subfolders'], [])          # this folder has a .cif: none
         parent = tempfile.mkdtemp(prefix='tbparent_')
         try:
