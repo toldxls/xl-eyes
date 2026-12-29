@@ -235,6 +235,35 @@ _HYDROUS_FORMULA = re.compile(r'\(OH\)|\bOH\d|H2O|H₂O|\(H3O\)|H3O\b')         
 _OH_EVIDENCE = re.compile(r'(3[0-7]\d\d)\s*(?:cm|cm[-–−]1|cm\s*[-–−]\s*1)|O[-–—]?H stretch|stretching vibrations? of (?:the )?(?:O[-–—]?H|water|hydroxyl)|thermogravimetr|\bTGA?\b|\bDTA\b|\bDSC\b|weight loss|mass loss|loss on ignition|\bLOI\b|H2O (?:was |content (?:was )?)?calculated|water (?:was |content (?:was )?)?calculated|calculated H2O|by difference|Penfield|Karl[- ]Fischer|CHN|hydrogen analys|neutron', re.I)
 
 
+_OWN_ELEMENT = r'(?<![A-Za-z])%s(?![a-zIVX])'                  # the symbol as an element of a formula: not the V of a coordination numeral (VI, IV)
+_FORMULA_HEAD = re.compile(r'\b(?:empirical|ideal(?:i[sz]ed)?|simplified|structural|end-?member|chemical)(?:\s+(?:chemical|structural|end-?member))?\s+formula(?:e|s)?\b', re.I)
+_FORMULA_STOP = re.compile(r'\.\s+[A-Z]|\brequir|\bCrystal system|\bSpace group|\bCHEMICAL TESTS?|ANALYTICAL METHOD|\bZ\s*=|\bwhere\b|\bwhich\b|\b(?:The|An?)\s+(?:empirical|ideal|simplified|structural|end-?member)\b', re.I)
+
+
+def _own_formulas(text, span=220):
+    """The stretches of text that hold the mineral's own formulas: what follows each 'empirical / ideal / simplified /
+    structural / end-member / chemical formula', cut at the next formula heading, at 'requires', 'Crystal system',
+    'Z =', 'where' or `span` characters. Loose on purpose — it is searched for a valence or a water, never parsed."""
+    out = []
+    try:
+        from pxrd_review import paper_extract as PE
+        name = re.sub(r'-\(.*\)$', '', (PE.mineral_name(text) or '')).lower()
+    except Exception:
+        PE = None; name = ''
+    stem = name[:8]; tail = name.rsplit('-', 1)[-1][:8]
+    for m in _FORMULA_HEAD.finditer(text):
+        if PE and stem:                                             # 'related to otherite, a mineral with simplified formula …': otherite's
+            who = PE._attributed_to(text[max(0, m.start() - 160):m.end() + 40])
+            if who and stem not in who and tail not in who:
+                continue
+        seg = text[m.end():m.end() + span]
+        st = _FORMULA_STOP.search(seg, 3)
+        seg = seg[:st.start()] if st else seg
+        if re.search(r'[A-Z][a-z]?\d|\([A-Z]', seg):                 # an element with a count, or a bracketed group: a formula is there
+            out.append(seg)
+    return out
+
+
 def evidence(text):
     """[(message, anchor)] — a valence the formula assigns with no valence-sensitive method named (the argument the text
     gives, if any, is quoted); H2O / OH in the formula with no spectroscopic, thermal or analytical evidence named.
@@ -242,17 +271,39 @@ def evidence(text):
     lint does not read."""
     out = []
     t = text.replace('\xa0', ' ')
+    own = _own_formulas(t)
     vals = {}
-    for m in _VALENCE_IN_FORMULA.finditer(t):
+    # the mineral's own formulas when the text gives any: a valence or a water read anywhere else is another mineral's
+    # (a comparison table), a method heading's ('H2O: not analysed' on a data form says the opposite of water in the
+    # formula), or the prose's (the Mn3+ of an associated mineral)
+    ownt = ' '.join(own)
+    for m in _VALENCE_IN_FORMULA.finditer(ownt if own else t):
         el = m.group(1) or m.group(3)
         vals.setdefault(el, m.group(0))
+    if own:
+        # an element of the mineral whose formula is written without its charge: the state the text gives it most often
+        from collections import Counter
+        seen = {}
+        for m in _VALENCE_IN_FORMULA.finditer(t):
+            el = m.group(1) or m.group(3)
+            seen.setdefault(el, Counter())[re.sub(r'\s', '', m.group(0))] += 1
+        for el, c in seen.items():
+            if el not in vals and re.search(_OWN_ELEMENT % re.escape(el), ownt):
+                states = [v for v, _n in c.most_common()]
+                vals[el] = states[0] if len(states) == 1 else ' or '.join(sorted(states[:2]))   # the text gives it two states and the formula none: both are named
     vals = {el: v for el, v in vals.items() if el in ('Fe', 'Mn', 'Ti', 'V', 'Cu', 'Cr', 'Ce', 'Co', 'Eu')}   # the elements whose state a probe cannot give and a mineral takes in more than one
     if vals and not _VALENCE_METHOD.search(t):
         args = sorted({a.lower() for a in _VALENCE_ARGUMENT.findall(t)})
         out.append(('evidence: the formula assigns a valence to %s and the text names no valence-sensitive method (Mössbauer, XPS, XANES, EELS, titration) — %s'
                     % (', '.join('%s (%s)' % (el, v.strip()) for el, v in list(vals.items())[:4]),
                        'the assignment rests on ' + ', '.join(args[:3]) if args else 'no argument for it is read'), next(iter(vals.values())).strip()))
-    if _HYDROUS_FORMULA.search(t) and re.search(r'formula', t, re.I) and not _OH_EVIDENCE.search(t):
+    try:                                                        # the ideal formula the paper states is the authority; without one, its other formulas
+        from pxrd_review import paper_extract as PE
+        ideal = PE.ideal_formula(t)
+    except Exception:
+        ideal = None
+    hydrous = bool(_HYDROUS_FORMULA.search(ideal[0])) if ideal else any(_HYDROUS_FORMULA.search(f) for f in own)
+    if hydrous and not _OH_EVIDENCE.search(t):
         out.append(('evidence: the formula carries H2O or OH and the text names no O–H band, thermal analysis, water determination or difference calculation as its evidence', 'H2O'))
     return out
 

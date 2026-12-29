@@ -56,6 +56,20 @@ class Lints(unittest.TestCase):
         self.assertTrue(any('carries H2O or OH' in m for m in f), f)
         self.assertEqual(LI.evidence(t + ' Mössbauer spectroscopy confirms Fe3+. The Raman band at 3450 cm-1 is the O–H stretch.'), [])
         self.assertEqual(LI.evidence('The formula is CaSO4. No water.'), [])
+        # the mineral's own formulas only: a data form's 'H2O: not analysed', a related mineral's water and a valence of an
+        # element the mineral does not hold are not this formula's
+        dry = ('Testite. Ideal formula: CaTi2O5 Crystal system: Tetragonal. H2O ANALYTICAL METHOD: not analysed. The empirical formula is '
+               'Ca0.95Fe0.01Ti2.02O5. Testite is related to otherite, a mineral with simplified formula NaCa2(Si4O10)(OH)·4H2O. '
+               'Hausmannite, Mn2+Mn3+2O4, occurs with it.')
+        f = [m for m, _a in LI.evidence(dry)]
+        self.assertFalse(any('carries H2O or OH' in m for m in f), f)
+        self.assertFalse(any('Mn' in m for m in f), f)
+        # an element of the mineral whose formula is written without its charge takes the state the text gives it
+        f = [m for m, _a in LI.evidence(dry + ' Charge balance requires all iron as Fe2+.')]
+        self.assertTrue(any('assigns a valence to Fe (Fe2+)' in m for m in f), f)
+        f = [m for m, _a in LI.evidence(dry + ' Charge balance requires Fe2+. Minor Fe3+.')]
+        self.assertTrue(any('Fe (Fe2+ or Fe3+)' in m for m in f), f)
+        self.assertFalse(any('Mn' in f for f in LI._own_formulas(dry)))     # a stretch ends with its sentence
 
 
 class Proposal(unittest.TestCase):
