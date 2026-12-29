@@ -28,6 +28,7 @@ they lie from A's are given beside the two models' layer repeats, and a mesh tha
 sheared. When no layer is found, that is said of the meshes tried and of the tolerance, never of the two structures.
 """
 import os, sys, math, argparse
+from fractions import Fraction
 
 LEN_TOL = 0.04          # relative: an axis of one cell against the matching lattice vector of the other
 ANG_TOL = 3.0           # degrees
@@ -45,6 +46,9 @@ SLAB_MIN = 6            # … and it holds at least this many atoms
 LAYER_SHARE = 0.3       # a slab is called a layer in common when it holds this share of the atoms of a cell
 MESH_PAIRS = 12         # settings of a shared mesh tried, simplest first
 PROBE = 12              # the atoms nearest the anchor, looked at before the rest of a slab is
+EXACT = 0.02            # Å: an rms this small is the fit itself; the search for a better origin or setting ends there
+ANCHORS = 6             # sites of the anchoring element the origin is tried from
+ANCHOR_ELEMENTS = 3     # the rarest elements tried as the anchor, in turn
 
 
 def _metric(cell):
@@ -83,6 +87,40 @@ def _mul(P, x):
     return [P[i][0] * x[0] + P[i][1] * x[1] + P[i][2] * x[2] for i in range(3)]
 
 
+def primitive_basis(st):
+    """Rows = three lattice vectors that span the PRIMITIVE cell, on the conventional axes (halves and thirds for a
+    centred cell; the identity for a primitive one). From the operators themselves: the centring is the set of
+    pure translations among them, whatever the space-group symbol says."""
+    cent = []
+    for rot, tr in st.ops:
+        if all(abs(rot[i][j] - (1 if i == j else 0)) < 1e-6 for i in range(3) for j in range(3)):
+            t = tuple(float(Fraction(float(x) % 1.0).limit_denominator(12)) % 1.0 for x in tr)     # 1/3 as a third, not as 0.333333
+            if any(t) and t not in cent:
+                cent.append(t)
+    n = len(cent) + 1
+    ident = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    if n == 1:
+        return ident
+    G = _metric(st.cell)
+    norm = lambda v: sum(v[i] * G[i][j] * v[j] for i in range(3) for j in range(3))
+    cand = set(ident)
+    for t in cent:
+        for sh in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1)):
+            cand.add(tuple(t[i] - sh[i] for i in range(3)))
+    cand = sorted((v for v in cand if any(v)), key=lambda v: (round(norm(v), 6), v))
+    for i in range(len(cand)):
+        for j in range(i + 1, len(cand)):
+            for k in range(j + 1, len(cand)):
+                P = (cand[i], cand[j], cand[k])
+                if abs(abs(_det(P)) - 1.0 / n) < 1e-6:
+                    return P if _det(P) > 0 else (cand[i], cand[j], tuple(-x for x in cand[k]))
+    return ident
+
+
+def _matmul(A, Bm):
+    return tuple(tuple(sum(A[i][k] * Bm[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+
+
 def atoms_of(st):
     """[(element, [x, y, z] in the cell, occupancy, site label)] — every atom of the cell but hydrogen; a mixed site is
     its dominant element."""
@@ -101,7 +139,7 @@ def lattice_maps(cell_a, cell_b, k=1, len_tol=LEN_TOL, ang_tol=ANG_TOL):
     """[(misfit, M)] — every set of three lattice vectors of A (rows of M, whole coefficients) that has the lengths and
     angles of B's axes and spans k cells of A, either hand, best fit first."""
     G = _metric(cell_a)
-    reach = min(4, max(2, k))
+    reach = max(2, min(k, MAX_MULTIPLE))                       # a cell k times another's may have an axis k times as long
     dot = lambda u, v: sum(u[i] * G[i][j] * v[j] for i in range(3) for j in range(3))
     rng = range(-reach, reach + 1)
     vecs = [(i, j, l) for i in rng for j in rng for l in rng if (i, j, l) != (0, 0, 0)]
@@ -186,10 +224,27 @@ def common_layer(cell_a, cell_b, atoms_a, atoms_b, meshes, tol=SITE_TOL):
     common = sorted((el for el in count_a if el in count_b), key=lambda el: (min(count_a[el], count_b[el]), el))
     if not common:
         return None
-    rare = common[0]
-    a0 = _mul(OA, atoms_a[mt.by_el[rare][0]][1])
     cart_b = [_mul(OB, p) for _el, p, _o, _l in atoms_b]
     best = None
+    # the atom of A that B's atoms are laid on: one of EVERY site of the anchoring element, and the next rarest element
+    # when the rarest anchors no slab (the first atom listed may belong to the part the two models do not share)
+    starts = []
+    for n_el, rare in enumerate(common[:2]):
+        sites = set()
+        for ia in mt.by_el[rare]:
+            if atoms_a[ia][3] not in sites and len(sites) < (3 if n_el == 0 else 2):      # three sites of the rarest element, two of the next: each is a whole search
+                sites.add(atoms_a[ia][3]); starts.append((rare, _mul(OA, atoms_a[ia][1])))
+    done = set()
+    for rare, a0 in starts:
+        if best is not None and rare not in done and done:
+            break                                                 # an element that anchored a slab: the next is not needed
+        done.add(rare)
+        best = _layer_from(a0, rare, cell_a, atoms_a, atoms_b, meshes, tol, OA, OB, OA_inv, mt, cart_b, best)
+    return best
+
+
+def _layer_from(a0, rare, cell_a, atoms_a, atoms_b, meshes, tol, OA, OB, OA_inv, mt, cart_b, best):
+    """`common_layer` from one anchoring atom of A (Cartesian `a0`, element `rare`): the best slab so far, or a better one."""
     for i, j, pairs in meshes:
         l = 3 - i - j
         UB, VB, WB = ([OB[r][c] for r in range(3)] for c in (i, j, l))
@@ -201,7 +256,10 @@ def common_layer(cell_a, cell_b, atoms_a, atoms_b, meshes, tol=SITE_TOL):
         for u, v in pairs:
             UA, VA = _mul(OA, u), _mul(OA, v)
             nA, area_a = _unit(_cross(UA, VA))
-            d_a = _volume(cell_a) / area_a
+            # the repeat of A's lattice along the normal: its volume over the PRIMITIVE mesh of that plane — u × v on whole
+            # coefficients is that plane's index times the number of primitive meshes u and v span (2a × b spans two)
+            hk = [int(round(x)) for x in _cross(u, v)]
+            d_a = _volume(cell_a) / area_a * max(1, math.gcd(math.gcd(abs(hk[0]), abs(hk[1])), abs(hk[2])))
             for up in (1, -1):
                 for ib0, (el0, _p, _o, _l) in enumerate(atoms_b):
                     if el0 != rare:
@@ -221,16 +279,13 @@ def common_layer(cell_a, cell_b, atoms_a, atoms_b, meshes, tol=SITE_TOL):
                                 near = (d, ia)
                         return near
                     todo.sort(key=lambda t: abs(t[0][2]))
-                    seen = {}                                     # the anchor may lie at the layer's edge: its side above and its side below are looked at apart
+                    seen = {}                                     # the anchor may lie at the layer's edge or in its middle: the nearest atoms above and below, counted together
                     for side in (1, -1):
-                        part = [k for k, t in enumerate(todo) if t[0][2] * side >= 0][:PROBE]
-                        for k in part:
+                        for k in [k for k, t in enumerate(todo) if t[0][2] * side >= 0][:PROBE]:
                             if k not in seen:
                                 seen[k] = near_of(todo[k][0], todo[k][2])
-                        if sum(1 for k in part if seen[k]) >= min(SLAB_MIN, len(part)):
-                            break
-                    else:
-                        continue                                  # the atoms nearest the one laid on its like miss on both sides: not this way round
+                    if sum(1 for v_ in seen.values() if v_) < min(SLAB_MIN, len(seen)):
+                        continue                                  # too few of the atoms nearest the one laid on its like land: not this way round
                     rows = [(f[2], seen[k] if k in seen else near_of(f, el), ib) for k, (f, ib, el) in enumerate(todo)]
                     rows.sort(key=lambda t: t[0])
                     k0 = min(range(len(rows)), key=lambda k: abs(rows[k][0]))
@@ -258,16 +313,21 @@ def common_layer(cell_a, cell_b, atoms_a, atoms_b, meshes, tol=SITE_TOL):
     return best
 
 
+_FRAC = {(1, 2): '½', (1, 3): '⅓', (2, 3): '⅔', (1, 4): '¼', (3, 4): '¾', (1, 6): '⅙', (5, 6): '⅚'}
+
+
 def _vector(v, axes='abc'):
-    """(1, 0, 1) -> 'a + c'; (0, -2, 0) -> '−2b'."""
+    """(1, 0, 1) -> 'a + c'; (0, -2, 0) -> '−2b'; (0.5, 0.5, 0) -> '½a + ½b' (a centred cell's axes on another's)."""
     parts = []
     for coef, ax in zip(v, axes):
-        if not coef:
+        if abs(coef) < 1e-9:
             continue
-        mag = '' if abs(coef) == 1 else '%d' % abs(coef)
+        f = Fraction(abs(coef)).limit_denominator(12)
+        mag = '' if f == 1 else (str(f.numerator) if f.denominator == 1 else _FRAC.get((f.numerator % f.denominator, f.denominator), '%d/%d' % (f.numerator % f.denominator, f.denominator))
+                                 if f.numerator < f.denominator else '%d%s' % (f.numerator // f.denominator, _FRAC.get((f.numerator % f.denominator, f.denominator), '')))
         parts.append(('− ' if coef < 0 else '+ ') + mag + ax)
-    s = ' '.join(parts)
-    return ('−' + s[2:]) if s.startswith('− ') else s[2:]
+    s_ = ' '.join(parts)
+    return ('−' + s_[2:]) if s_.startswith('− ') else s_[2:]
 
 
 class _Matcher:
@@ -289,20 +349,28 @@ class _Matcher:
         return math.sqrt(max(0.0, sum(d[i] * G[i][j] * d[j] for i in range(3) for j in range(3)))), d
 
     def hits(self, pts, el, shift, need):
-        """How many of `pts` (+ shift) have an atom of `el` within tol — stops once `need` cannot be reached."""
-        idx = self.by_el.get(el, []); n = 0; left = len(pts)
+        """(how many of `pts` (+ shift) have an atom of `el` within tol, the rms of those distances) — stops once `need`
+        cannot be reached."""
+        idx = self.by_el.get(el, []); n = 0; left = len(pts); ss = 0.0
         for p in pts:
             q = [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]]
-            if any(self.dist(q, self.b[i][1])[0] is not None and self.dist(q, self.b[i][1])[0] <= self.tol for i in idx):
-                n += 1
+            near = None
+            for i in idx:
+                d = self.dist(q, self.b[i][1])[0]
+                if d is not None and d <= self.tol and (near is None or d < near):
+                    near = d
+            if near is not None:
+                n += 1; ss += near * near
             left -= 1
             if n + left < need:
                 break
-        return n
+        return n, (math.sqrt(ss / n) if n else None)
 
     def pair(self, atoms_a, shift, blind=False, taken_a=(), taken_b=()):
-        """Greedy pairs, nearest first: [(index in A, index in B, distance, displacement)]. `blind`: any element."""
-        cand = []
+        """Pairs, nearest first: [(index in A, index in B, distance, displacement)]. `blind`: any element. An atom left
+        without a partner because a nearer neighbour took it (two split positions half an ångström apart) is given one
+        where its rival has another within reach."""
+        cand = []; by_a = {}
         for ia, (el, p, _o, _l) in enumerate(atoms_a):
             if ia in taken_a:
                 continue
@@ -312,14 +380,24 @@ class _Matcher:
                     continue
                 d, vec = self.dist(self.b[ib][1], q)
                 if d is not None and d <= self.tol:
-                    cand.append((d, ia, ib, vec))
+                    cand.append((d, ia, ib, vec)); by_a.setdefault(ia, []).append((d, ib, vec))
         cand.sort(key=lambda t: t[0])
-        used_a, used_b, out = set(), set(), []
+        of_a, of_b = {}, {}
         for d, ia, ib, vec in cand:
-            if ia in used_a or ib in used_b:
+            if ia in of_a or ib in of_b:
                 continue
-            used_a.add(ia); used_b.add(ib); out.append((ia, ib, d, vec))
-        return out
+            of_a[ia] = (ib, d, vec); of_b[ib] = ia
+        for ia, opts in by_a.items():                             # one step of re-pairing: the rival moves to a free partner of its own
+            if ia in of_a:
+                continue
+            for d, ib, vec in sorted(opts):
+                rival = of_b.get(ib)
+                free = next(((d2, ib2, v2) for d2, ib2, v2 in sorted(by_a.get(rival, [])) if ib2 not in of_b), None) if rival is not None else None
+                if free:
+                    of_a[rival] = (free[1], free[0], free[2]); of_b[free[1]] = rival
+                    of_a[ia] = (ib, d, vec); of_b[ib] = ia
+                    break
+        return sorted(((ia, ib, d, vec) for ia, (ib, d, vec) in of_a.items()), key=lambda t: t[2])
 
 
 def _cosets(P, k):
@@ -337,11 +415,15 @@ def _cosets(P, k):
     return out
 
 
-def best_origin(moved, atoms_b, mt):
+def best_origin(moved, atoms_b, mt, beat=None):
     """The origin that puts most of `moved` (atoms already on B's axes) on the atoms of B -> {'shift', 'pairs', 'rms',
-    'whole'} or None when no origin puts any there. An atom of the rarest element is laid on each of its like in
-    turn; a shift is followed up only when most of that element, and of the next rarest, land; the shift is then
-    refined on every pair."""
+    'whole', 'exact'} or None when no origin puts any there. An atom of the rarest element is laid on each of its like
+    in turn — one atom of EVERY site of that element (the first atom listed may be one the other model lacks, and the
+    answer must not hang on the order of a file), and the next rarest element when the rarest gives nothing (its
+    atoms may be the ones that differ). A shift is followed up only when most of that element, and of the next
+    rarest, land; it is then refined on every pair. The search ends early only on an exact fit: a fit of every atom
+    within 0.15 Å can be a pseudo-translation's, with the true origin still to come. `beat`: an rms already reached
+    by another setting — a shift whose anchoring element alone does not beat it is not followed up."""
     tol = mt.tol
     count_b = {el: len(ix) for el, ix in mt.by_el.items()}
     count_a = {}
@@ -350,52 +432,95 @@ def best_origin(moved, atoms_b, mt):
     common = sorted((el for el in count_a if el in count_b), key=lambda el: (min(count_a[el], count_b[el]), el))
     if not common:
         return None
-    rare = common[0]; second = common[1] if len(common) > 1 else None
-    pts = [p for el, p, _o, _l in moved if el == rare]
-    pts2 = [p for el, p, _o, _l in moved if el == second][:24] if second else []
-    need = max(1, int(math.ceil(0.75 * min(len(pts), count_b[rare]))))
-    need2 = max(1, int(math.ceil(0.6 * min(len(pts2), count_b.get(second, 0))))) if pts2 else 0
     best = None
-    for ib in mt.by_el[rare]:
-        q = mt.b[ib][1]
-        shift = [q[0] - pts[0][0], q[1] - pts[0][1], q[2] - pts[0][2]]
-        if mt.hits(pts, rare, shift, need) < need or (pts2 and mt.hits(pts2, second, shift, need2) < need2):
-            continue
-        pairs = mt.pair(moved, shift)
-        if pairs:                                                 # the origin was set on one atom: refine it on every pair
-            n = float(len(pairs))
-            mean = [sum(p[3][c] for p in pairs) / n for c in range(3)]
-            shift = [shift[c] + mean[c] for c in range(3)]
-            pairs = mt.pair(moved, shift)
-        if not pairs:
-            continue
-        rms = math.sqrt(sum(p[2] ** 2 for p in pairs) / len(pairs))
-        whole = len(pairs) == len(moved) == len(mt.b) and rms <= 0.3 * tol
-        if best is None or (len(pairs), -rms) > (len(best['pairs']), -best['rms']):
-            best = {'shift': shift, 'pairs': pairs, 'rms': rms, 'whole': whole}
-        if whole:
-            break
+    for ei, rare in enumerate(common[:ANCHOR_ELEMENTS]):
+        second = common[ei + 1] if ei + 1 < len(common) else None   # the next rarest AFTER it: an element that failed as the anchor may not veto the next
+        pts = [p for el, p, _o, _l in moved if el == rare]
+        pts2 = [p for el, p, _o, _l in moved if el == second][:24] if second else []
+        need = max(1, int(math.ceil(0.6 * min(len(pts), count_b[rare]))))
+        need2 = max(1, int(math.ceil(0.5 * min(len(pts2), count_b.get(second, 0))))) if pts2 else 0
+        anchors = []; sites = set()
+        for el, p, _o, lab in moved:
+            if el == rare and lab not in sites:
+                sites.add(lab); anchors.append(p)
+        tried = set()
+        for a0 in anchors[:ANCHORS]:
+            for ib in mt.by_el[rare]:
+                q = mt.b[ib][1]
+                shift = [q[0] - a0[0], q[1] - a0[1], q[2] - a0[2]]
+                key = tuple(round(x % 1.0, 3) % 1.0 for x in shift)
+                if key in tried:
+                    continue
+                tried.add(key)
+                n1, rms1 = mt.hits(pts, rare, shift, need)
+                if n1 < need or (pts2 and mt.hits(pts2, second, shift, need2)[0] < need2):
+                    continue
+                floor = min(x for x in (beat, best['rms'] if (best and best['whole']) else None) if x is not None) if (beat is not None or (best and best['whole'])) else None
+                if floor is not None and rms1 is not None and n1 == len(pts) and rms1 >= floor + 0.02:
+                    continue                                      # the anchoring element alone fits worse than a whole fit already in hand
+                pairs = mt.pair(moved, shift)
+                if pairs:                                         # the origin was set on one atom: refine it on every pair
+                    n = float(len(pairs))
+                    mean = [sum(p[3][c] for p in pairs) / n for c in range(3)]
+                    shift = [shift[c] + mean[c] for c in range(3)]
+                    pairs = mt.pair(moved, shift)
+                if not pairs:
+                    continue
+                rms = math.sqrt(sum(p[2] ** 2 for p in pairs) / len(pairs))
+                whole = len(pairs) == len(moved) == len(mt.b)
+                if best is None or (len(pairs), -round(rms, 3)) > (len(best['pairs']), -round(best['rms'], 3)):
+                    best = {'shift': shift, 'pairs': pairs, 'rms': rms, 'whole': whole, 'exact': whole and rms <= EXACT}
+                if best['exact']:
+                    return best
+        if best is not None and len(best['pairs']) >= PART * min(len(moved), len(mt.b)):
+            break                                                 # this element anchored a fair fit: the next need not be tried
     return best
+
+
+def _to_primitive(atoms, P):
+    """The atoms of a conventional cell on its primitive axes (rows of P), each once."""
+    T = _inverse_transpose(P)
+    out = []
+    for el, p, o, lab in atoms:
+        x = [v % 1.0 for v in _mul(T, p)]
+        x = [0.0 if abs(v - 1.0) < 1e-6 else v for v in x]
+        if not any(e2 == el and l2 == lab and all(abs(((x[c] - y[c] + 0.5) % 1.0) - 0.5) < 2e-3 for c in range(3)) for e2, y, _o2, l2 in out):
+            out.append((el, x, o, lab))                           # by distance, not by rounded coordinates: 0.12345 and 0.1234499 are one atom
+    return out
 
 
 def match(st_a, st_b, tol=SITE_TOL):
     """The best superposition of two structures -> a dict: 'relation' ('lattice' when a setting was found and atoms
-    compared, 'volumes' / 'cells' when the cells are no multiple / not one lattice), and for 'lattice' the setting
-    (M, hand, shift), the pairs, the substitutions and what is left in each model. A is the model with the smaller cell
-    ('swapped' says the arguments were turned round to make it so)."""
-    cell_a, cell_b = tuple(st_a.cell), tuple(st_b.cell)
-    swapped = _volume(cell_a) > _volume(cell_b) * (1 + VOL_TOL)
+    compared, 'volumes' / 'multiple' / 'cells' when the cells are no whole multiple / a multiple past `MAX_MULTIPLE` /
+    not one lattice), and for 'lattice' the setting (M, hand, shift), the pairs, the substitutions and what is left in
+    each model. The lattices are compared on their PRIMITIVE cells ('centred' says one of them is centred: an R cell on
+    hexagonal axes and the same lattice as a C-centred monoclinic cell are one lattice, whatever their volumes), and M
+    is given back on the conventional axes. A is the model with the smaller primitive cell ('swapped' says the
+    arguments were turned round to make it so). The layer search works on the conventional cells."""
+    from pxrd_review import lattice as LT
+    def prim(st):
+        P = primitive_basis(st)
+        centred = any(abs(P[i][j] - (1 if i == j else 0)) > 1e-9 for i in range(3) for j in range(3))
+        atoms = atoms_of(st)
+        if not centred:
+            return P, tuple(st.cell), atoms, atoms, False
+        return P, LT._cell_of(LT._transform(_metric(st.cell), P)), _to_primitive(atoms, P), atoms, True
+    da, db = prim(st_a), prim(st_b)
+    swapped = _volume(da[1]) > _volume(db[1]) * (1 + VOL_TOL)
     if swapped:
-        st_a, st_b = st_b, st_a; cell_a, cell_b = cell_b, cell_a
+        st_a, st_b = st_b, st_a; da, db = db, da
+    (PA, cell_a, atoms_a, conv_a, cen_a), (PB, cell_b, atoms_b, conv_b, cen_b) = da, db
     ratio = _volume(cell_b) / _volume(cell_a); k = int(round(ratio))
-    res = {'swapped': swapped, 'a': st_a, 'b': st_b, 'ratio': ratio, 'k': k, 'tol': tol}
-    atoms_a, atoms_b = atoms_of(st_a), atoms_of(st_b)
-    res['atoms_a'], res['atoms_b'] = atoms_a, atoms_b
-    maps = [] if (k < 1 or k > MAX_MULTIPLE or abs(ratio - k) > VOL_TOL * k) else lattice_maps(cell_a, cell_b, k)
+    res = {'swapped': swapped, 'a': st_a, 'b': st_b, 'ratio': ratio, 'k': k, 'tol': tol, 'centred': cen_a or cen_b,
+           'atoms_a': atoms_a, 'atoms_b': atoms_b}
+    whole_ratio = k >= 1 and abs(ratio - k) <= VOL_TOL * k
+    maps = lattice_maps(cell_a, cell_b, k) if (whole_ratio and k <= MAX_MULTIPLE) else []
+    def layer():
+        res['mesh'] = shared_mesh(tuple(st_a.cell), tuple(st_b.cell), ang_tol=MESH_ANG_TOL)
+        res['layer'] = common_layer(tuple(st_a.cell), tuple(st_b.cell), conv_a, conv_b, res['mesh'], tol) if res['mesh'] else None
     if not maps:
-        res['relation'] = 'cells' if (1 <= k <= MAX_MULTIPLE and abs(ratio - k) <= VOL_TOL * k) else 'volumes'
-        res['mesh'] = shared_mesh(cell_a, cell_b, ang_tol=MESH_ANG_TOL)
-        res['layer'] = common_layer(cell_a, cell_b, atoms_a, atoms_b, res['mesh'], tol) if res['mesh'] else None
+        res['relation'] = 'multiple' if (whole_ratio and k > MAX_MULTIPLE) else 'cells' if whole_ratio else 'volumes'
+        layer()
         return res
     res['relation'] = 'lattice'; res['maps'] = len(maps)
     mt = _Matcher(cell_b, atoms_b, tol)
@@ -404,28 +529,43 @@ def match(st_a, st_b, tol=SITE_TOL):
         P = _inverse_transpose(M)
         cos = _cosets(P, k)
         moved = [(el, [x % 1.0 for x in _mul(P, (p[0] + t[0], p[1] + t[1], p[2] + t[2]))], o, lab) for el, p, o, lab in atoms_a for t in cos]
-        got = best_origin(moved, atoms_b, mt)
+        got = best_origin(moved, atoms_b, mt, beat=best['rms'] if (best and best['whole']) else None)
         if got is None:
             continue
         key = (len(got['pairs']), -round(got['rms'], 2))          # a hundredth of an ångström decides nothing: among equals the plainer setting, tried first, stays
         if best is None or key > best['key']:
             best = dict(got, key=key, M=M, misfit=misfit, moved=moved)
-        if got['whole']:
-            break                                                 # every atom on an atom: no better setting to look for
+        if got['exact']:
+            break                                                 # every atom on an atom, to the digit: no better setting to look for
+    # the setting on the CONVENTIONAL axes: B = P_B⁻¹ · M · P_A · A
+    conv = lambda M: tuple(tuple(_snap(x) for x in r) for r in _matmul(_matmul(_inverse(PB), M), PA))
     if best is None or len(best['pairs']) < PART * max(len(best['moved']), len(atoms_b)):
-        res['mesh'] = shared_mesh(cell_a, cell_b, ang_tol=MESH_ANG_TOL)                 # one lattice within the tolerances, another arrangement: a layer stacked another way can be that too
-        res['layer'] = common_layer(cell_a, cell_b, atoms_a, atoms_b, res['mesh'], tol) if res['mesh'] else None
+        layer()                                                   # one lattice within the tolerances, another arrangement: a layer stacked another way can be that too
     if best is None:
         res['pairs'] = []; res['subs'] = []; res['moved'] = [(el, p, o, lab) for el, p, o, lab in atoms_a for _t in range(k)]
         res['only_a'] = list(range(len(res['moved']))); res['only_b'] = list(range(len(atoms_b)))
-        res['M'] = maps[0][1]; res['shift'] = None; res['rms'] = None
+        res['M'] = conv(maps[0][1]); res['hand'] = 1 if _det(maps[0][1]) > 0 else -1; res['shift'] = None; res['rms'] = None
+        res['no_common'] = not (set(el for el, _p, _o, _l in atoms_a) & set(el for el, _p, _o, _l in atoms_b))
         return res
     used_a = {p[0] for p in best['pairs']}; used_b = {p[1] for p in best['pairs']}
     subs = mt.pair(best['moved'], best['shift'], blind=True, taken_a=used_a, taken_b=used_b)
     used_a |= {p[0] for p in subs}; used_b |= {p[1] for p in subs}
-    res.update(M=best['M'], shift=[x % 1.0 for x in best['shift']], pairs=best['pairs'], subs=subs, moved=best['moved'], rms=best['rms'],
-               only_a=[i for i in range(len(best['moved'])) if i not in used_a], only_b=[i for i in range(len(atoms_b)) if i not in used_b])
+    shift = _mul([[PB[j][i] for j in range(3)] for i in range(3)], best['shift'])       # on B's conventional axes: x = P_Bᵀ · x′
+    res.update(M=conv(best['M']), hand=1 if _det(best['M']) > 0 else -1, shift=[_wrap(x) for x in shift], pairs=best['pairs'], subs=subs, moved=best['moved'],
+               rms=best['rms'], only_a=[i for i in range(len(best['moved'])) if i not in used_a], only_b=[i for i in range(len(atoms_b)) if i not in used_b])
     return res
+
+
+def _snap(x):
+    """A whole number as one; a half or a third as itself."""
+    f = Fraction(x).limit_denominator(12)
+    return (int(f) if f.denominator == 1 else float(f)) if abs(float(f) - x) < 1e-5 else x
+
+
+def _wrap(x):
+    """Into [0, 1): −1e-17 is 0, not 1.0000."""
+    x = x % 1.0
+    return 0.0 if (x > 1.0 - 5e-5 or x < 5e-5) else x
 
 
 def _contents(atoms):
@@ -435,10 +575,10 @@ def _contents(atoms):
     return ' '.join('%s%d' % (el, n[el]) for el in sorted(n))
 
 
-def _model(tag, st, atoms):
+def _model(tag, st, atoms, centred=False):
     c = st.cell
     return ['  %s  %s — %s, a %.4f b %.4f c %.4f Å, α %.2f β %.2f γ %.2f°, V %.1f Å³' % (tag, os.path.basename(st.path), st.sg, c[0], c[1], c[2], c[3], c[4], c[5], _volume(c)),
-            '     %d atoms in the cell without hydrogen: %s' % (len(atoms), _contents(atoms))]
+            '     %d atoms in the %scell without hydrogen: %s' % (len(atoms), 'primitive ' if centred else '', _contents(atoms))]
 
 
 def _labels(atoms, idx, most=10):
@@ -473,14 +613,14 @@ def _layer_lines(res, only_a_layer=False):
     if lay:
         found = '%d of its %d atoms within %.2f Å of an atom of A of the same element, rms %.3f Å, largest %.3f Å (%s on %s)' % (
             lay['n'], lay['in_slab'], res['tol'], lay['rms'], lay['max'], lay['worst'][0], lay['worst'][1])
-        how = 'laid on that mesh%s' % (', turned over' if lay['up'] < 0 else '')
+        how = 'laid on that mesh%s' % (', mirrored in the plane of the layer (its other hand)' if lay['up'] < 0 else '')
         if lay['per_cell'] >= LAYER_SHARE * lay['cell_b']:
             normal = 'abc'[3 - lay['mesh'][0] - lay['mesh'][1]]
             out.append('  a mesh in common: ' + mesh_words(*lay['mesh']))
             out.append("  a layer in common: %s, a slab of B %.1f Å thick lies on A — %s; it holds %d of the %d atoms of B's cell" % (how, lay['thick'], found, lay['per_cell'], lay['cell_b']))
             out.append("  the layers are stacked along B's %s and repeat every %.2f Å in A and %.2f Å in B along the normal to the mesh; %s" % (
                 normal, lay['d_a'], lay['d_b'], 'the slab runs over the whole of the stretch looked at (one repeat either way)' if lay['thick'] >= 1.8 * lay['d_b'] else
-                'outside the slab the atoms of B meet none of A: one layer, stacked two ways'))
+                'beyond the slab fewer than nine in ten of B\'s atoms lie on an atom of A: one layer, stacked two ways'))
         elif not only_a_layer:
             out.append('  a mesh in common: ' + mesh_words(*lay['mesh']))
             out.append("  no layer in common was found: %s, the thickest slab of B that lies on A is %.1f Å — %s; that is %d of the %d atoms of B's cell, against a layer repeat of %.2f Å. "
@@ -488,9 +628,9 @@ def _layer_lines(res, only_a_layer=False):
                        % (how, lay['thick'], found, lay['per_cell'], lay['cell_b'], lay['d_b'], tried))
     elif not only_a_layer:
         for i, j, pairs in res.get('mesh') or []:
-            out.append('  a mesh in common: %s — no slab of B was found lying on A along it' % mesh_words(i, j, *pairs[0]))
+            out.append('  a mesh in common: %s — no slab of B of %d atoms or more was found lying on A along it' % (mesh_words(i, j, *pairs[0]), SLAB_MIN))
         if not res.get('mesh'):
-            out.append('  no mesh in common either: no two lattice vectors of A have the lengths (within %g %%) and nearly the angle (within %g°) of two of B\'s axes' % (LEN_TOL * 100, MESH_ANG_TOL))
+            out.append('  no mesh in common either: no two lattice vectors of A with coefficients up to 2 have the lengths (within %g %%) and nearly the angle (within %g°) of two of B\'s axes' % (LEN_TOL * 100, MESH_ANG_TOL))
     return out
 
 
@@ -500,23 +640,31 @@ def lines(res, show_all=False):
     out = ['Structure comparison — %s | %s' % (os.path.basename(A.path), os.path.basename(B.path))]
     if res['swapped']:
         out.append('  (the model with the smaller cell is taken first)')
-    out += _model('A', A, res['atoms_a']) + _model('B', B, res['atoms_b'])
-    if res['relation'] in ('volumes', 'cells'):
+    out += _model('A', A, res['atoms_a'], res.get('centred')) + _model('B', B, res['atoms_b'], res.get('centred'))
+    if res.get('centred'):
+        out.append('  (a centred cell: the two lattices are compared on their primitive cells, and atoms are counted there)')
+    if res['relation'] in ('volumes', 'multiple', 'cells'):
         if res['relation'] == 'volumes':
-            out.append('  lattice: the cell volumes stand as %.3f : 1 — no whole multiple, so the two are not one lattice' % res['ratio'])
+            out.append('  lattice: the %scell volumes stand as %.3f : 1 — no whole multiple, so the two are not one lattice' % ('primitive ' if res.get('centred') else '', res['ratio']))
+        elif res['relation'] == 'multiple':
+            out.append('  lattice: the %scell volumes stand as %.3f : 1 — a multiple above %d, which is not tried' % ('primitive ' if res.get('centred') else '', res['ratio'], MAX_MULTIPLE))
         else:
-            out.append('  lattice: no three lattice vectors of A have the lengths and angles of B\'s axes (within %g %% and %g°) — the two are not one lattice' % (LEN_TOL * 100, ANG_TOL))
+            out.append('  lattice: no three lattice vectors of A with whole coefficients up to %d have the lengths and angles of B\'s axes (within %g %% and %g°) — '
+                       'not one lattice as far as that reaches' % (max(2, min(res['k'], MAX_MULTIPLE)), LEN_TOL * 100, ANG_TOL))
         out += _layer_lines(res)
         out.append('  hydrogen is left out of the comparison; information only')
         return out
-    M = res['M']; hand = _det(M)
+    M = res['M']; hand = res.get('hand', 1)
     setting = "a′ = %s, b′ = %s, c′ = %s" % tuple(_vector(r) for r in M)
-    out.append("  lattice: B's axes on A's — %s%s%s" % (setting, ' (%d cells of A)' % res['k'] if res['k'] > 1 else '',
+    out.append("  lattice: B's axes on A's — %s%s%s" % (setting, ' (%d %scells of A)' % (res['k'], 'primitive ' if res.get('centred') else '') if res['k'] > 1 else '',
                                                          '; the hand is reversed: B is set as the inverse of A' if hand < 0 else ''))
     n_a, n_b = len(res['moved']), len(res['atoms_b'])
     n_pair, n_sub = len(res['pairs']), len(res['subs'])
     if res['shift'] is None or not n_pair:
-        out.append('  atoms: the cells are one lattice, but no origin puts the atoms of A on those of B within %.2f Å in any of the %d settings tried — not one arrangement' % (res['tol'], res['maps']))
+        if res.get('no_common'):
+            out.append('  atoms: the two models have no element in common, so no atom of one can be laid on its like in the other — the positions are not compared')
+        else:
+            out.append('  atoms: the cells are one lattice, but no origin puts the atoms of A on those of B within %.2f Å in any of the %d settings tried — not one arrangement' % (res['tol'], res['maps']))
         out += _layer_lines(res, only_a_layer=True)
         out.append('  hydrogen is left out of the comparison; information only')
         return out
@@ -615,8 +763,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         res = compare(a.a, a.b, a.tol)
-    except (ValueError, OSError) as e:
-        raise SystemExit('pxrd compare: %s' % e)
+    except (ValueError, OSError, ArithmeticError) as e:          # a cell angle of 0 divides by zero: a file's fault, said as one
+        raise SystemExit('pxrd compare: %s' % (e or 'a cell that cannot be a cell (an axis or angle of zero)'))
     text = lines(res, a.all)
     print('\n'.join(text[:-1] + data_lines(res) + text[-1:]))
     return 0

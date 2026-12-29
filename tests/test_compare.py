@@ -201,9 +201,87 @@ class Compare(unittest.TestCase):
         text = '\n'.join(C.lines(res))
         self.assertNotIn('a layer in common:', text)
         self.assertNotIn('not one layer', text)                                     # a miss is the search's, never a statement about the structures
-        self.assertTrue('no slab of B was found' in text or 'is not ruled out' in text, text)
+        self.assertTrue('atoms or more was found lying on A' in text or 'is not ruled out' in text, text)
+
+    def test_the_answer_does_not_hang_on_the_order_of_the_file(self):
+        # a site only one model has, listed FIRST (it was the one atom the origin was tried from), and listed last
+        extra = 'Ca2 Ca 0.4410 0.3020 0.0720 0.2\n'
+        first = os.path.join(self.tmp, 'first.cif'); last = os.path.join(self.tmp, 'last.cif')
+        with open(first, 'w') as f:
+            f.write(TESTITE.replace('Ca1 Ca', extra + 'Ca1 Ca'))
+        with open(last, 'w') as f:
+            f.write(TESTITE + extra)
+        for path in (first, last):
+            res = C.compare(path, self.a)
+            self.assertEqual((len(res['pairs']), len(res['only_a'])), (24, 4), path)
+        # the rarest element is the one that differs: the next rarest anchors
+        moved = os.path.join(self.tmp, 'moved.cif')
+        with open(moved, 'w') as f:
+            f.write(TESTITE.replace('0.2134 0.1178 0.3391', '0.4410 0.3020 0.0720'))
+        res = C.compare(moved, self.a)
+        self.assertEqual(len(res['pairs']), 20); self.assertEqual(len(res['only_a']), 4)
+
+    def test_a_centred_cell_and_its_primitive_cell_are_one_lattice(self):
+        cen = os.path.join(self.tmp, 'c.cif')
+        with open(cen, 'w') as f:
+            f.write(TESTITE.replace("'P 21/c'", "'C 1'").replace("'x, y, z'\n'-x, y+1/2, -z+1/2'\n'-x, -y, -z'\n'x, -y+1/2, z+1/2'", "'x, y, z'\n'x+1/2, y+1/2, z'"))
+        stc = B.Structure(cen)
+        P = C.primitive_basis(stc)
+        self.assertAlmostEqual(abs(C._det(P)), 0.5)
+        cell = LT._cell_of(LT._transform(LT._metric(stc.cell), P))
+        rows = ['%s%d %s %.5f %.5f %.5f 1' % (el, i, el, x[0], x[1], x[2]) for i, (el, x, _o, _l) in enumerate(C._to_primitive(C.atoms_of(stc), P))]
+        prim = os.path.join(self.tmp, 'p.cif')
+        with open(prim, 'w') as f:
+            f.write(P1_HEAD % (*cell, '\n'.join(rows)))
+        res = C.compare(cen, prim)
+        self.assertEqual(res['relation'], 'lattice'); self.assertTrue(res['centred']); self.assertEqual(res['k'], 1)
+        self.assertEqual((len(res['pairs']), res['only_a'], res['only_b']), (6, [], []))
+        text = '\n'.join(C.lines(res))
+        self.assertIn('one arrangement: all 6 atoms superimpose', text); self.assertIn('primitive cell', text); self.assertIn('½', text)
+
+    def test_a_long_multiple_and_one_past_what_is_tried(self):
+        res = C.compare(self.a, self.other(M=((1, 0, 0), (0, 1, 0), (0, 0, 5)), shift=(0, 0, 0)))
+        self.assertEqual((res['relation'], res['k'], len(res['pairs'])), ('lattice', 5, 120))
+        res = C.compare(self.a, self.other('nine.cif', M=((3, 0, 0), (0, 3, 0), (0, 0, 1)), shift=(0, 0, 0)))
+        self.assertEqual(res['relation'], 'multiple')
+        text = '\n'.join(C.lines(res))
+        self.assertIn('a multiple above 8, which is not tried', text); self.assertNotIn('not one lattice', text)
+
+    def test_a_pseudo_translation_does_not_end_the_search(self):
+        # every atom has a near-copy half a cell up c: the origin at c/2 fits to 0.09 Å, the true one exactly
+        P1 = ("data_p\n_symmetry_space_group_name_H-M 'P 1'\n_cell_length_a 5\n_cell_length_b 6\n_cell_length_c 10\n_cell_angle_alpha 90\n_cell_angle_beta 90\n"
+              "_cell_angle_gamma 90\nloop_\n_space_group_symop_operation_xyz\n'x, y, z'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n"
+              "_atom_site_fract_y\n_atom_site_fract_z\n%s")
+        atoms = ['Zn1 Zn 0.10 0.20 0.100', 'Zn2 Zn 0.10 0.20 0.607', 'S1 S 0.40 0.60 0.200', 'S2 S 0.40 0.60 0.709',
+                 'O1 O 0.70 0.10 0.300', 'O2 O 0.70 0.10 0.809', 'O3 O 0.25 0.85 0.400', 'O4 O 0.25 0.85 0.909']
+        a = os.path.join(self.tmp, 'pa.cif'); b = os.path.join(self.tmp, 'pb.cif')
+        with open(a, 'w') as f:
+            f.write(P1 % '\n'.join(atoms) + '\n')
+        with open(b, 'w') as f:
+            f.write(P1 % '\n'.join([atoms[3], atoms[2]] + atoms[:2] + atoms[4:]) + '\n')      # the same atoms, two lines exchanged
+        res = C.compare(a, b)
+        self.assertLess(res['rms'], 0.001); self.assertEqual([round(x, 3) for x in res['shift']], [0.0, 0.0, 0.0])
+
+    def test_the_layer_repeat_and_a_layer_of_the_other_hand(self):
+        b = os.path.join(self.tmp, 'wide.cif')
+        reset(self.st, ((2, 0, 0), (0, 1, 0), (0, 0, 1)), (0, 0, 0), b)
+        other = B.Structure(b)
+        lay = C.common_layer(tuple(self.st.cell), tuple(other.cell), C.atoms_of(self.st), C.atoms_of(other), C.shared_mesh(tuple(self.st.cell), tuple(other.cell)))
+        self.assertEqual(lay['mesh'][2], (2, 0, 0))                                 # B's a is 2a of A: two primitive meshes of that plane …
+        self.assertAlmostEqual(lay['d_a'], lay['d_b'], places=2)                     # … and the repeat along the normal is still A's own
+        res = {'a': self.st, 'b': other, 'tol': 0.5, 'mesh': [], 'layer': dict(lay, up=-1)}
+        self.assertIn('mirrored in the plane of the layer', '\n'.join(C._layer_lines(res)))
+        self.assertNotIn('turned over', '\n'.join(C._layer_lines(res)))
+
+    def test_two_models_with_no_element_in_common(self):
+        b = os.path.join(self.tmp, 'sr.cif')
+        with open(b, 'w') as f:
+            f.write(TESTITE.replace(' Ca ', ' Sr ').replace(' S ', ' Se ').replace(' O ', ' F '))
+        text = '\n'.join(C.lines(C.compare(self.a, b)))
+        self.assertIn('no element in common', text); self.assertNotIn('no origin puts', text)
 
     def test_a_setting_and_a_vector_as_words(self):
+        self.assertEqual(C._vector((0.5, 0.5, 0)), '½a + ½b'); self.assertEqual(C._vector((-2 / 3, -1 / 3, 1.5)), '−⅔a − ⅓b + 1½c')
         self.assertEqual(C._vector((1, 0, 1)), 'a + c'); self.assertEqual(C._vector((0, -2, 0)), '−2b'); self.assertEqual(C._vector((-1, 1, 0)), '−a + b')
         maps = C.lattice_maps(self.st.cell, self.st.cell)
         self.assertEqual(maps[0][1], ((1, 0, 0), (0, 1, 0), (0, 0, 1)))             # the simplest setting first
