@@ -52,6 +52,8 @@ package version in `pyproject.toml`.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-29
+
 ### Added
 - **The line numbers of a review copy** (`pxrd lines <manuscript.pdf> ["words" …]`, `line_numbers.py`): a journal's review
   .pdf numbers its lines in the margin — every line or every fifth, per page or running on — and a comment cites them. The
