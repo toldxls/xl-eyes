@@ -66,9 +66,22 @@ class Lints(unittest.TestCase):
         self.assertFalse(any('Mn' in m for m in f), f)
         # an element of the mineral whose formula is written without its charge takes the state the text gives it
         f = [m for m, _a in LI.evidence(dry + ' Charge balance requires all iron as Fe2+.')]
-        self.assertTrue(any('assigns a valence to Fe (Fe2+)' in m for m in f), f)
-        f = [m for m, _a in LI.evidence(dry + ' Charge balance requires Fe2+. Minor Fe3+.')]
+        self.assertTrue(any('the text gives Fe (Fe2+) a valence the formula does not write' in m for m in f), f)      # said of the text: the formula writes no charge
+        f = [m for m, _a in LI.evidence(dry + ' Charge balance requires Fe2+ with minor Fe3+.')]
         self.assertTrue(any('Fe (Fe2+ or Fe3+)' in m for m in f), f)
+        # a charge in a sentence about another mineral, or a sum of sites that only looks like one, is not this mineral's
+        f = [m for m, _a in LI.evidence(dry + ' It occurs with hematite, Fe3+2O3. The M1 site holds Fe2 + Ti in equal parts.')]
+        self.assertFalse(any('valence' in m for m in f), f)
+        # a hydrous mineral is still read as one: no formula heading at all (the whole text, as before), a sentence that
+        # runs on after 'p.f.u.', a hydroxyl written '(OH,F)', and 'Like otherite, the new mineral has the ideal formula …'
+        for wet in ('The formula of testite is CaFe2(SO4)2(OH)2·4H2O. It is monoclinic.',
+                    'Testite. The empirical formula calculated on the basis of 12 O atoms p.f.u. is Ca0.98Fe2.01(SO4)2(OH)2·4H2O. It is monoclinic.',
+                    'Testite. The ideal formula is Ca2Al3(SiO4)3(OH,F). It is monoclinic.',
+                    'Like otherite, the new mineral testite has the ideal formula KAl3(SO4)2(OH)6. It is trigonal.'):
+            self.assertTrue(any('carries H2O or OH' in m for m, _a in LI.evidence(wet)), wet)
+        # … and an anhydrous one is not made hydrous by a relative's ideal formula
+        f = [m for m, _a in LI.evidence('Testite. The empirical formula is Ca0.95Ti2.02O5. Testite is related to otherite, whose ideal formula is NaCa2(Si4O10)(OH)·4H2O.')]
+        self.assertFalse(any('carries H2O or OH' in m for m in f), f)
         self.assertFalse(any('Mn' in f for f in LI._own_formulas(dry)))     # a stretch ends with its sentence
 
 

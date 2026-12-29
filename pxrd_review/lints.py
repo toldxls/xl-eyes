@@ -235,19 +235,28 @@ def crossrefs(paragraphs, docx=True):
 _VALENCE_IN_FORMULA = re.compile(r'(?<![A-Za-z])(Fe|Mn|Ti|V|Cu|Ce|Eu|Cr|Co|Ni|Sb|As|U|Se|Te|Mo|W|Nb|Sn|Pb|Tl|Bi|S)\s?(\d)\s?[+⁺](?!\s?[a-z])|(?<![A-Za-z])(Fe|Mn|Ti|V|Cu|Ce|Eu|Cr|Co|Ni|Sb|As|U|Se|Te|Mo|W|Nb|Sn|Pb|Tl|Bi)[²³⁴⁵⁶]⁺')   # 'Ca2Fe3+2': no word boundary between the 2 and the Fe
 _VALENCE_METHOD = re.compile(r'Mössbauer|Moessbauer|Mossbauer|\bXPS\b|X-ray photoelectron|XANES|XAFS|EXAFS|\bEELS\b|electron energy[- ]loss|wet[- ]chemi|titrat|\bEPR\b|\bESR\b|colorimetr|flank method|spectrophotometr', re.I)   # not 'Kβ': the diffractometer's Kβ filter is on every page
 _VALENCE_ARGUMENT = re.compile(r'bond[- ]valence|charge[- ]balance|electroneutrality|colou?r|pleochro|crystal[- ]chemical|site geometry|bond lengths?|coordination', re.I)
-_HYDROUS_FORMULA = re.compile(r'\(OH\)|\bOH\d|H2O|H₂O|\(H3O\)|H3O\b')                      # the formula's own tokens, not the words 'water' / 'hydroxyl' of the prose
 _OH_EVIDENCE = re.compile(r'(3[0-7]\d\d)\s*(?:cm|cm[-–−]1|cm\s*[-–−]\s*1)|O[-–—]?H stretch|stretching vibrations? of (?:the )?(?:O[-–—]?H|water|hydroxyl)|thermogravimetr|\bTGA?\b|\bDTA\b|\bDSC\b|weight loss|mass loss|loss on ignition|\bLOI\b|H2O (?:was |content (?:was )?)?calculated|water (?:was |content (?:was )?)?calculated|calculated H2O|by difference|Penfield|Karl[- ]Fischer|CHN|hydrogen analys|neutron', re.I)
 
 
 _OWN_ELEMENT = r'(?<![A-Za-z])%s(?![a-zIVX])'                  # the symbol as an element of a formula: not the V of a coordination numeral (VI, IV)
 _FORMULA_HEAD = re.compile(r'\b(?:empirical|ideal(?:i[sz]ed)?|simplified|structural|end-?member|chemical)(?:\s+(?:chemical|structural|end-?member))?\s+formula(?:e|s)?\b', re.I)
-_FORMULA_STOP = re.compile(r'\.\s+[A-Z]|\brequir|\bCrystal system|\bSpace group|\bCHEMICAL TESTS?|ANALYTICAL METHOD|\bZ\s*=|\bwhere\b|\bwhich\b|\b(?:The|An?)\s+(?:empirical|ideal|simplified|structural|end-?member)\b', re.I)
+# where the stretch after a formula heading ends. The sentence's end is told by a CAPITAL after the stop — matched as
+# written, not case-blind: '… 12 O atoms p.f.u. is Ca0.98…' and 'calc. by …' go on
+_FORMULA_STOP = re.compile(r'\.\s+[A-Z]|\n\s*[A-Z][A-Za-z /-]{2,40}:|(?i:\brequir|\bCrystal system|\bSpace group|\bCHEMICAL TESTS?|ANALYTICAL METHOD|\bZ\s*=|\bwhere\b|\bwhich\b'
+                           r'|\b(?:The|An?)\s+(?:empirical|ideal|simplified|structural|end-?member)\b)')
+_HYDROUS_FORMULA = re.compile(r'\(OH[),]|\bOH\d|H2O|H₂O|\(H3O\)|H3O\b')                    # the formula's own tokens, not the words 'water' / 'hydroxyl' of the prose; '(OH,F)' is a hydroxyl too
+_VALENCE_TIGHT = re.compile(r'(?<![A-Za-z])(Fe|Mn|Ti|V|Cu|Ce|Eu|Cr|Co)(\d)[+⁺](?![A-Za-z])|(?<![A-Za-z])(Fe|Mn|Ti|V|Cu|Ce|Eu|Cr|Co)[²³⁴⁵⁶]⁺')   # 'Fe3+' as one token: 'Ce2 + M4□' is a sum
+_MINERAL_WORD = re.compile(r'\b[A-Za-zà-ÿ]{4,}(?:ite|lite|ine|ene|ase|yte)(?:-\([A-Za-z0-9]+\))?\b(?<!\bdefinite)(?<!\bopposite)(?<!\bcomposite)(?<!\bdespite)(?<!\bquite)(?<!\bdetermine)(?<!\bcombine)(?<!\bexamine)(?<!\broutine)(?<!\bbase)(?<!\bphase)(?<!\bcase)(?<!\bincrease)(?<!\bdecrease)(?<!\brelease)(?<!\bdefine)(?<!\bfine)(?<!\bline)(?<!\bcrystalline)(?<!\balkaline)(?<!\bsite)(?<!\bwhite)(?<!\bwrite)(?<!\bfinite)(?<!\binfinite)')
+_OWN_SUBJECT = re.compile(r'\b(?:the|this)\s+(?:new\s+|title\s+|studied\s+)?(?:mineral|species|phase)\b[^.]{0,60}\Z', re.I)
 
 
 def _own_formulas(text, span=220):
     """The stretches of text that hold the mineral's own formulas: what follows each 'empirical / ideal / simplified /
-    structural / end-member / chemical formula', cut at the next formula heading, at 'requires', 'Crystal system',
-    'Z =', 'where' or `span` characters. Loose on purpose — it is searched for a valence or a water, never parsed."""
+    structural / end-member / chemical formula', cut at the next formula heading, at a new heading line, at 'requires',
+    'Crystal system', 'Z =', 'where' or `span` characters. A heading that names another mineral ('related to otherite,
+    a mineral with simplified formula …') is that mineral's — unless the mineral under study is the sentence's subject
+    ('Like alunite, the new mineral has the ideal formula …'). Loose on purpose: it is searched for a valence or a
+    water, never parsed."""
     out = []
     try:
         from pxrd_review import paper_extract as PE
@@ -255,12 +264,22 @@ def _own_formulas(text, span=220):
     except Exception:
         PE = None; name = ''
     stem = name[:8]; tail = name.rsplit('-', 1)[-1][:8]
-    for m in _FORMULA_HEAD.finditer(text):
-        if PE and stem:                                             # 'related to otherite, a mineral with simplified formula …': otherite's
+    heads = list(_FORMULA_HEAD.finditer(text))
+    for n, m in enumerate(heads):
+        if PE and stem and not _OWN_SUBJECT.search(text[max(0, m.start() - 80):m.start()]):
             who = PE._attributed_to(text[max(0, m.start() - 160):m.end() + 40])
             if who and stem not in who and tail not in who:
                 continue
+            # the heading's own clause: 'related to otherite, a mineral with simplified formula …' — another mineral named
+            # right before it, and the mineral under study not again after that name
+            clause = text[max(0, m.start() - 70):m.start()]
+            clause = clause[max(clause.rfind('. '), clause.rfind('; ')) + 1:]
+            others = [o for o in _MINERAL_WORD.finditer(clause) if stem not in o.group(0).lower() and tail not in o.group(0).lower()]
+            if others and stem not in clause[others[-1].end():].lower():
+                continue
         seg = text[m.end():m.end() + span]
+        if n + 1 < len(heads) and heads[n + 1].start() - m.end() < span:
+            seg = text[m.end():heads[n + 1].start()]              # the next formula heading starts another formula
         st = _FORMULA_STOP.search(seg, 3)
         seg = seg[:st.start()] if st else seg
         if re.search(r'[A-Z][a-z]?\d|\([A-Z]', seg):                 # an element with a count, or a bracketed group: a formula is there
@@ -272,44 +291,54 @@ def evidence(text):
     """[(message, anchor)] — a valence the formula assigns with no valence-sensitive method named (the argument the text
     gives, if any, is quoted); H2O / OH in the formula with no spectroscopic, thermal or analytical evidence named.
     Notes: a valence can rest on bond-valence sums and hydrogen on the structure, and the text may say so in words the
-    lint does not read."""
+    lint does not read. Both read the mineral's OWN formulas where the text introduces any as such; a text that
+    introduces none ('The formula of testite is …') is read whole, as before."""
     out = []
     t = text.replace('\xa0', ' ')
     own = _own_formulas(t)
-    vals = {}
+    ownt = ' '.join(own)
     # the mineral's own formulas when the text gives any: a valence or a water read anywhere else is another mineral's
     # (a comparison table), a method heading's ('H2O: not analysed' on a data form says the opposite of water in the
     # formula), or the prose's (the Mn3+ of an associated mineral)
-    ownt = ' '.join(own)
+    vals = {}
     for m in _VALENCE_IN_FORMULA.finditer(ownt if own else t):
         el = m.group(1) or m.group(3)
         vals.setdefault(el, m.group(0))
+    told = {}
     if own:
-        # an element of the mineral whose formula is written without its charge: the state the text gives it most often
+        # an element of the mineral whose formula is written WITHOUT its charge: the state the text gives it, in a sentence
+        # about the formula, the charges or the mineral itself — not one that names another mineral ('hematite, Fe3+2O3'),
+        # and only a charge written as one token ('Ce2 + M4□' is a sum of sites)
         from collections import Counter
         seen = {}
-        for m in _VALENCE_IN_FORMULA.finditer(t):
-            el = m.group(1) or m.group(3)
-            seen.setdefault(el, Counter())[re.sub(r'\s', '', m.group(0))] += 1
+        for sent in re.split(r'(?<=[.;])\s+', t):
+            if not re.search(r'formula|valence|oxidation state|charge[- ]balanc|electroneutral|bond[- ]valence', sent, re.I):
+                continue
+            for m in _VALENCE_TIGHT.finditer(sent):
+                el = m.group(1) or m.group(3)
+                seen.setdefault(el, Counter())[m.group(0)] += 1
         for el, c in seen.items():
             if el not in vals and re.search(_OWN_ELEMENT % re.escape(el), ownt):
                 states = [v for v, _n in c.most_common()]
-                vals[el] = states[0] if len(states) == 1 else ' or '.join(sorted(states[:2]))   # the text gives it two states and the formula none: both are named
-    vals = {el: v for el, v in vals.items() if el in ('Fe', 'Mn', 'Ti', 'V', 'Cu', 'Cr', 'Ce', 'Co', 'Eu')}   # the elements whose state a probe cannot give and a mineral takes in more than one
-    if vals and not _VALENCE_METHOD.search(t):
+                told[el] = states[0] if len(states) == 1 else ' or '.join(sorted(states[:2]))   # the text gives it two states and the formula none: both are named
+    keep = ('Fe', 'Mn', 'Ti', 'V', 'Cu', 'Cr', 'Ce', 'Co', 'Eu')                   # the elements whose state a probe cannot give and a mineral takes in more than one
+    vals = {el: v for el, v in vals.items() if el in keep}; told = {el: v for el, v in told.items() if el in keep}
+    if (vals or told) and not _VALENCE_METHOD.search(t):
         args = sorted({a.lower() for a in _VALENCE_ARGUMENT.findall(t)})
-        out.append(('evidence: the formula assigns a valence to %s and the text names no valence-sensitive method (Mössbauer, XPS, XANES, EELS, titration) — %s'
-                    % (', '.join('%s (%s)' % (el, v.strip()) for el, v in list(vals.items())[:4]),
-                       'the assignment rests on ' + ', '.join(args[:3]) if args else 'no argument for it is read'), next(iter(vals.values())).strip()))
-    try:                                                        # the ideal formula the paper states is the authority; without one, its other formulas
-        from pxrd_review import paper_extract as PE
-        ideal = PE.ideal_formula(t)
-    except Exception:
-        ideal = None
-    hydrous = bool(_HYDROUS_FORMULA.search(ideal[0])) if ideal else any(_HYDROUS_FORMULA.search(f) for f in own)
+        listed = lambda d: ', '.join('%s (%s)' % (el, v.strip()) for el, v in list(d.items())[:4])
+        said = ' and '.join(x for x in (('the formula assigns a valence to %s' % listed(vals)) if vals else '',
+                                         ('the text gives %s a valence the formula does not write' % listed(told)) if told else '') if x)
+        out.append(('evidence: %s, and the text names no valence-sensitive method (Mössbauer, XPS, XANES, EELS, titration) — %s'
+                    % (said, 'the assignment rests on ' + ', '.join(args[:3]) if args else 'no argument for it is read'),
+                    next(iter((vals or told).values())).strip()))
+    if own:
+        hydrous = any(_HYDROUS_FORMULA.search(f) for f in own)      # the mineral's own formulas, any of them: an ideal formula read elsewhere may be a relative's
+    else:
+        hydrous = bool(_HYDROUS_FORMULA.search(t) and re.search(r'formula', t, re.I))   # no formula introduced as such: the whole text, as before
     if hydrous and not _OH_EVIDENCE.search(t):
         out.append(('evidence: the formula carries H2O or OH and the text names no O–H band, thermal analysis, water determination or difference calculation as its evidence', 'H2O'))
     return out
+
 
 # ----------------------------------------------------------------------------- language
 #
@@ -327,10 +356,10 @@ LANGUAGE = [
     ('relatively + comparative', re.compile(r'\brelatively\s+(smaller|larger|higher|lower|greater|bigger|weaker|stronger|shorter|longer|broader|narrower)\b', re.I),
      "‘relatively’ before a comparative says the comparison twice: the plain adjective, or ‘{1}’ alone"),
 ]
-# Measured on 571 published papers before it was kept: the six rules above stand on 2 % of them or fewer and every match
-# read was the form it names. Two rules were tried and left out — 'data is / was' (128 papers: the verb's subject is
-# usually another noun, 'the density calculated from the data is 1.93') and an unhyphenated 'single crystal data' (46
-# papers: a house style, not a slip).
+# Measured on published papers before it was kept (1141 at the last count): the six rules above stand on 3 % of them or
+# fewer and every match read was the form it names. Two rules were tried and left out — 'data is / was' (the verb's
+# subject is usually another noun, 'the density calculated from the data is 1.93') and an unhyphenated 'single crystal
+# data' (a house style, not a slip).
 #
 # A word written twice. In a .pdf's text a table's cells run together ('Monoclinic Monoclinic', 'Pfg Pfg'), so there only
 # the small words a sentence is built from count — they are what a hand doubles ('the the', 'of of') and no table repeats
@@ -338,8 +367,8 @@ LANGUAGE = [
 # ('Structure structure' is a heading run into its text); 'that that' and 'had had' are English.
 _SMALL = ('the|of|in|to|is|it|at|on|an|we|be|or|as|by|if|and|for|are|was|were|with|from|this|these|those|which|has|have|not|can|also|than|but|its|their|'
           'been|into|both|each|such|may|our|there|then|when|where|while|between|within')
-_DOUBLED_SMALL = re.compile(r'\b(%s)\s+\1\b' % _SMALL)
-_DOUBLED_ANY = re.compile(r'\b([A-Za-z]{3,})\s+\1\b')
+_DOUBLED_SMALL = re.compile(r'\b(%s)\s+\1\b' % _SMALL, re.I)       # 'The the' at a sentence's start is the same slip
+_DOUBLED_ANY = re.compile(r'(?<![-‐‑–])\b([A-Za-z]{3,})\s+\1\b')        # 'X-ray ray', 'in-plane plane': a compound and the word, not a repeat
 _DOUBLED_OK = {'that', 'had'}
 
 
@@ -361,8 +390,17 @@ def language_hits(text, cells=False):
         if m.group(1).lower() in _DOUBLED_OK or m.group(1).isupper():
             continue
         w = re.escape(m.group(1))
-        if re.search(r'\d\W*\Z', text[max(0, s - 6):s]) or re.match(r'\s+%s\b' % w, text[e:]) or re.search(r'\b%s\s+\Z' % w, text[max(0, s - len(m.group(1)) - 4):s]):
+        before = re.search(r'(\S+)\s*\Z', text[max(0, s - 14):s]); after = re.match(r'\s*(\S+)', text[e:e + 14])
+        numeric = lambda t: bool(t) and re.fullmatch(r'[-−–+(]?\d[\d.,]*\)?%?', t.group(1)) is not None
+        if (numeric(before) and numeric(after)) or re.match(r'\s+%s\b' % w, text[e:], re.I) or re.search(r'\b%s\s+\Z' % w, text[max(0, s - len(m.group(1)) - 4):s], re.I):
             continue                                              # 'to' between a table's numbers ('0.005 to to 0.014'), a word three times over: a table's column
+        first, second = text[s:e].split()[0], text[s:e].split()[-1]
+        if first != second and not (first.lower() == second and re.search(r'(?:^|[.!?:]\s)\Z', text[max(0, s - 2):s])):
+            continue                                              # 'The the' opening a sentence is the slip; 'Structure structure' mid-line is a heading run into its text
+        if first == second and first != first.lower() and len(first) <= 2:
+            continue                                              # 'As As', 'In In': two symbols in a table's row
+        if re.match(r'[-‐‑]', text[e:e + 1]):
+            continue                                              # 'by by-products', 'an an-|isotropic' at a line's end: the second is the start of another word
         out.append((s, e, 'repeated word', 'the word is written twice'))
     return sorted(out)
 
@@ -418,19 +456,25 @@ def lint(path):
         paras = re.split(r'\n\s*\n|\n(?=\s*(?:Table|Figure|Fig\.)\s*S?\d)', raw, flags=re.I); notes = None
     is_docx = path.lower().endswith('.docx')
     L = None if is_docx else _pdf_places(path)
+    if L is not None and L.numbered:
+        # a review copy: the captions are looked for on the page's lines WITHOUT its margin numbers ('Table 3,' / '231' / 'the …')
+        paras = re.split(r'\n\s*\n|\n(?=\s*(?:Table|Figure|Fig\.)\s*S?\d)', '\n\n'.join(pg.lined for pg in L.pages), flags=re.I)
     if is_docx:
-        units = [(p, None) for p in paras]
-        for i, p in enumerate(paras):                             # the reference list is its authors' and its journals' wording
-            if _REFS_HEAD.match(p):
-                units = units[:i]; break
+        # the reference list is its authors' and its journals' wording: from its heading (the LAST paragraph that reads
+        # 'References' alone) to the next caption or heading — a manuscript's tables and captions come after it. A table's
+        # row arrives with a tab between its cells: each cell is read on its own ('Monoclinic' / 'Monoclinic' is two cells).
+        heads = [i for i, p in enumerate(paras) if _REFS_HEAD.match(p)]
+        units = []; inside = False
+        for i, p in enumerate(paras):
+            if heads and i == heads[-1]:
+                inside = True; continue
+            if inside and re.match(r'\s*(?:Table|Figure|Fig\.|Appendix|Supplementary|Captions?\b|List of)', p, re.I):
+                inside = False
+            if not inside:
+                units += [(cell, None) for cell in p.split('\t') if cell.strip()]
     elif L is not None:
         from pxrd_review import line_numbers as LN
-        units = []
-        for pg in L.pages:
-            body = pg.text if pg.refs_at is None else pg.text[:pg.refs_at]
-            units.append((body, (lambda i, pg=pg: LN.place((pg.number,) + pg.line_at(i)))))
-            if pg.refs_at is not None:
-                break
+        units = [(body, (lambda i, pg=pg, off=off: LN.place((pg.number,) + pg.line_at(i + off)))) for pg, body, off in L.body_units()]
     else:
         units = [(text, None)]
     found = [(m, a, 'note') for m, a in spectro(text) + notation(paras, notes) + evidence(text)] + crossrefs(paras, docx=is_docx)

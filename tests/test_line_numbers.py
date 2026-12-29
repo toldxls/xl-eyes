@@ -114,6 +114,136 @@ class Margin(unittest.TestCase):
         self.assertIn('(8 times)', m)                                                # pages 1 and 2 only: page 3 opens with 'References'
 
 
+def page_of(doc, lines, numbers=(), right_numbers=(), size=11, x=72, top=90, step=24):
+    """One page: `lines` = texts (or (x, text)) down the page; `numbers` / `right_numbers` = {line index: number} in a margin."""
+    import pymupdf
+    page = doc.new_page(width=595, height=842)
+    for k, ln in enumerate(lines):
+        xx, text = ln if isinstance(ln, tuple) else (x, ln)
+        y = top + k * step if not isinstance(step, (list, tuple)) else top + step[k]
+        if k in dict(numbers):
+            n = str(dict(numbers)[k]); page.insert_text((50 - pymupdf.get_text_length(n, fontsize=8), y), n, fontsize=8)
+        if k in dict(right_numbers):
+            page.insert_text((548, y), str(dict(right_numbers)[k]), fontsize=8)
+        if text:
+            page.insert_text((xx, y), text, fontsize=size)
+    return page
+
+
+class Layouts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='lines2_')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def save(self, doc, name='x.pdf'):
+        path = os.path.join(self.tmp, name); doc.save(path); doc.close()
+        return path
+
+    def test_a_proof_numbered_in_both_margins(self):
+        # two columns of text, the left numbered 1–20 in the left margin, the right 21–40 in the right margin
+        import pymupdf
+        doc = pymupdf.open()
+        for p in range(3):
+            page = doc.new_page(width=595, height=842)
+            for k in range(20):
+                y = 90 + 24 * k
+                a, b = str(1 + k + 40 * p), str(21 + k + 40 * p)
+                page.insert_text((50 - pymupdf.get_text_length(a, fontsize=8), y), a, fontsize=8)
+                page.insert_text((548, y), b, fontsize=8)
+                page.insert_text((60, y), 'left column words row%d page%d here' % (k, p), fontsize=9)
+                page.insert_text((310, y), 'right column words item%d page%d there' % (k, p), fontsize=9)
+        L = LN.Lines(self.save(doc))
+        self.assertTrue(L.numbered); self.assertEqual(len(L.pages[0].columns), 2)
+        self.assertEqual(L.find('row3 page0')[0], (1, 4, True))
+        self.assertEqual(L.find('item3 page0')[0], (1, 24, True))                    # the right margin's number, not the left's
+        self.assertNotIn(' 24 ', ' ' + L.pages[0].text + ' ')                        # neither margin's numbers are the text's
+
+    def test_every_fifth_line_is_counted_not_measured(self):
+        import pymupdf
+        doc = pymupdf.open(); n = 0
+        for p in range(3):
+            gaps = []; y = 0
+            for k in range(25):
+                y += 24 + (14 if k == 11 else 0)                                     # a wider gap before the twelfth line: a heading's space
+                gaps.append(y)
+            lines = ['line%d of page%d and its words' % (k + 1, p) for k in range(25)]
+            page_of(doc, lines, numbers={k: n + k + 1 for k in range(25) if (n + k + 1) % 5 == 0}, step=gaps)
+            n += 25
+        L = LN.Lines(self.save(doc))
+        self.assertTrue(L.numbered); self.assertEqual(L.pages[0].every, 5)
+        self.assertEqual(L.find('line12 of page0')[0], (1, 12, True))                # not 13: counted on the lines, whatever the gap
+        self.assertEqual(L.find('line14 of page0')[0], (1, 14, True))
+        self.assertEqual(L.find('line3 of page1')[0], (2, 28, True))
+
+    def test_a_footnote_under_the_last_line_and_a_missing_number(self):
+        import pymupdf
+        doc = pymupdf.open(); n = 0
+        for p in range(3):
+            lines = ['line%d of page%d and its words' % (k + 1, p) for k in range(28)] + ['a footnote of page%d set below' % p]
+            page_of(doc, lines, numbers={k: n + k + 1 for k in range(28) if (n + k + 1) % 5 == 0})
+            n += 28
+        L = LN.Lines(self.save(doc, 'f.pdf'))
+        self.assertEqual(L.find('line28 of page0')[0], (1, 28, True))                # past the last printed number, still counted
+        self.assertEqual(L.find('line1 of page1')[0], (2, 29, True))
+        self.assertFalse(L.find('a footnote of page0')[0][2])                        # the next page starts at 29: this is no line 29, it is 'near'
+        doc = pymupdf.open()
+        for p in range(3):
+            page_of(doc, ['row%d of page%d and its words' % (k + 1, p) for k in range(20)],
+                    numbers={k: 20 * p + k + 1 for k in range(20) if not (p == 0 and k == 6)})
+        L = LN.Lines(self.save(doc, 'm.pdf'))
+        self.assertEqual(L.find('row7 of page0')[0], (1, 7, True))                   # its number is missing; the lines either side settle it
+
+    def test_a_table_that_counts_its_rows_is_no_line_numbering(self):
+        import pymupdf
+        doc = pymupdf.open()
+        for p in range(4):
+            rows = ['3.25%d  100  1 1 0  3.24%d  98' % (k, k) for k in range(30)]
+            page_of(doc, rows, numbers={k: k + 1 for k in range(30)})
+        L = LN.Lines(self.save(doc))
+        self.assertFalse(L.numbered)
+
+    def test_a_number_is_found_whole_and_an_accent_is_no_obstacle(self):
+        import pymupdf
+        doc = pymupdf.open()
+        for p in range(2):
+            lines = ['The value 12.3567 and the bond 2.356 follow.' if p == 0 else 'Only 135.571 stands here, with 35.57 once.',
+                     'J\u00e1chymov ore was studied, in \u00e5ngstr\u00f6m units.'] + ['filler line %d of page %d with words' % (k, p) for k in range(10)]
+            page_of(doc, lines, numbers={k: 12 * p + k + 1 for k in range(12)})
+        L = LN.Lines(self.save(doc))
+        self.assertEqual(L.find('2.356'), [(1, 1, True)])                            # not inside 12.3567
+        self.assertEqual(LN.where(L, ['35.57']), 'p. 2, line 13')                    # 135.571 is another number
+        self.assertEqual(L.find('J\u00e1chymov ore')[0], (1, 2, True))
+        self.assertEqual(L.find('Ja\u0301chymov ore')[0], (1, 2, True))               # a letter and its combining accent: one letter, however it is stored
+        self.assertEqual(LN._fold('A\u030angstro\u0308m'), LN._fold('\u00c5ngstr\u00f6m'))
+
+    def test_the_readers_get_the_text_without_the_margin_numbers(self):
+        from pxrd_review import paper_extract as PE
+        path = os.path.join(self.tmp, 'n.pdf'); make_pdf(path)
+        text = PE.text_of(path)
+        self.assertIn('solved from the diffraction data and then refined.', text)      # a sentence across two numbered lines, whole
+        self.assertNotRegex(text, r'\bthen \d+ refined')
+        plain = os.path.join(self.tmp, 'u.pdf'); make_pdf(plain, numbered=False)
+        self.assertIs(PE._page_texts(plain)[0], PE._page_texts_raw(plain)[0])        # a document with no line numbers: the very same pages
+
+    def test_the_reference_list_alone_is_left_out(self):
+        import pymupdf
+        doc = pymupdf.open()
+        page_of(doc, ['Mineral   References', 'quartz    this study', 'The sheet is comprised of chains.'] + ['body line %d' % k for k in range(9)],
+                numbers={k: k + 1 for k in range(12)})                               # a table's column head reads 'References' too
+        page_of(doc, ['It is well distinct from the rest.', 'References', 'Smith, A. (2031) A paper comprised of words. J. 1, 2.',
+                      'Jones, B. (2032) Another. J. 3, 4.'] + ['ref line %d' % k for k in range(8)], numbers={k: 13 + k for k in range(12)})
+        page_of(doc, ['more refs and the the end of them', 'Table 1. The polyhedrons of the structure.', 'A caption line.'] + ['row %d' % k for k in range(9)],
+                numbers={k: 25 + k for k in range(12)})
+        path = self.save(doc)
+        got = ' | '.join(m for m, _a in LI.lint(path)['findings'] if m.startswith('language:'))
+        self.assertIn('‘comprised of’', got); self.assertNotIn('(2 times)', got)      # the body's, not the reference title's
+        self.assertIn('‘well distinct’', got)                                        # the page with the column head was not taken for the list's start
+        self.assertIn('‘polyhedrons’', got)                                          # a caption after the list is read again
+        self.assertNotIn('‘the the’', got)                                           # inside the list
+
+
 class Language(unittest.TestCase):
     def rules(self, text, cells=False):
         return [(r, text[s:e]) for s, e, r, _m in LI.language_hits(text, cells)]
@@ -144,6 +274,13 @@ class Language(unittest.TestCase):
         self.assertEqual(self.rules(t, cells=True), [])
         self.assertEqual(self.rules('0.005 to to 0.014 and 0.01 to to to 0.02', cells=True), [])        # a table's 'to' between numbers; a word three times over
         self.assertEqual(self.rules('Structure structure and U U distances'), [])                       # a heading run into its text; a symbol
+        self.assertEqual(self.rules('sites As As and In In; made of by by-products and an an- isotropic one; X-ray ray paths', cells=True), [])
+        self.assertEqual(self.rules('the X-ray ray and in-plane plane'), [])                           # a compound and the word
+        # after a symbol or a figure number the slip is still one; opening a sentence it is too
+        self.assertEqual(self.rules('O2 is is bonded to Ca. See Fig. 2 in in the text. The the bond is short.', cells=True),
+                         [('repeated word', 'is is'), ('repeated word', 'in in'), ('repeated word', 'The the')])
+        # a .docx table row comes with a tab between its cells: each cell on its own
+        self.assertEqual([w for _m, w in LI.language([(c, None) for c in 'Crystal system\tMonoclinic\tMonoclinic'.split('\t')])], [])
 
     def test_one_line_a_phrase_with_its_count(self):
         got = LI.language([('It is comprised of A. It is Comprised of B.', None), ('And comprised  of C.', None)])
