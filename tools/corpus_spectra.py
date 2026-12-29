@@ -48,15 +48,18 @@ def private_names():
     (separated by commas). A path that carries one never feeds a shipped file."""
     names = [n.strip() for n in (os.environ.get('PXRD_PRIVATE_NAMES') or '').split(',')]
     try:
-        with open(PRIVATE_NAMES_FILE, encoding='utf-8') as f:
-            names += [ln.strip() for ln in f if not ln.lstrip().startswith('#')]
+        with open(PRIVATE_NAMES_FILE, encoding='utf-8-sig') as f:                # a byte-order mark is not part of the first name
+            names += [ln.split('#', 1)[0].strip() for ln in f]                   # … nor a comment after a name part of it
     except OSError:
         pass
     return [n for n in dict.fromkeys(names) if n]
 
 
 def _exclude(names=()):
-    return re.compile('|'.join([re.escape(n) for n in names] + [r'proposal|review_out|pxrd-review'])     # unpublished work, the tool's own output and its bundles …
+    # a private name is a FOLDER's name, or the start of one ('Work' keeps out 'Work/…' and 'Work 2031/…'), never letters
+    # inside another word: 'MS' must not shut out 'forms'
+    named = [r'(?:^|[\\/])%s(?![A-Za-z])[^\\/]*[\\/]' % re.escape(n) for n in names]
+    return re.compile('|'.join(named + [r'proposal|review_out|pxrd-review'])     # unpublished work, the tool's own output and its bundles …
                       + r'|(?:^|[\\/])M\d{4}(?!\d)[^\\/]*[\\/]', re.I)                                 # … and a folder named by a memo number alone ('M1234', 'M1234 notes')
 
 

@@ -151,6 +151,10 @@ class WindowsFeed(Tmp):
             CS.EXCLUDE = CS._exclude(['Committee Work'])
             self.assertFalse(CS.feeds_windows('/data/committee work/2031/x.pdf')[0])
             self.assertEqual(CS.feeds_windows('/data/Journal papers/x.pdf'), (True, ''))
+            CS.EXCLUDE = CS._exclude(['MS', 'Work'])
+            self.assertEqual(CS.feeds_windows('/data/forms and items/x.pdf'), (True, ''))      # letters inside another word are not the folder's name
+            self.assertFalse(CS.feeds_windows('/data/MS/x.pdf')[0]); self.assertFalse(CS.feeds_windows('/data/Work 2031/sub/x.pdf')[0])
+            self.assertEqual(CS.feeds_windows('/data/Homework/x.pdf'), (True, ''))
         finally:
             CS.EXCLUDE = saved
         os.environ['PXRD_PRIVATE_NAMES'] = 'Alpha, Beta Folder'
@@ -158,6 +162,16 @@ class WindowsFeed(Tmp):
             self.assertTrue({'Alpha', 'Beta Folder'} <= set(CS.private_names()))
         finally:
             del os.environ['PXRD_PRIVATE_NAMES']
+        # the list file: a byte-order mark, a comment after a name and blank lines are not names
+        saved_file = CS.PRIVATE_NAMES_FILE
+        try:
+            CS.PRIVATE_NAMES_FILE = os.path.join(self.tmp, 'names')
+            with open(CS.PRIVATE_NAMES_FILE, 'w', encoding='utf-8') as f:
+                f.write('\ufeffSecret Work\n\n# a comment\nOther  # why\n')
+            self.assertTrue({'Secret Work', 'Other'} <= set(CS.private_names()))
+            self.assertFalse(any('#' in n or n.startswith('\ufeff') for n in CS.private_names()))
+        finally:
+            CS.PRIVATE_NAMES_FILE = saved_file
 
     def test_only_a_folder_named_as_published_feeds(self):
         pub = os.path.join(self.tmp, 'published'); other = os.path.join(self.tmp, 'new folder')
