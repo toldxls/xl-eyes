@@ -56,7 +56,7 @@ ALERT_RE = re.compile(r'\b([A-Z][A-Z0-9]{2,7})_ALERT_(\d)_([ABCG])\b[ .]*(.*)')
 NUM_RE = re.compile(r'-?\d+\.\d+|\b\d{2,}\b')
 # 'Check Calcd Resid. Dens.  0.61Ang From Ow4     .       0.41 eA-3'
 RESID_RE = re.compile(r'Resid\.?\s*Dens\.?\s+(\d+\.\d+)\s*Ang\s+From\s+([A-Za-z]{1,3}\d{0,2}[A-Za-z]?)', re.I)
-BOOKKEEPING_RE = re.compile(r'\bMissing\b|\bNo [Dd]atum\b|Please Do\b|\bNot Given\b|No _\w+|is missing\b', re.I)   # an item left out of the .cif, not a doubt about the structure
+BOOKKEEPING_RE = re.compile(r'\bMissing\s+_\w+|Transmission Factor Missing|\bNo [Dd]atum\b|Please Do\b|\bNot Given\b|\bNo _\w+|_\w+\s+(?:is\s+)?missing\b', re.I)   # an item left out of the .cif, not a doubt about the structure
 PER_CODE = 4               # alerts listed per code and level; the rest are counted
 H_NEAR = (0.6, 1.05)          # an O–H distance as X-ray difference maps place it
 
@@ -131,7 +131,7 @@ def lines(name, res):
         by_code.setdefault((a['level'], a['code']), []).append(a)
     for (level, code), group in sorted(by_code.items()):
         for a in group[:PER_CODE]:
-            L.append('  %s        %-9s %s' % (level, code, re.sub(r'\s{2,}', ' ', re.sub(r'\s*\.{2,}\s*|\s\.\s', ' ', a['desc'])).strip(' .')))
+            L.append('  %s        %-9s %s' % (level, code, re.sub(r'\s{2,}', ' ', re.sub(r'(?<=\s)\.{2,}(?=\s|$)|\s\.\s', ' ', a['desc'])).strip(' .')))
         if len(group) > PER_CODE:
             L.append('  %s        %-9s … and %d more of this alert' % (level, code, len(group) - PER_CODE))
     if missing:

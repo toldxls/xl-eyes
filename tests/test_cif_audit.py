@@ -254,6 +254,15 @@ class Audit(unittest.TestCase):
         self.assertEqual(z('SO3 = 12.10 wt% and S = 0.85 wt% were allotted to the two sites.', 'A second grain with P:S = 0.55:0.45 is the same.'), [])
         g = z('The refinement converged to R1 = 0.0312 for 512 reflections, wR2 = 0.0701 and S = 1.37.')
         self.assertEqual(len(g), 1, g); self.assertIn('gives 1.37, the .cif 1.13', g[0])
+        # the forms a refinement's numbers take; a table states its own; a site's contents and a formula basis are not it
+        self.assertEqual(len(z('Final agreement factors: Robs = 0.0396, Rall = 0.0456, S = 1.05.')), 1)
+        self.assertEqual(len([r for r in CA.check_numbers(st, [('table', 'GooF\tS = 1.05')]) if r['text'].startswith('GoF:')]), 1)
+        for s_ in ('The X site refined to S = 0.52 and Se = 0.48.', 'The refinement gives a ratio P : S = 0.42 : 0.41.',
+                   'The formula was calculated on the basis of S = 2.00; the structure was refined on F2.', 'Site-scattering refinement gave S = 1.94 atoms per formula unit.'):
+            self.assertEqual(z(s_), [], s_)
+        # Z in another sentence than the cell is not the cell's; Z before its cell, in one sentence, is
+        self.assertEqual(z('a = 8.000(1) Å, V = 512.0(2) Å3. The heavy atom (Z = 92) dominates the scattering.'), [])
+        self.assertEqual(len(z('The mineral is cubic, Z = 2, a = 8.000(1) Å, V = 512.0(1) Å3.')), 1)
 
     def test_audit_lines_and_checkcif(self):
         rep = os.path.join(self.tmp, 'r.txt')
@@ -368,7 +377,7 @@ class CrystalShape(unittest.TestCase):
         t = self.notes('_exptl_absorpt_coefficient_mu 25.0\n_exptl_absorpt_correction_type multi-scan\n' + size)
         self.assertEqual(len(t), 1, t)
         self.assertIn('crystal 0.2 × 0.15 × 0.01 mm (a plate, 20 : 1) with μ 25.00 mm⁻¹', t[0])
-        self.assertIn('transmitted 0.78, one along its longest 0.01', t[0]); self.assertIn('the correction is multi-scan', t[0])
+        self.assertIn('transmitted 0.78, one along its longest 0.0067 — 116 times less', t[0]); self.assertIn('the correction is multi-scan', t[0])
         # the same crystal corrected from its faces, a weak absorber, an equant crystal: nothing to say
         self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 25.0\n_exptl_absorpt_correction_type analytical\n' + size), [])
         self.assertEqual(self.notes('_exptl_absorpt_coefficient_mu 1.5\n_exptl_absorpt_correction_type multi-scan\n' + size), [])
@@ -428,11 +437,37 @@ class FlackNote(unittest.TestCase):
             f.write(cif.replace('HKLF 4', 'BASF 0.28\nHKLF 4'))
         self.assertFalse(any('no BASF' in r['text'] for r in CA.check_refinement(B.Structure(path))))
 
+    def test_a_mirror_twin_is_not_an_inversion_twin(self):
+        # P 1 here: a mirror law differs from the inversion by no operation of the group, and its BASF is not the Flack parameter
+        t = self.notes("_refine_ls_abs_structure_Flack 0.45(3)", "TWIN 1 0 0 0 1 0 0 0 -1\nBASF 0.20")
+        self.assertEqual(len(t), 1, t); self.assertIn('an inversion twin not modelled', t[0]); self.assertIn('by another law', t[0])
+        self.assertFalse(any('invert the model' in x for x in self.notes("_refine_ls_abs_structure_Flack 0.81(1)", "TWIN 1 0 0 0 1 0 0 0 -1\nBASF 0.20")))
+
+    def test_a_sentence_that_denies_the_inversion_twin(self):
+        for details in ("'Inversion twinning was tested and not found.'", "'Racemic twinning was excluded.'", "'Refined without inversion twinning.'"):
+            t = self.notes("_refine_ls_abs_structure_Flack 0.71(2)\n_refine_ls_abs_structure_details %s" % details)
+            self.assertEqual(len(t), 1, (details, t)); self.assertIn('an inversion twin not modelled', t[0], details)
+        # with no s.u. printed, 'the larger one' needs a fraction well past one half
+        self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.53", "TWIN\nBASF 0.53"), [])
+        self.assertEqual(len(self.notes("_refine_ls_abs_structure_Flack 0.66", "TWIN\nBASF 0.66")), 1)
+
     def test_the_twin_loop_holds_the_inversion(self):
         loop = ("loop_\n_twin_individual_id\n_twin_individual_mass_fraction_refined\n" +
                 "".join("_twin_individual_twin_matrix_%d%d\n" % (i, j) for i in (1, 2, 3) for j in (1, 2, 3)) +
                 "1 0.61(2) 1 0 0 0 1 0 0 0 1\n2 0.39(2) -1 0 0 0 -1 0 0 0 -1\n")
         self.assertEqual(self.notes("_refine_ls_abs_structure_Flack 0.39(2)", loop=loop), [])
+
+    def test_two_laws_and_a_stated_axis(self):
+        # a .res law and another in the twin loop, and a text that names the twin axis: every law is judged (the second once raised)
+        loop = ("loop_\n_twin_individual_id\n_twin_individual_mass_fraction_refined\n" +
+                "".join("_twin_individual_twin_matrix_%d%d\n" % (i, j) for i in (1, 2, 3) for j in (1, 2, 3)) +
+                "1 0.7 1 0 0 0 1 0 0 0 1\n2 0.3 0 1 0 1 0 0 0 0 -1\n")
+        cif = CIF.replace('HKLF 4', 'TWIN -1 0 0 0 -1 0 0 0 1\nBASF 0.3\nHKLF 4').replace('_shelx_res_file', loop + '_shelx_res_file')
+        path = os.path.join(self.tmp, 'two.cif')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(cif)
+        recs = CA.check_twin(B.Structure(path), [('p', 'The crystal is twinned by merohedry, with a twin axis along [001].')])
+        self.assertGreaterEqual(sum(1 for r in recs if 'TWIN' in r['text'] or 'twin loop' in r['text']), 2, recs)
 
     def test_a_twin_by_another_law_does_not_settle_it(self):
         t = self.notes("_refine_ls_abs_structure_Flack 0.26(8)", "TWIN 1 0 0 0 -1 0 0 0 -1\nBASF 0.58310")

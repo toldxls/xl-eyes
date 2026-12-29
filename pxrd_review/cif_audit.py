@@ -252,15 +252,28 @@ def _inversion_twin_refined(st, m, flack):
     BASF beside a TWIN equals the Flack parameter."""
     items = st.block['items']
     det = items.get('_refine_ls_abs_structure_details') or ''
-    if re.search(r'inversion[- ]twin|racemic', det, re.I) and not re.search(r'\b(?:no|not)\b[^.]{0,20}(?:inversion[- ]twin|racemic)', det, re.I):
-        return True
+    for mm in re.finditer(r'inversion[- ]twin\w*|racemic\w*', det, re.I):
+        # said, and not denied on either side: 'no inversion twinning', 'without …', '… was tested and not found', '… was excluded'
+        if not re.search(r'\b(?:no|not|nor|neither|without|absence of|rule[sd]? out|excluded?)\b[^.;]{0,25}$', det[max(0, mm.start() - 40):mm.start()], re.I) \
+                and not re.match(r'[^.;]{0,40}?\b(?:not|no|excluded|ruled out|absent|rejected|unnecessary)\b', det[mm.end():mm.end() + 60], re.I):
+            return True
     tw = (m or {}).get('twin')
     if tw:
         M = tw[0]
-        if _det3(M) < 0 or tw[1] < 0:                           # an improper law, or TWIN … −n (the law and racemic twinning)
+        if tw[1] < 0:                                           # TWIN … −n: the law and racemic twinning together
             return True
+        if all(abs(M[i][j] - (-1 if i == j else 0)) <= 0.01 for i in range(3) for j in range(3)):
+            return True                                         # the bare TWIN: the inversion itself
         if any(abs(b - flack) < 0.002 for b in (m.get('basf') or [])):
             return True
+        if _det3(M) < 0:
+            # another improper law (a mirror) is the inversion twin only where it differs from the inversion by an operation
+            # of the group; a mirror twin of a P1 structure with its own BASF says nothing of the absolute structure
+            try:
+                if twin_law(st, M).get('symop') == '-':
+                    return True
+            except Exception:
+                pass
     return any(all(abs(Mx[i][j] - (-1 if i == j else 0)) <= 0.01 for i in range(3) for j in range(3)) for Mx in _twin_loop_laws(st))
 
 
@@ -301,7 +314,7 @@ def check_refinement(st, lines=None):
         if _inversion_twin_refined(st, m, fl):
             # the parameter IS the refined fraction of the inverted component: nothing is left unmodelled. Above one half
             # the coordinates are those of the smaller component
-            if fl > 0.5 + max(3.0 * (fl_esd or 0.0), 0.02):
+            if fl > (0.5 + max(3.0 * fl_esd, 0.02) if fl_esd is not None else 0.6):   # with no s.u. printed, only a fraction well past one half
                 note('Flack parameter %s: refined as an inversion twin, and the inverted component is the larger one — the coordinates describe the minor component; invert the model' % raw)
         elif REFINE_RULES['flack'][0] <= fl <= REFINE_RULES['flack'][1]:
             other = bool((m or {}).get('twin')) or bool((m or {}).get('basf')) or bool(_twin_loop_laws(st))
@@ -335,12 +348,13 @@ def check_refinement(st, lines=None):
     if mu and dmax and dmin and dmin > 0 and not flat_said and dmax / dmin >= REFINE_RULES['shape_aspect'] and mu * (dmax - dmin) >= REFINE_RULES['shape_mu_path']:
         ctype = (items.get('_exptl_absorpt_correction_type') or '').strip().strip("'\"").lower()
         if not re.search(r'analyt|numer|integrat|gauss|face', ctype):
-            shape = ('a needle' if dmid and dmax >= 3 * dmid else 'a plate' if dmid and dmid >= 3 * dmin else 'a lath') if dmid else 'a plate or a needle'
+            long_, flat_ = bool(dmid) and dmax >= 3 * dmid, bool(dmid) and dmid >= 3 * dmin
+            shape = ('a blade' if long_ and flat_ else 'a needle' if long_ else 'a plate' if flat_ else 'a lath') if dmid else 'a plate or a needle'
             t_short, t_long = math.exp(-mu * dmin), math.exp(-mu * dmax)
             rmax, rmin = num('_refine_diff_density_max'), num('_refine_diff_density_min')
             note('crystal %s mm (%s, %.0f : 1) with μ %.2f mm⁻¹: a beam through its shortest dimension is transmitted %.2f, one along its longest %s — %.0f times less; '
                  'the correction is %s, not one computed from the crystal\'s faces%s'
-                 % (' × '.join('%g' % d for d in (dmax, dmid, dmin) if d), shape, dmax / dmin, mu, t_short, ('%.2f' % t_long) if t_long >= 0.005 else ('%.1e' % t_long), t_short / t_long,
+                 % (' × '.join('%g' % d for d in (dmax, dmid, dmin) if d), shape, dmax / dmin, mu, t_short, '%.2g' % t_long, t_short / t_long,
                     ctype if ctype and ctype not in ('?', '.') else 'not stated',
                     ' (largest difference peak and hole %+.2f / %+.2f e Å⁻³)' % (rmax, rmin) if rmax is not None and rmin is not None else ''))
     basf = (m or {}).get('basf') or []
@@ -587,9 +601,9 @@ def twin_law(st, M):
     elif close(Mc, [[-x for x in r] for r in I]):
         out['kind'] = 'inversion'
     elif abs(det - 1) < 0.05:
-        out['kind'] = {-1: 'twofold', 0: 'threefold', 1: 'fourfold', 2: 'sixfold'}.get(int(round(tr)), 'other')
+        out['kind'] = {-1: 'twofold', 0: 'threefold', 1: 'fourfold', 2: 'sixfold'}.get(int(round(tr)), 'other') if abs(tr - round(tr)) <= 0.05 else 'other'   # trace 2.2 is a rotation of 53°, not a sixfold
     elif abs(det + 1) < 0.05:
-        out['kind'] = {1: 'mirror', 0: 'rotoinversion', -1: 'rotoinversion', -2: 'rotoinversion'}.get(int(round(tr)), 'other')
+        out['kind'] = {1: 'mirror', 0: 'rotoinversion', -1: 'rotoinversion', -2: 'rotoinversion'}.get(int(round(tr)), 'other') if abs(tr - round(tr)) <= 0.05 else 'other'
     else:
         out['kind'] = 'other'
     # the axis (eigenvalue +1 of a rotation; the normal, eigenvalue −1, of a mirror): a null vector of Mc − λI
@@ -722,14 +736,14 @@ def check_twin(st, lines=None):
     if m and m['twin']:
         laws.append(('the .res TWIN', m['twin'][0]))
     items = st.block['items']
-    shown = {}                                                    # id(law) -> the matrix as the file prints it
+    as_printed = {}                                               # id(law) -> the matrix as the file prints it
     for Mx in _twin_loop_laws(st):
         same = lambda A, Bm: all(abs(A[i][j] - Bm[i][j]) <= 0.01 for i in range(3) for j in range(3))
         # a twin loop's matrix is written for the axes by some programs (JANA) and for hkl by others: the cell decides —
         # only one of the matrix and its transpose is a point operation on hkl unless both are (then they agree)
         Mh = _as_hkl_law(st, Mx)
         if not any(same(Mh, L) for _w, L in laws):
-            laws.append(("the .cif's twin loop", Mh)); shown[id(Mh)] = Mx
+            laws.append(("the .cif's twin loop", Mh)); as_printed[id(Mh)] = Mx
     if not laws:
         return recs
     text = ' '.join(t for _k, t in (lines or []))
@@ -740,7 +754,7 @@ def check_twin(st, lines=None):
             tl = twin_law(st, M)
         except Exception:
             continue
-        mtxt = '(' + '; '.join(' '.join(('%g' % x) for x in r) for r in shown.get(id(M), M)) + ')'
+        mtxt = '(' + '; '.join(' '.join(('%g' % x) for x in r) for r in as_printed.get(id(M), M)) + ')'
         axis_txt = ''
         if tl.get('axis_direct') or tl.get('axis_recip'):
             d = _fmt_dir(tl['axis_direct'], '[]'); r = _fmt_dir(tl['axis_recip'], '()')
@@ -908,14 +922,27 @@ def _own_cell_before(st, ctx):
     return last[1] if last else None
 
 
-_REFINE_WORDS = re.compile(r'\bR\s*1?\s*[=\[(]|\bwR|refine|reflections|goodness|\bGoF\b', re.I)
+def _z_context(before, text, m):
+    """Where a 'Z = n' looks for its cell: its own sentence, up to the Z and after it ('Z = 4, a = …'); the paragraph
+    before only when the Z opens its own line. 'V = 512 Å3. The heavy atom (Z = 92) …' is another sentence."""
+    a = max(text.rfind('. ', 0, m.start()), text.rfind('; ', 0, m.start())) + 1
+    b = min(x for x in (text.find('. ', m.end()), text.find('; ', m.end()), len(text)) if x >= 0)
+    own = text[a:m.start()] + ' ' + text[m.end():b]
+    return ((before[-400:] + ' ') if not text[:m.start()].strip(' (') else '') + own
+
+
+_REFINE_WORDS = re.compile(r'\bR\s*(?:1|obs|all|gt|int|w)?\s*[=\[(]|\bwR|refine|reflections|goodness|\bGoo?F\b|agreement factor|converged', re.I)
 
 
 def _is_gof(text, m):
     """A bare 'S = 1.05' is the goodness of fit only among the refinement's numbers, and never when it is a ratio's
     second term or carries a unit of composition."""
-    if text[max(0, m.start() - 1):m.start()] == ':' or re.match(r'\s*(?:wt|%|apfu|at\.|a\.p\.f\.u)', text[m.end():m.end() + 10], re.I):
-        return False
+    if re.search(r':\s*$', text[max(0, m.start() - 3):m.start()]) or re.match(r'\s*(?:wt|%|a?pfu|at\.|a\.p\.f\.u|atoms?\b|per formula|:)', text[m.end():m.end() + 14], re.I):
+        return False                                             # 'P : S = 0.42 : 0.41', 'S = 0.97 wt%', 'S = 1.94 atoms per formula unit'
+    if re.search(r'(?:basis of|normali[sz]ed to|sum of|total of)\s*$', text[max(0, m.start() - 16):m.start()], re.I):
+        return False                                             # 'calculated on the basis of S = 2.00'
+    if re.match(r'\s*(?:and|,|;|\+)\s*[A-Z][a-z]?\s*=', text[m.end():m.end() + 14]) or re.search(r'\b[A-Z][a-z]?\s*=\s*\d?\.\d+\s*(?:and|,|;|\+)\s*$', text[max(0, m.start() - 22):m.start()]):
+        return False                                             # 'refined to S = 0.52 and Se = 0.48': a site's contents
     return bool(_REFINE_WORDS.search(text[max(0, m.start() - 150):m.end() + 80]))
 
 
@@ -949,9 +976,9 @@ def check_numbers(st, lines):
                     continue                                    # 'R indices (all data) R1 = …': the all-data row, matched by its own statement
                 if how == 'r' and name.startswith('wR2 (I') and re.search(r'\ball(?: data)?\b', text[max(0, m.start() - 60):m.start()], re.I):
                     continue
-                if name == 'Z' and kind != 'table' and _own_cell_before(st, (before + ' ' + text[:m.start()])[-400:]) is not True:
+                if name == 'Z' and kind != 'table' and _own_cell_before(st, _z_context(before, text, m)) is not True:
                     continue                                    # a Z with no cell of this structure before it: an atomic number, a group's, a related mineral's, a comparison row
-                if name == 'GoF' and m.group(0)[:1] == 'S' and not _is_gof(text, m):
+                if name == 'GoF' and m.group(0)[:1] == 'S' and kind != 'table' and not _is_gof(text, m):
                     continue                                    # 'S = 0.97 wt%', 'P:S = 0.42:0.41': sulfur, not the goodness of fit
                 key = (name, val)
                 if key in seen:
