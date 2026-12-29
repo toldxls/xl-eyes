@@ -1914,6 +1914,9 @@ def structure_lines(structure, nu1, nu3, oh):
                 len(ur), src, _span(distinct[0], distinct[-1], '%.2f'), nu1[0], BC, abs(bc_nu1_inv(distinct[-1]) - bc_nu1_inv(distinct[0]))))
         elif len(ur) == 1 and len(nu1) >= 2:
             lines.append('uranyl: %d ν1 bands stated (%s cm⁻¹) for the one independent ion of %s (information)' % (len(nu1), ', '.join('%g' % p for p in nu1[:5]), src))
+        elif len(nu1) > len(ur) >= 2:                              # more components than ions: a band of the set is something else (a factor-group component, ν3)
+            lines.append('uranyl: %d ν1 bands stated (%s cm⁻¹) for the %d independent ions of %s (information)' % (
+                len(nu1), ', '.join('%g' % p for p in nu1[:8]) + (' …' if len(nu1) > 8 else ''), len(ur), src))
     hb = [d for _D, _A, d, _h in (structure.get('hbonds') or []) if LIB_MIN_OO <= d <= 3.3]
     if hb and oh:
         lo, hi = min(hb), max(hb)

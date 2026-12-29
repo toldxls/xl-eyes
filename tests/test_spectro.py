@@ -672,6 +672,7 @@ class Wording(unittest.TestCase):
                      'hbonds': [('O3', 'O7', 2.80, 'H'), ('O4', 'O8', 2.95, 'H')]}
         infos += S.structure_lines(structure, [822.0], [856.0], [2840.0, 3400.0, 3600.0])
         infos += S.structure_lines({'uranyl': [('U1', [1.75, 1.76], 1.755)], 'source': 'the bond table the paper prints'}, [850.0, 861.0], [], [])
+        infos += S.structure_lines({'uranyl': [('U1', [1.75, 1.76], 1.755), ('U2', [1.79, 1.81], 1.80)], 'source': 'the .cif'}, [812.0, 826.0, 841.0], [], [])
         # the formula beside the bands, and the assignment table: information, every template
         water = 'A band at 1634 cm–1 is assigned to the H–O–H bending vibration of H2O. '
         for formula, body in (('Ca2(UO2)3(SO4)2(OH)6·4H2O', RAMAN + OHS), ('Ca2(UO2)3(SO4)2(OH)6·4H2O', RAMAN),
