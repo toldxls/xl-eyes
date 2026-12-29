@@ -357,23 +357,27 @@ PO_NEAR = 0.006            # a computed line belongs to the observed line within
 PO_R = (0.8, 1.25)         # an r inside this range is no preferred orientation worth the name
 PO_BEFORE = 0.20           # the misfit R = Σ|Iobs − k·Icalc| / Σ Iobs as computed must be at least this, and fall by at least …
 PO_ABS = 0.08
-PO_GAIN = 0.45             # … this share on the fit alone, over at least `PO_LINES_ALONE` lines, or by …
+PO_RANGE = (0.2, 5.0)      # the r looked at: a fit that ends on either edge is 'at most' / 'at least', not a value
+PO_CLOSE = 0.85            # a second plane that gains this share of what the best gains: the direction is not settled
+PO_GAIN = 0.50             # … this share on the fit alone (above every gain a randomised measurement showed), over at least `PO_LINES_ALONE` lines, or by …
 PO_LINES_ALONE = 15
 PO_GAIN_WITH = 0.25        # … this share when the direction is one the text itself gives: the cleavage or flattening plane, the elongation
 PO_AXIS = 15.0             # degrees between a stated elongation [uvw] and the fitted plane's normal
 # Set on 94 corpus papers that print observed and calculated lines beside a .cif. A fit of one number over a dozen
-# directions gains something on any table (median 15 % on Gandolfi and capillary data, which have none), so the fit
-# alone must gain 45 %: that keeps the two papers that put their intensity differences down to preferred orientation and
-# two silent flat-plate patterns, and leaves one of 52 randomised measurements (a pseudo-Gandolfi pattern of one grain).
-# Below that the paper's own description decides — its cleavage, its plates, its needles.
+# directions gains something on any table (up to 45 % on Gandolfi and capillary data, which have none), so the fit
+# alone must gain half: that keeps one of the two papers that put their intensity differences down to preferred
+# orientation and one silent flat-plate pattern, and leaves no randomised measurement. Below that the paper's own
+# description decides — its cleavage, its plates, its needles (the other of the two papers is kept that way).
 
 
 _IDX = r'[-−–¯]?\s?\d'
-_PLANE = re.compile(r'[{(]\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*[})]')
-_AXIS = re.compile(r'\[\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*\]')
-_PLANE_WORD = re.compile(r'cleavage|tabular|platy|plates?\b|flattened|lamell|micaceous|flakes?\b|foliat', re.I)
-_AXIS_WORD = re.compile(r'elongat|acicular|needles?\b|fibr|prismatic|laths?\b|bladed', re.I)
-_RANDOM = re.compile(r'Gandolfi|Debye[-–— ]Scherrer|capillar|randomi[sz]', re.I)
+_PLANE = r'[{(]\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*[})]'
+_AXIS = r'\[\s*(' + _IDX + r')\s*(' + _IDX + r')\s*(' + _IDX + r')\s*\]'
+_PLANE_WORD = re.compile(r'cleavages?|tabular|platy|plates?\b|flattened|lamell\w*|micaceous|flakes?\b|foliat\w*', re.I)
+_AXIS_WORD = re.compile(r'elongat\w*|acicular|needles?\b|fibr\w*|prismatic|laths?\b|bladed', re.I)
+_CONNECT = r'(?:on|parallel\s+to|along|normal\s+to|in\s+the\s+direction\s+of|‖|\|\|)\s*'
+_STOP = re.compile(r';|\bforms?\b|\btwin|\bcomposition plane|\bstriat', re.I)          # where the habit's own words end: a list of forms, a twin plane, are not it
+_RANDOM = (('Gandolfi', r'Gandolfi'), ('Debye–Scherrer', r'Debye[-–— ]Scherrer'), ('capillary', r'capillar\w*'), ('randomised', r'randomi[sz]\w*'))
 
 
 def _int3(m):
@@ -381,33 +385,57 @@ def _int3(m):
 
 
 def stated_habit(text):
-    """[('plane' | 'axis', (h, k, l), the words)] — the cleavage, flattening and elongation the text gives with indices:
-    a plane named in a sentence about cleavage, plates or tablets; a direction in one about elongation, needles or laths."""
+    """[('plane' | 'axis', (h, k, l), the words)] — the cleavage, flattening and elongation the text gives with indices.
+    A plane counts where the sentence ties it to the habit word: right beside 'cleavage' ('{001} cleavage', 'cleavage
+    {010}'), or after 'on / parallel to / along' following the word ('tabular on {100}', 'perfect on {001} and good on
+    {100}'); a direction after 'along / parallel to' following an elongation word. The reading stops at a list of forms
+    or a twin plane ('flattened on {001} and the observed forms are {001} and {110}' gives one plane), a cleavage the
+    sentence denies is none, and a glass fibre the crystal was mounted on is no elongation."""
     out = []
+    def add(kind, m, words):
+        idx = _int3(m)
+        if any(idx) and (kind, idx) not in [(k_, i_) for k_, i_, _q in out]:
+            out.append((kind, idx, re.sub(r'\s+', ' ', words).strip()))
     for sent in re.split(r'(?<=[.;])\s+', text or ''):
         if len(sent) > 400:
             continue
-        for word, rx, kind in ((_PLANE_WORD, _PLANE, 'plane'), (_AXIS_WORD, _AXIS, 'axis')):
-            w = word.search(sent)
-            if not w:
-                continue
-            for m in rx.finditer(sent):
-                if abs(m.start() - w.start()) <= 90:
-                    idx = _int3(m)
-                    if any(idx) and (kind, idx) not in [(k_, i_) for k_, i_, _q in out]:
-                        a_ = min(w.start(), m.start()); a_ = sent.rfind(' ', 0, max(0, a_ - 12)) + 1     # from a word's start
-                        out.append((kind, idx, re.sub(r'\s+', ' ', sent[a_:max(w.end(), m.end())]).strip()))
+        for w in _PLANE_WORD.finditer(sent):
+            if w.group(0).lower().startswith('cleavage'):
+                if re.search(r'\b(?:no|not|without|lacks?|absent|none)\b[^.;]{0,30}$', sent[max(0, w.start() - 40):w.start()], re.I) \
+                        or re.match(r'[^.;]{0,30}?\b(?:(?:was|is|were)\s+not|not\s+(?:observed|seen|present)|absent|none)\b', sent[w.end():w.end() + 50], re.I):
+                    continue                                      # 'No cleavage was observed, and the dominant forms are {100} …'
+                m = re.search(_PLANE + r'\s*$', sent[max(0, w.start() - 14):w.start()])
+                if m:
+                    add('plane', m, sent[max(0, w.start() - 14):w.end()])       # 'perfect {010} cleavage'
+                m = re.match(r'\s*(?:plane\s*)?' + _PLANE, sent[w.end():w.end() + 16])
+                if m:
+                    add('plane', m, sent[w.start():w.end() + m.end()])           # 'cleavage {001}'
+            tail = sent[w.end():w.end() + 110]
+            stop = _STOP.search(tail)
+            tail = tail[:stop.start()] if stop else tail
+            for m in re.finditer(r'\b' + _CONNECT + _PLANE, tail):
+                add('plane', m, sent[w.start():w.end() + m.end()])
+        for w in _AXIS_WORD.finditer(sent):
+            if w.group(0).lower().startswith('fibr') and re.search(r'glass|mounted|glued|capillar|loop|epoxy|quartz', sent, re.I):
+                continue                                          # 'glued to a glass fibre, so that [001] …': the mount
+            tail = sent[w.end():w.end() + 90]
+            stop = _STOP.search(tail)
+            tail = tail[:stop.start()] if stop else tail
+            for m in re.finditer(r'(?:\b' + _CONNECT + r'|^\s*)' + _AXIS, tail):
+                add('axis', m, sent[w.start():w.end() + m.end()])
     return out
 
 
 def powder_randomised(text):
-    """The words of a sentence about the powder data that name a measurement free of preferred orientation by design
-    (Gandolfi, Debye–Scherrer, a capillary), or None."""
+    """The name of a measurement free of preferred orientation by design that a sentence about the powder data gives
+    ('Gandolfi', 'Debye–Scherrer', 'capillary', 'randomised'), or None. A sentence that says it was NOT so does not count."""
     for sent in re.split(r'(?<=[.;])\s+', text or ''):
-        if re.search(r'powder|PXRD|XRPD', sent, re.I):
-            m = _RANDOM.search(sent)
-            if m:
-                return m.group(0)
+        if not re.search(r'powder|PXRD|XRPD', sent, re.I):
+            continue
+        for name, rx in _RANDOM:
+            m = re.search(rx, sent, re.I)
+            if m and not re.search(r"\b(?:no|not|without|n't|unavailable|instead of)\b", sent[max(0, m.start() - 40):m.end() + 40], re.I):
+                return name
     return None
 
 
@@ -443,21 +471,25 @@ def preferred_orientation(st, pat, observed):
                 out.append(min(1.0, dot(H, e) ** 2 / (nH * ne)) if ne > 0 else 0.0)
             eq[k] = out
         return eq[k]
-    groups = []
-    for d, iobs in observed:
-        if not d or iobs is None or iobs <= 0:
+    # each computed line belongs to ONE observed line, the nearest within `PO_NEAR`: given to every observed line that
+    # close, two observed lines 0.4 % apart each took the other's intensity and a random powder showed a misfit of 0.4
+    seen = sorted((float(d), float(i)) for d, i in observed if d and i is not None and i > 0)
+    under = {}
+    for x in pat:
+        if x['I'] <= 0 or not seen:
             continue
-        under = [x for x in pat if abs(x['d'] - d) <= PO_NEAR * d and x['I'] > 0]
-        if under:
-            groups.append((float(iobs), under))
+        near = min(seen, key=lambda t: abs(t[0] - x['d']))
+        if abs(near[0] - x['d']) <= PO_NEAR * near[0]:
+            under.setdefault(near, []).append(x)
+    groups = [(i, under[(d, i)]) for d, i in seen if (d, i) in under]
     if len(groups) < PO_MIN_LINES:
         return None
     obs = [g[0] for g in groups]; tot = sum(obs)
     def misfit(model):
-        den = sum(m * m for m in model)
+        den = sum(model)
         if den <= 0:
             return 9.9
-        k = sum(o * m for o, m in zip(obs, model)) / den
+        k = tot / den                                             # both patterns on one total: a least-squares scale follows the strongest line and hides a strong orientation
         return sum(abs(o - k * m) for o, m in zip(obs, model)) / tot
     r0 = misfit([sum(x['I'] for x in under) for _i, under in groups])
     best = []
@@ -466,7 +498,7 @@ def preferred_orientation(st, pat, observed):
         cs = [[(x['I'], cos2s(x, H, nH)) for x in under] for _i, under in groups]
         def at(r):
             return misfit([sum(I * sum(_march(r, c) for c in c2) / len(c2) for I, c2 in g) for g in cs])
-        grid = [0.35 * (3.0 / 0.35) ** (i / 40.0) for i in range(41)]
+        grid = [PO_RANGE[0] * (PO_RANGE[1] / PO_RANGE[0]) ** (i / 48.0) for i in range(49)]
         vals = [at(r) for r in grid]
         j = min(range(len(grid)), key=lambda q: vals[q])
         lo, hi = grid[max(0, j - 1)], grid[min(len(grid) - 1, j + 1)]
@@ -522,11 +554,16 @@ def po_line(po, st=None, text=None):
     alone = gain >= PO_GAIN * po['r0'] and po['n'] >= PO_LINES_ALONE
     if not (alone or (agrees and gain >= PO_GAIN_WITH * po['r0'])):
         return None
-    how = 'plates lying on that plane' if po['r'] < 1 else 'needles or laths lying along its normal'
     rand = powder_randomised(text) if text else None
-    return ('preferred orientation: the observed intensities follow the pattern computed from the .cif much better with a preferred orientation on (%d %d %d) — '
-            'March–Dollase r = %.2f (%s)%s: the misfit Σ|Iobs − Icalc| / ΣIobs falls from %.2f to %.2f over %d observed lines%s'
-            % (po['plane'][0], po['plane'][1], po['plane'][2], po['r'], how, ', which is ' + agrees if agrees else '', po['r0'], po['r1'], po['n'],
+    lo, hi = PO_RANGE
+    r_words = ('r ≤ %.2f' % lo) if po['r'] <= lo * 1.02 else ('r ≥ %.1f' % hi) if po['r'] >= hi * 0.98 else 'r = %.2f' % po['r']
+    # what r says of the grains holds for a flat specimen; in a capillary or a Gandolfi mount the sense is the other way
+    how = '' if rand else (' (r < 1: as plates lying on that plane give in a flat specimen)' if po['r'] < 1 else ' (r > 1: as needles or laths lying along its normal give in a flat specimen)')
+    close = po.get('second') is not None and (po['r0'] - po['second']) >= PO_CLOSE * gain
+    return ('preferred orientation: the observed intensities follow the pattern computed from the .cif much better with a preferred orientation on (%d %d %d), '
+            'the best of the low-index planes tried%s — March–Dollase %s%s%s: the misfit Σ|Iobs − Icalc| / ΣIobs falls from %.2f to %.2f over %d observed lines%s'
+            % (po['plane'][0], po['plane'][1], po['plane'][2], ' (another fits nearly as well: the direction is not settled)' if close and not agrees else '',
+               r_words, how, ', which is ' + agrees if agrees else '', po['r0'], po['r1'], po['n'],
                '; the text names a %s measurement, which should be free of it — one grain not fully randomised gives the same picture' % rand if rand else ''))
 
 # ----------------------------------------------------------------------------- the audit

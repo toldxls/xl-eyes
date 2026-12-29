@@ -359,6 +359,38 @@ class PreferredOrientation(unittest.TestCase):
         ln = PA.po_line(po, self.st, 'It forms acicular crystals elongated along [100], up to 2 mm long.')
         self.assertIn('needles or laths lying along its normal', ln); self.assertIn('which is the elongation the text gives', ln)
 
+    def test_every_resolved_line_of_a_random_powder(self):
+        # two observed lines 0.4 % apart must not each take the other's computed line: a random powder then has no misfit
+        from pxrd_review import pxrd_audit as PA
+        seen = []
+        for x in self.pat:
+            if x['I'] > 0.3 and not any(abs(d - x['d']) <= 0.002 * d for d, _i in seen):
+                seen.append((x['d'], sum(y['I'] for y in self.pat if abs(y['d'] - x['d']) <= 0.002 * x['d'])))
+        self.assertGreater(len(seen), 40)
+        po = PA.preferred_orientation(self.st, self.pat, seen)
+        self.assertLess(po['r0'], 0.06)
+        self.assertIsNone(PA.po_line(po, self.st, 'Cleavage is perfect on {001}.'))
+
+    def test_an_r_past_the_range_looked_at_is_a_bound(self):
+        from pxrd_review import pxrd_audit as PA
+        po = PA.preferred_orientation(self.st, self.pat, self.observed(0.12, (0, 0, 1)))
+        ln = PA.po_line(po, self.st, '')
+        self.assertIn('r ≤ 0.20', ln); self.assertIn('the best of the low-index planes tried', ln)
+        self.assertIn('give in a flat specimen', ln)
+        self.assertNotIn('flat specimen', PA.po_line(po, self.st, 'Powder data were collected in a glass capillary.'))   # the sense of r is the flat specimen's
+
+    def test_what_is_not_the_habit(self):
+        from pxrd_review import pxrd_audit as PA
+        h = lambda t: [(k, i) for k, i, _w in PA.stated_habit(t)]
+        self.assertEqual(h('Crystals are flattened on {001} and the observed forms are {001} and {110}.'), [('plane', (0, 0, 1))])
+        self.assertEqual(h('No cleavage was observed, and the dominant forms are {100} and {011}.'), [])
+        self.assertEqual(h('Cleavage is perfect on {001}; twinning on {110} is common.'), [('plane', (0, 0, 1))])
+        self.assertEqual(h('The crystal was glued to a glass fibre, so that [001] was along the rotation axis.'), [])
+        self.assertEqual(h('The mineral shows perfect {010} cleavage and a good cleavage {100}.'), [('plane', (0, 1, 0)), ('plane', (1, 0, 0))])
+        self.assertEqual(PA.powder_randomised('Powder data were collected with the sample in a glass capillary.'), 'capillary')
+        self.assertIsNone(PA.powder_randomised('The powder was not randomised.'))
+        self.assertIsNone(PA.powder_randomised('For the powder pattern a Gandolfi camera was not available.'))
+
     def test_the_habit_a_text_states(self):
         from pxrd_review import pxrd_audit as PA
         got = PA.stated_habit('Crystals are tabular on {100} and elongated along [0 0 1]. Perfect cleavage on (0–10). The space group is P21/c. '
