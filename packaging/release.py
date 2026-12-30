@@ -41,8 +41,9 @@ LICENCE = ('The packaged builds contain PyMuPDF and MuPDF and are distributed un
 
 # What the gate's run must show, by job name: (pattern, how many jobs). A changed matrix changes a number here —
 # until it does, `finish` refuses, which is the safe way round.
-REQUIRED = ((r'windows-x64', 1), (r'macos-arm64', 1), (r'macos-x86_64', 1), (r'unit suite, pinned libraries \(.*\)', 3),
-            (r'command line \(.*\)', 7), (r'upgrade from .*', 4), (r'unit suite \(ci\.yml\) / .*', 3), (r'the wheel', 1),
+# (On Apple silicon the pinned unit suite and the command-line install are steps of the `macos-arm64` build job.)
+REQUIRED = ((r'windows-x64', 1), (r'macos-arm64', 1), (r'macos-x86_64', 1), (r'unit suite, pinned libraries \(.*\)', 2),
+            (r'command line \(.*\)', 6), (r'upgrade from .*', 4), (r'unit suite \(ci\.yml\) / .*', 3), (r'the wheel', 1),
             (r'held as a pre-release', 1), (r'attach', 1), (r'self-update / .*', 4), (r'every check passed', 1))
 MAY_SKIP = (r'the packaged files, as a set \(a rehearsal\)', r'the newest release with builds', r'self-update-rehearsal.*')
 

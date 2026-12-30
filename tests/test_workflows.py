@@ -68,7 +68,7 @@ class Parsed(unittest.TestCase):
                     self.assertIn(need, flow['jobs'], '%s: %s needs %s' % (n, jid, need))
 
     def test_the_files_are_attached_only_after_every_check_and_cleared_only_after_the_update_was_tried(self):
-        self.assertEqual(set(self.gate['attach']['needs']), {'hold', 'build', 'pinned-unit', 'command-line', 'command-line-mac', 'upgrade', 'unit', 'wheel'})
+        self.assertEqual(set(self.gate['attach']['needs']), {'hold', 'build', 'pinned-unit', 'command-line', 'upgrade', 'unit', 'wheel'})
         self.assertEqual(set(self.gate['rehearse']['needs']), set(self.gate['attach']['needs']) - {'hold'})
         self.assertEqual(set(self.gate['ready']['needs']), {'attach', 'self-update'})
         self.assertEqual(self.gate['self-update']['needs'], 'attach')
@@ -76,14 +76,46 @@ class Parsed(unittest.TestCase):
             self.assertEqual(self.gate[jid].get('if'), "github.event_name == 'release'", jid)
         for jid in ('command-line', 'upgrade', 'wheel'):
             self.assertIsNone(self.gate[jid].get('if'), '%s must run for every event: attach waits for it' % jid)
-        # the two that install by hash, and the install on a Mac, sit out the Monday run and nothing else: attach still
-        # waits for them on a release
-        for jid in ('build', 'pinned-unit', 'command-line-mac'):
+        # the two that install by hash sit out the Monday run and nothing else: attach still waits for them on a release
+        for jid in ('build', 'pinned-unit'):
             self.assertEqual(self.gate[jid].get('if'), "github.event_name != 'schedule'", jid)
-        # the Mac install is the `command-line` job on another machine: the same steps, line for line
-        mac, cl = self.gate['command-line-mac'], self.gate['command-line']
-        self.assertEqual(mac['steps'], cl['steps'])
-        self.assertEqual((mac['name'], mac['runs-on'], mac['env']), (cl['name'], cl['runs-on'], cl['env']))
+
+    def test_a_run_asks_for_one_apple_silicon_mac(self):
+        # every job that asks for one of GitHub's Apple-silicon machines is a chance of never being given it, and one
+        # job without a machine holds the whole run: before the files are attached, ONE job asks
+        asked = []
+        for jid, job in self.gate.items():
+            cells = ((job.get('strategy') or {}).get('matrix') or {}).get('include', [])
+            asked += [jid for c in cells if c.get('os') == 'macos-latest'] + [jid for o in [job.get('runs-on')] if o == 'macos-latest']
+        self.assertEqual(asked, ['build'])
+        # … so what else needs that Mac is done by the build's job, after the build is packed and handed over: the
+        # unit suite on the pinned libraries and the command-line install, each the other job's own step, line for line,
+        # on the Apple-silicon machine only, each in a copy of the commit of its own
+        build = self.gate['build']
+        names = [st.get('name') or st.get('uses') for st in build['steps']]
+        handed = max(i for i, st in enumerate(build['steps']) if 'upload-artifact' in str(st.get('uses')))
+        tail = build['steps'][handed + 1:]
+        self.assertEqual(len(tail), 6, names[handed + 1:])
+        for st in tail:
+            self.assertEqual(st.get('if'), "matrix.name == 'macos-arm64'", st.get('name'))
+        self.assertFalse([st.get('name') for st in build['steps'][:handed + 1] if 'macos-arm64' in str(st.get('if'))])
+        mine = {st['name']: st for st in tail if 'run' in st}
+        theirs = {st['name']: st for jid in ('pinned-unit', 'command-line') for st in self.gate[jid]['steps'] if 'run' in st and st['name'] in mine}
+        self.assertEqual(sorted(mine), ['Unit suite on the pinned libraries', 'pip install, as INSTALL.md says', 'pxrd — the same checks as the packaged builds'])
+        for name, st in mine.items():
+            self.assertEqual((st['run'], st.get('shell')), (theirs[name]['run'], theirs[name].get('shell')), name)
+        self.assertEqual(build['env'], self.gate['pinned-unit']['env']); self.assertEqual(build['env'], self.gate['command-line']['env'])
+        copies = [st['with']['path'] for st in tail if 'actions/checkout' in str(st.get('uses'))]
+        self.assertEqual(len(set(copies)), 2, copies)
+        self.assertEqual([mine[n].get('working-directory') for n in ('Unit suite on the pinned libraries', 'pip install, as INSTALL.md says')], copies)
+        # the unit suite runs on the Python the build froze; the install on a Python of its own, one `command-line` installs on
+        order = [st.get('name') for st in tail]
+        py = [i for i, st in enumerate(tail) if 'setup-python' in str(st.get('uses'))]
+        self.assertEqual(len(py), 1)
+        self.assertLess(order.index('Unit suite on the pinned libraries'), py[0]); self.assertLess(py[0], order.index('pip install, as INSTALL.md says'))
+        self.assertIn(str(tail[py[0]]['with']['python-version']), [str(c['python']) for c in self.gate['command-line']['strategy']['matrix']['include']])
+        # the other two systems keep the unit suite as a job of their own
+        self.assertEqual([c['name'] for c in self.gate['pinned-unit']['strategy']['matrix']['include']], ['windows-x64', 'macos-x86_64'])
 
     def test_the_monday_run_asks_only_what_a_week_can_change(self):
         # a job that installs by hash from the same commit cannot answer differently a week later, and a job that needs
@@ -130,7 +162,8 @@ class Parsed(unittest.TestCase):
         pin = importlib.util.module_from_spec(spec); spec.loader.exec_module(pin)
         want = '%d.%d.' % pin.FROZEN
         for jid in ('build', 'pinned-unit'):
-            versions = [str(s['with']['python-version']) for s in self.gate[jid]['steps'] if 'setup-python' in str(s.get('uses')) ]
+            # (the build's job ends, on Apple silicon, with the command-line install on a Python of its own: not this one)
+            versions = [str(s['with']['python-version']) for s in self.gate[jid]['steps'] if 'setup-python' in str(s.get('uses')) and not s.get('if')]
             self.assertEqual(len(versions), 1, jid)
             self.assertTrue(versions[0].startswith(want) and versions[0].count('.') == 2, '%s freezes Python %s; the pins are for %s (an exact version, not a line)' % (jid, versions[0], want + 'x'))
         with open(os.path.join(ROOT, 'packaging', 'requirements-build.txt'), encoding='utf-8') as f:
@@ -259,7 +292,7 @@ else:
         # at once, the later ones after a wait — and what was true before the wait is asked again after it.
         # Anything else gets one more try and is then left as it is: the next change is checked anyway.
         go, NEVER, ok = self.go_rerun, self.NEVER, ('build', 'success', '')
-        short = [ok, ('command line (macos-latest, 3.12)', 'cancelled', NEVER)]
+        short = [ok, ('macos-arm64', 'cancelled', NEVER)]
         for event in ('push', 'schedule', 'workflow_dispatch'):
             code, asked, said = go(short, event=event, attempt=1)
             self.assertEqual((code, asked, self.slept), (0, 'run rerun 77 --repo o/r --failed', []), said)

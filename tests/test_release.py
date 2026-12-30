@@ -21,8 +21,8 @@ def rel(tag, pre=False, draft=False, files='all'):
 
 def jobs(**over):
     """The jobs of a gate that passed whole."""
-    names = (['windows-x64', 'macos-arm64', 'macos-x86_64'] + ['unit suite, pinned libraries (%s)' % n for n in ('windows-x64', 'macos-arm64', 'macos-x86_64')]
-             + ['command line (%s)' % x for x in ('ubuntu-24.04, 3.9', 'ubuntu-latest, 3.12', 'ubuntu-latest, 3.14', 'windows-latest, 3.9', 'windows-latest, 3.12', 'windows-latest, 3.14', 'macos-latest, 3.12')]
+    names = (['windows-x64', 'macos-arm64', 'macos-x86_64'] + ['unit suite, pinned libraries (%s)' % n for n in ('windows-x64', 'macos-x86_64')]
+             + ['command line (%s)' % x for x in ('ubuntu-24.04, 3.9', 'ubuntu-latest, 3.12', 'ubuntu-latest, 3.14', 'windows-latest, 3.9', 'windows-latest, 3.12', 'windows-latest, 3.14')]
              + ['upgrade from %s' % x for x in ('latest (ubuntu-latest)', 'latest (windows-latest)', 'v0.11.0 (ubuntu-latest)', 'v0.11.0 (windows-latest)')]
              + ['unit suite (ci.yml) / build (%s)' % x for x in ('3.9', '3.11', '3.12')]
              + ['the wheel', 'held as a pre-release', 'attach', 'self-update / windows-x64', 'self-update / macos-arm64', 'self-update / macos-x86_64', 'self-update / command line', 'every check passed'])

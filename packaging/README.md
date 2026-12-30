@@ -24,7 +24,7 @@ A packaged build is the SAME code frozen, never a second edition. What keeps the
 - **The same checks on both.** `smoke.py --installed "$(which pxrd)"` runs the feature checks on a pip install; the
   workflow's `command-line` job does it on Linux, Windows and macOS — on the oldest supported Python, the one the
   builds freeze and the newest — with the libraries pip resolves that day, and again every Monday (Linux and
-  Windows then; the Mac leg is the `command-line-mac` job).
+  Windows then; the Mac leg is the last steps of the Apple-silicon `build` job).
 - **The same line of PyMuPDF.** `pyproject.toml` holds pip below 2 and `pin.py` pins the newest 1.x for the builds
   (`pin.py --check` holds the two in step; the reasons, and where the versions still differ — Python 3.9, an old
   macOS, a copy installed earlier — are in `pin.py`).
@@ -61,10 +61,10 @@ Between the two, the gate (`packaged-builds.yml`) runs on the tag. Nothing in it
 | `hold` | the release IS a pre-release, whatever it was published as (one published without the flag is offered to every tool at once) |
 | `unit` | the Linux unit suite on three Pythons (`ci.yml`), with the XML / zip / worker invariants |
 | `wheel` | the wheel BUILT here from the tag with the pinned setuptools: one, named for the version, exactly the modules git tracks, installed clean and put through the smoke test; and that the updater would find its hash |
-| `command-line`, `command-line-mac` | a fresh `pip install` on Linux, Windows, macOS × the oldest, the frozen and the newest Python (the Mac leg is a job of its own: the Monday run leaves it out) |
+| `command-line` | a fresh `pip install` on Linux and Windows × the oldest, the frozen and the newest Python (on a Mac the same steps end the Apple-silicon `build` job) |
 | `upgrade` | an old release installed, used, upgraded: state kept, the new code in place, the copies written anew |
-| `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, tested again as packed, and made to replace ITSELF from its own download |
-| `pinned-unit` | the unit suite on exactly the libraries a build freezes, on the three systems |
+| `build` | the three packaged builds, each tested as built, launched as a person launches it, packed, tested again as packed, and made to replace ITSELF from its own download. The Apple-silicon job then runs the pinned unit suite and the command-line install as well, each in a fresh copy of the commit: a run asks GitHub for ONE Apple-silicon Mac, not three |
+| `pinned-unit` | the unit suite on exactly the libraries a build freezes, on Windows and the Intel Mac (on Apple silicon it is a step of `build`) |
 | `attach` | only if ALL of the above passed: the wheel and the four builds verified against their checksums, the tag still the commit that was built — attached (a file already there must be this run's, byte for byte), and the hash-pinned install line written at the end of the notes |
 | `self-update` | each build updates itself from the release over the network (`selfupdate_test.py --live`), and — from the newest earlier release that passed its own gate — the window's Update now brings an older build to this one; a command-line install does the same with `pxrd update` |
 | `ready` | says so. Marks nothing |
@@ -91,7 +91,7 @@ The Monday run asks only what a week can change, and asks for no Mac: the instal
 the libraries pip resolves that day (`command-line`, `upgrade`, `unit`, the wheel) and, in the wheel's job, the pins
 against PyPI (`pin.py --verify`, `--outdated`). The three builds and the unit suite on the pinned libraries sit it
 out — the same commit and the same wheels by hash answered when the commit was pushed — and so does the install on
-a Mac (`command-line-mac`: the `command-line` job's steps on an Apple-silicon machine, a job of its own for this).
+a Mac (the `command-line` job's steps, run at the end of the Apple-silicon `build` job and left out with it).
 What that gives up: a change in GitHub's build machines (a new macOS or Windows image), or a library whose Mac
 wheel alone is bad, is met by the next push or the next release's gate, not on the Monday before.
 

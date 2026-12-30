@@ -304,9 +304,69 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # ONE Apple-silicon Mac for a run. GitHub is at times short of them (about one job in five was never given
+      # one, December 2026), and every job that asks is one more chance of a run that goes red for want of a
+      # machine — so the two other checks that need this Mac are made here, on the machine the build already has,
+      # once the build is packed and handed over: the unit suite on the pinned libraries (the `pinned-unit` job's
+      # step) and the command-line install (the `command-line` job's steps), each in a copy of the commit of its
+      # own, so neither meets what the build or the other left behind (tests.test_workflows holds the steps equal).
+      - name: A copy of the commit for the unit suite (Apple silicon)
+        if: matrix.name == 'macos-arm64'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+          path: copy-for-unit
+
+      - name: Unit suite on the pinned libraries
+        if: matrix.name == 'macos-arm64'
+        shell: bash
+        working-directory: copy-for-unit
+        run: |
+          export PXRD_REVIEW_HOME="$RUNNER_TEMP/unit-home"; mkdir -p "$PXRD_REVIEW_HOME"
+          python -c "
+          import sys, unittest
+          r = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover('tests', top_level_dir='.'))
+          assert r.testsRun > 0, 'no test ran'
+          print('%d tests ran, %d skipped' % (r.testsRun, len(r.skipped)))
+          sys.exit(0 if r.wasSuccessful() else 1)
+          "
+
+      - name: A copy of the commit for the command-line install (Apple silicon)
+        if: matrix.name == 'macos-arm64'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
+        with:
+          persist-credentials: false
+          path: copy-for-install
+
+      # another Python, with nothing in it: from here on `python` is this one, not the one the build was frozen from
+      - name: A Python of its own for the command-line install (Apple silicon)
+        if: matrix.name == 'macos-arm64'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: pip install, as INSTALL.md says
+        if: matrix.name == 'macos-arm64'
+        shell: bash
+        working-directory: copy-for-install
+        run: |
+          set -e
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip list
+
+      - name: pxrd — the same checks as the packaged builds
+        if: matrix.name == 'macos-arm64'
+        shell: bash
+        run: |
+          pxrd --version
+          cd "$RUNNER_TEMP"                      # away from the checkout: the INSTALLED copy is the one under test
+          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
+
   # The unit suite on exactly the libraries a build freezes, on the systems the builds are made on (the jsdom flows
   # skip themselves). A job of its own, beside the build: it was a third of the longest job, and nothing a build does
-  # waits for it — but nothing is attached to a release without it either.
+  # waits for it — but nothing is attached to a release without it either. On Apple silicon it is a step of the
+  # `build` job instead (one scarce machine asked for, not two): the same step, held equal by tests.test_workflows.
   pinned-unit:
     name: unit suite, pinned libraries (${{ matrix.name }})
     if: github.event_name != 'schedule'          # pinned: nothing a Monday can change (see `on: schedule`)
@@ -317,7 +377,6 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, name: windows-x64 }
-          - { os: macos-latest,   name: macos-arm64 }
           - { os: macos-15-intel, name: macos-x86_64 }
     env:
       PXRD_NO_UPDATE_CHECK: '1'
@@ -349,6 +408,8 @@ jobs:
 
   # The command-line install, as a new user gets it today (`pip install`, the libraries pip resolves now) — and
   # the same feature checks the packaged builds pass. This is the form reviewers already have: it must keep working.
+  # On a Mac the same steps end the Apple-silicon `build` job: no machine of their own to wait for, and — as part of
+  # a build — left out of the Monday run, which asks for no Mac.
   command-line:
     name: command line (${{ matrix.os }}, ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
@@ -365,50 +426,6 @@ jobs:
           - { os: windows-latest, python: '3.9'  }
           - { os: windows-latest, python: '3.12' }
           - { os: windows-latest, python: '3.15' }
-    env:
-      PXRD_NO_UPDATE_CHECK: '1'
-      PYTHONUTF8: '1'
-    steps:
-      - name: Keep line endings as committed
-        run: git config --global core.autocrlf false
-
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09   # v5.1.0
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1   # v6.3.0
-        with:
-          python-version: ${{ matrix.python }}
-
-      - name: pip install, as INSTALL.md says
-        shell: bash
-        run: |
-          set -e
-          python -m pip install --upgrade pip
-          python -m pip install .
-          python -m pip list
-
-      - name: pxrd — the same checks as the packaged builds
-        shell: bash
-        run: |
-          pxrd --version
-          cd "$RUNNER_TEMP"                      # away from the checkout: the INSTALLED copy is the one under test
-          python "$GITHUB_WORKSPACE/packaging/smoke.py" --installed "$(python -c 'import shutil; print(shutil.which("pxrd"))')"
-
-  # The same install and the same checks on a Mac — a job of its own only so that the Monday run can leave it out:
-  # it waits for one of GitHub's scarce Apple-silicon machines, and Linux and Windows meet nearly every library
-  # that broke during the week (not one whose Mac wheel alone is bad: the next push meets that). Its steps are the
-  # `command-line` job's, line for line (tests.test_workflows).
-  command-line-mac:
-    name: command line (${{ matrix.os }}, ${{ matrix.python }})
-    if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest,   python: '3.12' }
     env:
       PXRD_NO_UPDATE_CHECK: '1'
       PYTHONUTF8: '1'
@@ -622,7 +639,7 @@ jobs:
   rehearse:
     name: the packaged files, as a set (a rehearsal)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/packaging/')
-    needs: [build, pinned-unit, command-line, command-line-mac, upgrade, unit, wheel]
+    needs: [build, pinned-unit, command-line, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -663,7 +680,7 @@ jobs:
   attach:
     name: attach
     if: github.event_name == 'release'
-    needs: [hold, build, pinned-unit, command-line, command-line-mac, upgrade, unit, wheel]
+    needs: [hold, build, pinned-unit, command-line, upgrade, unit, wheel]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
